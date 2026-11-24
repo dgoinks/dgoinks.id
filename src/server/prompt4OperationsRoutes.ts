@@ -1,0 +1,2072 @@
+import crypto from 'node:crypto';
+import type { Express, Request, Response } from 'express';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { getDb } from '../db/client';
+import {
+  fulfillments,
+  goodsReceiptItems,
+  goodsReceipts,
+  inventoryBalances,
+  inventoryMovements,
+  inventoryStocks,
+  orderItems,
+  orders,
+  orderStatusHistory,
+  partnerProfiles,
+  payments,
+  productCategories,
+  products,
+  productVariants,
+  purchaseOrderItems,
+  purchaseOrders,
+  returnItems,
+  returns,
+  stockReservations,
+  stockTransferItems,
+  stockTransfers,
+  suppliers,
+  users,
+  warehouseUsers,
+  warehouses,
+} from '../db/schema';
+import {
+  getAllowedNextOrderStatuses,
+  isStockCommittedStatus,
+  isStockReservedStatus,
+  type OrderStatus,
+} from '../shared/commerce';
+import {
+  applyInventoryAdjustment,
+  canTransitionFulfillmentStatus,
+  canTransitionPurchaseOrderStatus,
+  canTransitionReturnStatus,
+  canTransitionTransferStatus,
+  computePoStatusAfterReceipt,
+  generateOperationalCode,
+  hasOperationalCapability,
+  INVENTORY_MOVEMENT_TYPES,
+  normalizeSkuCode,
+  validateSupplierInput,
+  validateWarehouseInput,
+  type FulfillmentStatus,
+  type InventoryMovementType,
+  type PurchaseOrderStatus,
+  type ReturnStatus,
+  type StockTransferStatus,
+} from '../shared/operations';
+import { requireCapability } from './rbac';
+import {
+  type AuthedRequest,
+  type DbInstance,
+  requireAuth,
+  resolveSessionUser,
+  writeAuditLog,
+} from './stage2Routes';
+import { emitAdminNotification } from './enterpriseNotifications';
+import {
+  cancelOrReverseOrderCommissions,
+  evaluateAndRecordOrderCommissions,
+} from './prompt6FinanceRoutes';
+
+async function upsertBalanceAndSyncLegacyStock(
+  tx: Parameters<Parameters<DbInstance['transaction']>[0]>[0],
+  params: {
+    productId: string;
+    variantId: string | null;
+    warehouseId: string;
+    availableDelta?: number;
+    reservedDelta?: number;
+    incomingDelta?: number;
+    outgoingDelta?: number;
+    reorderThreshold?: number;
+  }
+): Promise<{ beforeAvailable: number; afterAvailable: number }> {
+  const variantKey = params.variantId || '__BASE__';
+  const existing = await tx
+    .select()
+    .from(inventoryBalances)
+    .where(
+      and(
+        eq(inventoryBalances.productId, params.productId),
+        eq(inventoryBalances.variantKey, variantKey),
+        eq(inventoryBalances.warehouseId, params.warehouseId)
+      )
+    )
+    .limit(1);
+
+  const nowIso = new Date().toISOString();
+  const availDelta = params.availableDelta ?? 0;
+  const resDelta = params.reservedDelta ?? 0;
+  const incDelta = params.incomingDelta ?? 0;
+  const outDelta = params.outgoingDelta ?? 0;
+
+  let beforeAvailable = 0;
+  let afterAvailable = 0;
+
+  if (existing.length === 0) {
+    if (availDelta < 0) {
+      throw new Error('Insufficient available stock for this operation. Negative stock is prohibited.');
+    }
+    afterAvailable = availDelta;
+    await tx.insert(inventoryBalances).values({
+      id: crypto.randomUUID(),
+      productId: params.productId,
+      variantId: params.variantId,
+      variantKey,
+      warehouseId: params.warehouseId,
+      quantityAvailable: Math.max(0, availDelta),
+      quantityReserved: Math.max(0, resDelta),
+      quantityIncoming: Math.max(0, incDelta),
+      quantityOutgoing: Math.max(0, outDelta),
+      reorderThreshold: params.reorderThreshold ?? 10,
+      updatedAt: nowIso,
+    });
+  } else {
+    const row = existing[0];
+    beforeAvailable = row.quantityAvailable;
+    afterAvailable = row.quantityAvailable + availDelta;
+    if (afterAvailable < 0) {
+      throw new Error(
+        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
+      );
+    }
+    await tx
+      .update(inventoryBalances)
+      .set({
+        quantityAvailable: afterAvailable,
+        quantityReserved: Math.max(0, row.quantityReserved + resDelta),
+        quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
+        quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
+        reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
+        updatedAt: nowIso,
+      })
+      .where(eq(inventoryBalances.id, row.id));
+  }
+
+  // Keep inventory_stocks synchronized for storefront checkout & partner compatibility
+  const whRows = await tx
+    .select({
+      id: warehouses.id,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+    })
+    .from(warehouses)
+    .where(eq(warehouses.id, params.warehouseId))
+    .limit(1);
+
+  if (whRows.length > 0) {
+    const wh = whRows[0];
+    const totalProdRows = await tx
+      .select({
+        avail: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+        resv: sql<number>`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`,
+      })
+      .from(inventoryBalances)
+      .where(
+        and(
+          eq(inventoryBalances.productId, params.productId),
+          eq(inventoryBalances.warehouseId, params.warehouseId)
+        )
+      );
+
+    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
+    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
+    const locLabel = wh.partnerProfileId ? wh.name : 'Central Warehouse';
+
+    const stockRows = await tx
+      .select({ id: inventoryStocks.id })
+      .from(inventoryStocks)
+      .where(
+        and(
+          eq(inventoryStocks.productId, params.productId),
+          eq(inventoryStocks.locationLabel, locLabel)
+        )
+      )
+      .limit(1);
+
+    if (stockRows.length > 0) {
+      await tx
+        .update(inventoryStocks)
+        .set({
+          quantityAvailable: totalAvail,
+          quantityReserved: totalResv,
+          updatedAt: nowIso,
+        })
+        .where(eq(inventoryStocks.id, stockRows[0].id));
+    } else {
+      await tx.insert(inventoryStocks).values({
+        id: crypto.randomUUID(),
+        productId: params.productId,
+        partnerProfileId: wh.partnerProfileId,
+        locationLabel: locLabel,
+        quantityAvailable: totalAvail,
+        quantityReserved: totalResv,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  return { beforeAvailable, afterAvailable };
+}
+
+export function registerPrompt4OperationsRoutes(app: Express) {
+  const canDashboard = requireCapability('operations.dashboard.read');
+  const canSuppliers = requireCapability('suppliers.manage');
+  const canWarehouses = requireCapability('warehouses.manage');
+  const canInventory = requireCapability('inventory.adjust');
+  const canTransfers = requireCapability('transfers.manage');
+  const canPo = requireCapability('purchase_orders.manage');
+  const canOrders = requireCapability('orders.manage');
+  const canPayments = requireCapability('payments.verify');
+  const canFulfillment = requireCapability('fulfillments.manage');
+  const canReturns = requireCapability('returns.manage');
+
+  // ---------------------------------------------------------------------------
+  // 1. Operational Dashboard & Inventory/Sales Reporting
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/dashboard', canDashboard, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const warehouseFilter = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const categoryFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId.trim() : '';
+    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
+    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+
+    try {
+      const [allProducts, allBalances, allWarehouses, allOrders, allMovements, allPos, allTransfers, allReturns] =
+        await Promise.all([
+          db
+            .select({
+              id: products.id,
+              name: products.name,
+              sku: products.sku,
+              categoryId: products.categoryId,
+              categoryName: productCategories.name,
+              priceAmount: products.priceAmount,
+              status: products.status,
+            })
+            .from(products)
+            .leftJoin(productCategories, eq(products.categoryId, productCategories.id)),
+          db.select().from(inventoryBalances),
+          db.select().from(warehouses).orderBy(asc(warehouses.name)),
+          db.select().from(orders).orderBy(desc(orders.createdAt)),
+          db.select().from(inventoryMovements).orderBy(desc(inventoryMovements.createdAt)).limit(100),
+          db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.createdAt)),
+          db.select().from(stockTransfers).orderBy(desc(stockTransfers.createdAt)),
+          db.select().from(returns).orderBy(desc(returns.createdAt)),
+        ]);
+
+      const prodMap = new Map(allProducts.map((p) => [p.id, p]));
+      const whMap = new Map(allWarehouses.map((w) => [w.id, w]));
+
+      const filteredBalances = allBalances.filter((b) => {
+        if (warehouseFilter && b.warehouseId !== warehouseFilter) return false;
+        const p = prodMap.get(b.productId);
+        if (categoryFilter && p?.categoryId !== categoryFilter) return false;
+        return true;
+      });
+
+      const totalUnitsAvailable = filteredBalances.reduce((s, b) => s + b.quantityAvailable, 0);
+      const totalUnitsReserved = filteredBalances.reduce((s, b) => s + b.quantityReserved, 0);
+      const totalUnitsIncoming = filteredBalances.reduce((s, b) => s + b.quantityIncoming, 0);
+      const lowStockBalances = filteredBalances.filter(
+        (b) => b.quantityAvailable > 0 && b.quantityAvailable <= b.reorderThreshold
+      );
+      const outOfStockBalances = filteredBalances.filter((b) => b.quantityAvailable <= 0);
+      const inventoryValuationAmount = filteredBalances.reduce((sum, b) => {
+        const p = prodMap.get(b.productId);
+        const unitPrice = p?.priceAmount ?? 0;
+        return sum + unitPrice * b.quantityAvailable;
+      }, 0);
+
+      const inDateRange = (iso: string) => {
+        if (dateFrom && iso.slice(0, 10) < dateFrom) return false;
+        if (dateTo && iso.slice(0, 10) > dateTo) return false;
+        return true;
+      };
+
+      const filteredOrders = allOrders.filter((o) => {
+        if (warehouseFilter && o.warehouseId !== warehouseFilter) return false;
+        return inDateRange(o.createdAt);
+      });
+
+      const filteredMovements = allMovements.filter((m) => {
+        if (warehouseFilter && m.warehouseId !== warehouseFilter) return false;
+        const p = prodMap.get(m.productId);
+        if (categoryFilter && p?.categoryId !== categoryFilter) return false;
+        return inDateRange(m.createdAt);
+      });
+
+      // Warehouse breakdown for chart
+      const warehouseBreakdown = allWarehouses.map((w) => {
+        const wBals = filteredBalances.filter((b) => b.warehouseId === w.id);
+        return {
+          warehouseId: w.id,
+          code: w.code,
+          name: w.name,
+          warehouseType: w.warehouseType,
+          available: wBals.reduce((s, b) => s + b.quantityAvailable, 0),
+          reserved: wBals.reduce((s, b) => s + b.quantityReserved, 0),
+          incoming: wBals.reduce((s, b) => s + b.quantityIncoming, 0),
+        };
+      });
+
+      // Daily movement & order activity series (last 7 dates present or real empty list)
+      const byDay = new Map<string, { date: string; inbound: number; outbound: number; ordersCount: number; salesAmount: number }>();
+      for (const m of filteredMovements) {
+        const day = m.createdAt.slice(0, 10);
+        const row = byDay.get(day) ?? { date: day, inbound: 0, outbound: 0, ordersCount: 0, salesAmount: 0 };
+        if (m.quantityDelta > 0) row.inbound += m.quantityDelta;
+        else row.outbound += Math.abs(m.quantityDelta);
+        byDay.set(day, row);
+      }
+      for (const o of filteredOrders) {
+        if (o.orderStatus === 'cancelled') continue;
+        const day = o.createdAt.slice(0, 10);
+        const row = byDay.get(day) ?? { date: day, inbound: 0, outbound: 0, ordersCount: 0, salesAmount: 0 };
+        row.ordersCount += 1;
+        row.salesAmount += o.totalAmount;
+        byDay.set(day, row);
+      }
+      const dailySeries = [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-10);
+
+      const recentActivities = filteredMovements.slice(0, 15).map((m) => ({
+        id: m.id,
+        productName: prodMap.get(m.productId)?.name ?? 'Unknown Product',
+        sku: prodMap.get(m.productId)?.sku ?? null,
+        warehouseName: whMap.get(m.warehouseId)?.name ?? 'Warehouse',
+        movementType: m.movementType,
+        quantityDelta: m.quantityDelta,
+        quantityBefore: m.quantityBefore,
+        quantityAfter: m.quantityAfter,
+        reason: m.reason,
+        createdAt: m.createdAt,
+      }));
+
+      const lowStockItems = lowStockBalances.slice(0, 12).map((b) => ({
+        id: b.id,
+        productId: b.productId,
+        productName: prodMap.get(b.productId)?.name ?? 'Product',
+        sku: prodMap.get(b.productId)?.sku ?? null,
+        warehouseName: whMap.get(b.warehouseId)?.name ?? 'Warehouse',
+        quantityAvailable: b.quantityAvailable,
+        reorderThreshold: b.reorderThreshold,
+      }));
+
+      const nonCancelledSales = filteredOrders.filter((o) => o.orderStatus !== 'cancelled');
+
+      return res.json({
+        kpis: {
+          totalProducts: allProducts.length,
+          activeProducts: allProducts.filter((p) => p.status === 'active').length,
+          totalWarehouses: allWarehouses.length,
+          totalUnitsAvailable,
+          totalUnitsReserved,
+          totalUnitsIncoming,
+          lowStockCount: lowStockBalances.length,
+          outOfStockCount: outOfStockBalances.length,
+          inventoryValuationAmount,
+          totalOrders: filteredOrders.length,
+          pendingOrders: filteredOrders.filter((o) =>
+            ['pending', 'awaiting_payment', 'pending_payment', 'payment_pending_verification'].includes(o.orderStatus)
+          ).length,
+          processingOrders: filteredOrders.filter((o) =>
+            ['paid', 'confirmed', 'processing', 'ready_for_fulfillment', 'shipped'].includes(o.orderStatus)
+          ).length,
+          completedOrders: filteredOrders.filter((o) => o.orderStatus === 'completed').length,
+          cancelledOrders: filteredOrders.filter((o) => o.orderStatus === 'cancelled').length,
+          totalSalesAmount: nonCancelledSales.reduce((s, o) => s + o.totalAmount, 0),
+          openPurchaseOrders: allPos.filter((po) => !['closed', 'cancelled'].includes(po.status)).length,
+          pendingTransfers: allTransfers.filter((t) => !['completed', 'rejected', 'cancelled'].includes(t.status)).length,
+          openReturns: allReturns.filter((r) => !['completed', 'rejected'].includes(r.status)).length,
+        },
+        warehouseBreakdown,
+        dailySeries,
+        recentActivities,
+        lowStockItems,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        message: err instanceof Error ? err.message : 'Unable to load operations analytics.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Supplier Management CRUD
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/suppliers', canDashboard, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const items = await db.select().from(suppliers).orderBy(asc(suppliers.name));
+      return res.json({ items });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.post('/api/operations/suppliers', canSuppliers, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const input = {
+      code: normalizeSkuCode(String(req.body?.code ?? '')),
+      name: String(req.body?.name ?? '').trim(),
+      contactPerson: String(req.body?.contactPerson ?? '').trim(),
+      phone: String(req.body?.phone ?? '').trim(),
+      email: String(req.body?.email ?? '').trim(),
+      address: String(req.body?.address ?? '').trim(),
+      cityProvince: String(req.body?.cityProvince ?? '').trim(),
+    };
+    const check = validateSupplierInput(input);
+    if (!check.valid) {
+      return res.status(400).json({ ok: false, errors: check.errors, message: 'Please review supplier fields.' });
+    }
+
+    try {
+      const id = crypto.randomUUID();
+      await db.insert(suppliers).values({
+        id,
+        code: input.code,
+        name: input.name,
+        contactPerson: input.contactPerson,
+        phone: input.phone,
+        email: input.email || null,
+        address: input.address || null,
+        cityProvince: input.cityProvince,
+        notes: String(req.body?.notes ?? '').trim() || null,
+        status: req.body?.status === 'inactive' ? 'inactive' : 'active',
+      });
+      await writeAuditLog(db, actor.id, 'supplier_created', 'suppliers', id, { code: input.code, name: input.name });
+      return res.status(201).json({ ok: true, id, message: `Supplier ${input.name} saved to Turso.` });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to save supplier.',
+      });
+    }
+  });
+
+  app.patch('/api/operations/suppliers/:id', canSuppliers, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '');
+    try {
+      const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+      for (const f of ['name', 'contactPerson', 'phone', 'email', 'address', 'cityProvince', 'notes'] as const) {
+        if (req.body?.[f] !== undefined) updates[f] = String(req.body[f] ?? '').trim() || null;
+      }
+      if (typeof req.body?.status === 'string') {
+        updates.status = req.body.status === 'inactive' ? 'inactive' : 'active';
+      }
+      await db.update(suppliers).set(updates).where(eq(suppliers.id, id));
+      await writeAuditLog(db, actor.id, 'supplier_updated', 'suppliers', id, updates);
+      return res.json({ ok: true, message: 'Supplier updated.' });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Update failed.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Warehouse Management & Operator Assignment
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/warehouses', canDashboard, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const [whRows, userAssignments, staffUsers, balSummary] = await Promise.all([
+        db
+          .select({
+            id: warehouses.id,
+            code: warehouses.code,
+            name: warehouses.name,
+            warehouseType: warehouses.warehouseType,
+            partnerProfileId: warehouses.partnerProfileId,
+            partnerName: partnerProfiles.businessName,
+            address: warehouses.address,
+            cityProvince: warehouses.cityProvince,
+            contactPerson: warehouses.contactPerson,
+            phone: warehouses.phone,
+            status: warehouses.status,
+            createdAt: warehouses.createdAt,
+          })
+          .from(warehouses)
+          .leftJoin(partnerProfiles, eq(warehouses.partnerProfileId, partnerProfiles.id))
+          .orderBy(asc(warehouses.warehouseType), asc(warehouses.name)),
+        db
+          .select({
+            id: warehouseUsers.id,
+            warehouseId: warehouseUsers.warehouseId,
+            userId: warehouseUsers.userId,
+            userName: users.fullName,
+            userEmail: users.email,
+            roleLabel: warehouseUsers.roleLabel,
+            isActive: warehouseUsers.isActive,
+          })
+          .from(warehouseUsers)
+          .innerJoin(users, eq(warehouseUsers.userId, users.id)),
+        db
+          .select({ id: users.id, fullName: users.fullName, email: users.email, memberId: users.memberId })
+          .from(users)
+          .orderBy(asc(users.fullName)),
+        db
+          .select({
+            warehouseId: inventoryBalances.warehouseId,
+            totalUnits: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+          })
+          .from(inventoryBalances)
+          .groupBy(inventoryBalances.warehouseId),
+      ]);
+
+      const unitMap = new Map(balSummary.map((b) => [b.warehouseId, Number(b.totalUnits ?? 0)]));
+      const opsByWh = new Map<string, typeof userAssignments>();
+      for (const op of userAssignments) {
+        const list = opsByWh.get(op.warehouseId) ?? [];
+        list.push(op);
+        opsByWh.set(op.warehouseId, list);
+      }
+
+      return res.json({
+        items: whRows.map((w) => ({
+          ...w,
+          totalAvailableUnits: unitMap.get(w.id) ?? 0,
+          operators: opsByWh.get(w.id) ?? [],
+        })),
+        assignableUsers: staffUsers,
+      });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.post('/api/operations/warehouses', canWarehouses, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const input = {
+      code: normalizeSkuCode(String(req.body?.code ?? '')),
+      name: String(req.body?.name ?? '').trim(),
+      warehouseType: String(req.body?.warehouseType ?? 'other').trim(),
+      address: String(req.body?.address ?? '').trim(),
+      cityProvince: String(req.body?.cityProvince ?? '').trim(),
+    };
+    const check = validateWarehouseInput(input);
+    if (!check.valid) {
+      return res.status(400).json({ ok: false, errors: check.errors, message: 'Please review warehouse fields.' });
+    }
+
+    try {
+      const id = crypto.randomUUID();
+      await db.insert(warehouses).values({
+        id,
+        code: input.code,
+        name: input.name,
+        warehouseType: input.warehouseType,
+        partnerProfileId: String(req.body?.partnerProfileId ?? '').trim() || null,
+        address: input.address,
+        cityProvince: input.cityProvince,
+        contactPerson: String(req.body?.contactPerson ?? '').trim() || null,
+        phone: String(req.body?.phone ?? '').trim() || null,
+        status: req.body?.status === 'inactive' ? 'inactive' : 'active',
+      });
+      await writeAuditLog(db, actor.id, 'warehouse_created', 'warehouses', id, { code: input.code, name: input.name });
+      return res.status(201).json({ ok: true, id, message: `Warehouse ${input.name} created.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.patch('/api/operations/warehouses/:id', canWarehouses, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '');
+    try {
+      const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+      for (const f of ['name', 'address', 'cityProvince', 'contactPerson', 'phone'] as const) {
+        if (req.body?.[f] !== undefined) updates[f] = String(req.body[f] ?? '').trim() || null;
+      }
+      if (typeof req.body?.status === 'string') {
+        updates.status = req.body.status === 'inactive' ? 'inactive' : 'active';
+      }
+      await db.update(warehouses).set(updates).where(eq(warehouses.id, id));
+      await writeAuditLog(db, actor.id, 'warehouse_updated', 'warehouses', id, updates);
+      return res.json({ ok: true, message: 'Warehouse updated.' });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Update failed.' });
+    }
+  });
+
+  app.post('/api/operations/warehouses/:id/users', canWarehouses, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const warehouseId = String(req.params.id ?? '');
+    const userId = String(req.body?.userId ?? '').trim();
+    const roleLabel = String(req.body?.roleLabel ?? 'Operator').trim() || 'Operator';
+    if (!userId) {
+      return res.status(400).json({ ok: false, message: 'Select a user to assign.' });
+    }
+    try {
+      await db
+        .insert(warehouseUsers)
+        .values({
+          id: crypto.randomUUID(),
+          warehouseId,
+          userId,
+          roleLabel,
+          assignedByUserId: actor.id,
+          isActive: true,
+        })
+        .onConflictDoUpdate({
+          target: [warehouseUsers.warehouseId, warehouseUsers.userId],
+          set: { roleLabel, isActive: true },
+        });
+      await writeAuditLog(db, actor.id, 'warehouse_operator_assigned', 'warehouse_users', warehouseId, {
+        userId,
+        roleLabel,
+      });
+      return res.json({ ok: true, message: 'Warehouse operator assigned.' });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Assignment failed.' });
+    }
+  });
+
+  app.delete('/api/operations/warehouses/:id/users/:userId', canWarehouses, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const warehouseId = String(req.params.id ?? '');
+    const userId = String(req.params.userId ?? '');
+    try {
+      await db
+        .delete(warehouseUsers)
+        .where(and(eq(warehouseUsers.warehouseId, warehouseId), eq(warehouseUsers.userId, userId)));
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Remove failed.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. Inventory Balances, Manual Adjustments & Immutable Ledger Movements
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/inventory/balances', canDashboard, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const lowStockOnly = req.query.lowStockOnly === 'true';
+
+    try {
+      const rows = await db
+        .select({
+          id: inventoryBalances.id,
+          productId: inventoryBalances.productId,
+          productName: products.name,
+          productSku: products.sku,
+          priceAmount: products.priceAmount,
+          variantId: inventoryBalances.variantId,
+          variantName: productVariants.variantName,
+          variantSku: productVariants.sku,
+          warehouseId: inventoryBalances.warehouseId,
+          warehouseName: warehouses.name,
+          warehouseCode: warehouses.code,
+          quantityAvailable: inventoryBalances.quantityAvailable,
+          quantityReserved: inventoryBalances.quantityReserved,
+          quantityIncoming: inventoryBalances.quantityIncoming,
+          quantityOutgoing: inventoryBalances.quantityOutgoing,
+          reorderThreshold: inventoryBalances.reorderThreshold,
+          updatedAt: inventoryBalances.updatedAt,
+        })
+        .from(inventoryBalances)
+        .innerJoin(products, eq(inventoryBalances.productId, products.id))
+        .innerJoin(warehouses, eq(inventoryBalances.warehouseId, warehouses.id))
+        .leftJoin(productVariants, eq(inventoryBalances.variantId, productVariants.id))
+        .orderBy(asc(warehouses.name), asc(products.name));
+
+      const filtered = rows.filter((r) => {
+        if (warehouseId && r.warehouseId !== warehouseId) return false;
+        if (lowStockOnly && r.quantityAvailable > r.reorderThreshold) return false;
+        if (!search) return true;
+        return `${r.productName} ${r.productSku ?? ''} ${r.variantSku ?? ''} ${r.warehouseName}`
+          .toLowerCase()
+          .includes(search);
+      });
+
+      return res.json({ items: filtered });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.post('/api/operations/inventory/adjustments', canInventory, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+
+    const productId = String(req.body?.productId ?? '').trim();
+    const variantId = req.body?.variantId ? String(req.body.variantId).trim() : null;
+    const warehouseId = String(req.body?.warehouseId ?? '').trim();
+    const movementType = String(req.body?.movementType ?? '').trim() as InventoryMovementType;
+    const quantity = Math.floor(Number(req.body?.quantity ?? 0));
+    const reason = String(req.body?.reason ?? '').trim();
+    const idempotencyKey = req.body?.idempotencyKey ? String(req.body.idempotencyKey).trim() : null;
+    const reorderThreshold =
+      req.body?.reorderThreshold !== undefined
+        ? Math.max(0, Math.floor(Number(req.body.reorderThreshold)))
+        : undefined;
+
+    if (!productId || !warehouseId) {
+      return res.status(400).json({ ok: false, message: 'Product and warehouse are required.' });
+    }
+    if (!INVENTORY_MOVEMENT_TYPES.includes(movementType)) {
+      return res.status(400).json({ ok: false, message: 'Invalid movement type.' });
+    }
+    if (reason.length < 3) {
+      return res.status(400).json({ ok: false, message: 'Provide a clear reason for stock adjustment.' });
+    }
+
+    try {
+      if (idempotencyKey) {
+        const dup = await db
+          .select()
+          .from(inventoryMovements)
+          .where(eq(inventoryMovements.idempotencyKey, idempotencyKey))
+          .limit(1);
+        if (dup.length > 0) {
+          return res.json({ ok: true, idempotentReplay: true, movement: dup[0], message: 'Adjustment already recorded.' });
+        }
+      }
+
+      const variantKey = variantId || '__BASE__';
+      let resultSnapshot: { beforeAvailable: number; afterAvailable: number; delta: number } = {
+        beforeAvailable: 0,
+        afterAvailable: 0,
+        delta: 0,
+      };
+
+      await db.transaction(async (tx) => {
+        const balRows = await tx
+          .select()
+          .from(inventoryBalances)
+          .where(
+            and(
+              eq(inventoryBalances.productId, productId),
+              eq(inventoryBalances.variantKey, variantKey),
+              eq(inventoryBalances.warehouseId, warehouseId)
+            )
+          )
+          .limit(1);
+
+        const current = balRows[0] ?? {
+          quantityAvailable: 0,
+          quantityReserved: 0,
+          quantityIncoming: 0,
+          quantityOutgoing: 0,
+        };
+
+        const adjCheck = applyInventoryAdjustment(current, movementType, quantity);
+        if (!adjCheck.valid) {
+          throw new Error(adjCheck.error);
+        }
+
+        const updated = await upsertBalanceAndSyncLegacyStock(tx, {
+          productId,
+          variantId,
+          warehouseId,
+          availableDelta: adjCheck.delta,
+          reorderThreshold,
+        });
+
+        await tx.insert(inventoryMovements).values({
+          id: crypto.randomUUID(),
+          productId,
+          variantId,
+          warehouseId,
+          movementType,
+          quantityDelta: adjCheck.delta,
+          quantityBefore: updated.beforeAvailable,
+          quantityAfter: updated.afterAvailable,
+          referenceType: 'manual_adjustment',
+          referenceId: null,
+          idempotencyKey,
+          reason,
+          actorUserId: actor.id,
+        });
+
+        resultSnapshot = { ...updated, delta: adjCheck.delta };
+      });
+
+      await writeAuditLog(db, actor.id, 'inventory_ledger_adjustment', 'inventory_movements', productId, {
+        warehouseId,
+        movementType,
+        ...resultSnapshot,
+        reason,
+      });
+
+      if (Number(resultSnapshot.afterAvailable ?? 0) <= 10) {
+        await emitAdminNotification(db, {
+          category: 'low_stock',
+          title: 'Low Stock Alert Triggered',
+          message: `Inventory for product ${productId} at warehouse ${warehouseId} reached ${resultSnapshot.afterAvailable} unit(s) after ${movementType}.`,
+          severity: Number(resultSnapshot.afterAvailable ?? 0) === 0 ? 'critical' : 'warning',
+          targetEntity: 'inventory_balances',
+          targetId: productId,
+          createdByUserId: actor.id,
+        });
+      }
+
+      return res.json({ ok: true, ...resultSnapshot, message: 'Inventory adjustment recorded cleanly.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to adjust inventory.';
+      return res.status(/Negative stock|Insufficient available stock/i.test(msg) ? 409 : 500).json({
+        ok: false,
+        message: msg,
+      });
+    }
+  });
+
+  app.get('/api/operations/inventory/movements', canDashboard, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const movementType = typeof req.query.movementType === 'string' ? req.query.movementType.trim() : '';
+
+    try {
+      const rows = await db
+        .select({
+          id: inventoryMovements.id,
+          productId: inventoryMovements.productId,
+          productName: products.name,
+          productSku: products.sku,
+          variantName: productVariants.variantName,
+          warehouseId: inventoryMovements.warehouseId,
+          warehouseName: warehouses.name,
+          movementType: inventoryMovements.movementType,
+          quantityDelta: inventoryMovements.quantityDelta,
+          quantityBefore: inventoryMovements.quantityBefore,
+          quantityAfter: inventoryMovements.quantityAfter,
+          referenceType: inventoryMovements.referenceType,
+          referenceId: inventoryMovements.referenceId,
+          reason: inventoryMovements.reason,
+          actorName: users.fullName,
+          createdAt: inventoryMovements.createdAt,
+        })
+        .from(inventoryMovements)
+        .innerJoin(products, eq(inventoryMovements.productId, products.id))
+        .innerJoin(warehouses, eq(inventoryMovements.warehouseId, warehouses.id))
+        .leftJoin(productVariants, eq(inventoryMovements.variantId, productVariants.id))
+        .leftJoin(users, eq(inventoryMovements.actorUserId, users.id))
+        .orderBy(desc(inventoryMovements.createdAt))
+        .limit(200);
+
+      const filtered = rows.filter((r) => {
+        if (warehouseId && r.warehouseId !== warehouseId) return false;
+        if (movementType && r.movementType !== movementType) return false;
+        return true;
+      });
+
+      return res.json({ items: filtered });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. Inter-Warehouse Stock Transfers (Multi-Step Workflow)
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/stock-transfers', canDashboard, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const [trRows, itemRows, whRows, prodRows] = await Promise.all([
+        db.select().from(stockTransfers).orderBy(desc(stockTransfers.createdAt)),
+        db.select().from(stockTransferItems),
+        db.select().from(warehouses),
+        db.select({ id: products.id, name: products.name, sku: products.sku }).from(products),
+      ]);
+      const whMap = new Map(whRows.map((w) => [w.id, w]));
+      const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+      const itemsByTr = new Map<string, Array<Record<string, unknown>>>();
+
+      for (const it of itemRows) {
+        const list = itemsByTr.get(it.transferId) ?? [];
+        const p = prodMap.get(it.productId);
+        list.push({ ...it, productName: p?.name ?? 'Product', productSku: p?.sku ?? null });
+        itemsByTr.set(it.transferId, list);
+      }
+
+      return res.json({
+        items: trRows.map((t) => ({
+          ...t,
+          sourceWarehouseName: whMap.get(t.sourceWarehouseId)?.name ?? t.sourceWarehouseId,
+          targetWarehouseName: whMap.get(t.targetWarehouseId)?.name ?? t.targetWarehouseId,
+          items: itemsByTr.get(t.id) ?? [],
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.post('/api/operations/stock-transfers', canTransfers, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const sourceWarehouseId = String(req.body?.sourceWarehouseId ?? '').trim();
+    const targetWarehouseId = String(req.body?.targetWarehouseId ?? '').trim();
+    const notes = String(req.body?.notes ?? '').trim() || null;
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (!sourceWarehouseId || !targetWarehouseId || sourceWarehouseId === targetWarehouseId) {
+      return res.status(400).json({ ok: false, message: 'Select two distinct source and destination warehouses.' });
+    }
+    if (rawItems.length === 0) {
+      return res.status(400).json({ ok: false, message: 'Add at least one item to transfer.' });
+    }
+
+    try {
+      const transferId = crypto.randomUUID();
+      const transferNumber = generateOperationalCode('TRF', crypto.randomBytes(3).toString('hex'));
+
+      await db.transaction(async (tx) => {
+        await tx.insert(stockTransfers).values({
+          id: transferId,
+          transferNumber,
+          sourceWarehouseId,
+          targetWarehouseId,
+          status: 'requested',
+          requestedByUserId: actor.id,
+          notes,
+        });
+
+        for (const it of rawItems) {
+          const qty = Math.floor(Number(it?.quantityRequested ?? it?.quantity ?? 0));
+          const productId = String(it?.productId ?? '').trim();
+          const variantId = it?.variantId ? String(it.variantId).trim() : null;
+          if (!productId || !Number.isInteger(qty) || qty <= 0) {
+            throw new Error('Each transfer line requires a valid product and positive quantity.');
+          }
+          await tx.insert(stockTransferItems).values({
+            id: crypto.randomUUID(),
+            transferId,
+            productId,
+            variantId,
+            quantityRequested: qty,
+          });
+        }
+      });
+
+      await writeAuditLog(db, actor.id, 'stock_transfer_requested', 'stock_transfers', transferId, {
+        transferNumber,
+        sourceWarehouseId,
+        targetWarehouseId,
+      });
+
+      return res.status(201).json({ ok: true, id: transferId, transferNumber, message: `Transfer ${transferNumber} requested.` });
+    } catch (err) {
+      return res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to request transfer.' });
+    }
+  });
+
+  app.patch('/api/operations/stock-transfers/:id/transition', canTransfers, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '');
+    const nextStatus = String(req.body?.status ?? '').trim() as StockTransferStatus;
+    const trackingReference = String(req.body?.trackingReference ?? '').trim() || undefined;
+
+    try {
+      const trRows = await db.select().from(stockTransfers).where(eq(stockTransfers.id, id)).limit(1);
+      if (trRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Transfer record not found.' });
+      }
+      const tr = trRows[0];
+      const current = tr.status as StockTransferStatus;
+      if (!canTransitionTransferStatus(current, nextStatus)) {
+        return res.status(400).json({
+          ok: false,
+          message: `Cannot transition stock transfer from "${current}" to "${nextStatus}".`,
+        });
+      }
+
+      const items = await db.select().from(stockTransferItems).where(eq(stockTransferItems.transferId, id));
+      const nowIso = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        const updates: Record<string, unknown> = { status: nextStatus, updatedAt: nowIso };
+        if (trackingReference) updates.trackingReference = trackingReference;
+        if (nextStatus === 'under_review') updates.reviewedByUserId = actor.id;
+        if (nextStatus === 'approved') {
+          updates.approvedByUserId = actor.id;
+          updates.approvedAt = nowIso;
+        }
+        if (nextStatus === 'dispatched') {
+          updates.dispatchedByUserId = actor.id;
+          updates.dispatchedAt = nowIso;
+          for (const item of items) {
+            const qty = item.quantityRequested;
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: tr.sourceWarehouseId,
+              availableDelta: -qty,
+              outgoingDelta: qty,
+            });
+            await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: tr.targetWarehouseId,
+              incomingDelta: qty,
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: tr.sourceWarehouseId,
+              movementType: 'transfer_out',
+              quantityDelta: -qty,
+              quantityBefore: beforeAvailable,
+              quantityAfter: afterAvailable,
+              referenceType: 'stock_transfer',
+              referenceId: tr.id,
+              reason: `Dispatched transfer ${tr.transferNumber}`,
+              actorUserId: actor.id,
+            });
+            await tx
+              .update(stockTransferItems)
+              .set({ quantityDispatched: qty })
+              .where(eq(stockTransferItems.id, item.id));
+          }
+        }
+        if (nextStatus === 'completed') {
+          updates.receivedByUserId = actor.id;
+          updates.receivedAt = nowIso;
+          for (const item of items) {
+            const qty = item.quantityDispatched || item.quantityRequested;
+            await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: tr.sourceWarehouseId,
+              outgoingDelta: -qty,
+            });
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: tr.targetWarehouseId,
+              availableDelta: qty,
+              incomingDelta: -qty,
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: tr.targetWarehouseId,
+              movementType: 'transfer_in',
+              quantityDelta: qty,
+              quantityBefore: beforeAvailable,
+              quantityAfter: afterAvailable,
+              referenceType: 'stock_transfer',
+              referenceId: tr.id,
+              reason: `Received transfer ${tr.transferNumber}`,
+              actorUserId: actor.id,
+            });
+            await tx
+              .update(stockTransferItems)
+              .set({ quantityReceived: qty })
+              .where(eq(stockTransferItems.id, item.id));
+          }
+        }
+
+        await tx.update(stockTransfers).set(updates).where(eq(stockTransfers.id, id));
+      });
+
+      await writeAuditLog(db, actor.id, 'stock_transfer_transition', 'stock_transfers', id, {
+        fromStatus: current,
+        toStatus: nextStatus,
+      });
+      return res.json({ ok: true, message: `Transfer ${tr.transferNumber} updated to ${nextStatus}.` });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to transition stock transfer.';
+      return res.status(/Negative stock|Insufficient available stock/i.test(msg) ? 409 : 500).json({
+        ok: false,
+        message: msg,
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. Purchase Orders & Goods Receipts
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/purchase-orders', canDashboard, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const [poRows, itemRows, receiptRows, supRows, whRows] = await Promise.all([
+        db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.createdAt)),
+        db.select().from(purchaseOrderItems),
+        db.select().from(goodsReceipts).orderBy(desc(goodsReceipts.createdAt)),
+        db.select().from(suppliers),
+        db.select().from(warehouses),
+      ]);
+      const supMap = new Map(supRows.map((s) => [s.id, s]));
+      const whMap = new Map(whRows.map((w) => [w.id, w]));
+      const itemsByPo = new Map<string, typeof itemRows>();
+      for (const it of itemRows) {
+        const list = itemsByPo.get(it.purchaseOrderId) ?? [];
+        list.push(it);
+        itemsByPo.set(it.purchaseOrderId, list);
+      }
+      const receiptsByPo = new Map<string, typeof receiptRows>();
+      for (const r of receiptRows) {
+        const list = receiptsByPo.get(r.purchaseOrderId) ?? [];
+        list.push(r);
+        receiptsByPo.set(r.purchaseOrderId, list);
+      }
+
+      return res.json({
+        items: poRows.map((po) => ({
+          ...po,
+          supplierName: supMap.get(po.supplierId)?.name ?? po.supplierId,
+          warehouseName: whMap.get(po.targetWarehouseId)?.name ?? po.targetWarehouseId,
+          items: itemsByPo.get(po.id) ?? [],
+          receipts: receiptsByPo.get(po.id) ?? [],
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.post('/api/operations/purchase-orders', canPo, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const supplierId = String(req.body?.supplierId ?? '').trim();
+    const targetWarehouseId = String(req.body?.targetWarehouseId ?? '').trim();
+    const expectedDeliveryAt = String(req.body?.expectedDeliveryAt ?? '').trim() || null;
+    const notes = String(req.body?.notes ?? '').trim() || null;
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (!supplierId || !targetWarehouseId || rawItems.length === 0) {
+      return res.status(400).json({ ok: false, message: 'Supplier, destination warehouse, and at least one item are required.' });
+    }
+
+    try {
+      const prodIds: string[] = Array.from(
+        new Set(
+          rawItems
+            .map((i: any) => String(i?.productId ?? '').trim())
+            .filter((pid: string) => pid.length > 0)
+        )
+      );
+      const dbProds = await db.select().from(products).where(inArray(products.id, prodIds));
+      const prodMap = new Map(dbProds.map((p) => [p.id, p]));
+
+      const poId = crypto.randomUUID();
+      const poNumber = generateOperationalCode('PO', crypto.randomBytes(3).toString('hex'));
+
+      await db.transaction(async (tx) => {
+        let subtotal = 0;
+        const linesToInsert = rawItems.map((it: any) => {
+          const productId = String(it?.productId ?? '').trim();
+          const prod = prodMap.get(productId);
+          if (!prod) throw new Error('Selected product not found.');
+          const qty = Math.floor(Number(it?.quantityOrdered ?? it?.quantity ?? 0));
+          const unitCost = Math.max(0, Math.round(Number(it?.unitCostAmount ?? 0)));
+          if (!Number.isInteger(qty) || qty <= 0) {
+            throw new Error(`Invalid PO quantity for ${prod.name}.`);
+          }
+          const lineTotal = unitCost * qty;
+          subtotal += lineTotal;
+          return {
+            id: crypto.randomUUID(),
+            purchaseOrderId: poId,
+            productId,
+            variantId: it?.variantId ? String(it.variantId).trim() : null,
+            productNameSnapshot: prod.name,
+            skuSnapshot: prod.sku,
+            quantityOrdered: qty,
+            quantityReceived: 0,
+            unitCostAmount: unitCost,
+            lineTotalAmount: lineTotal,
+          };
+        });
+
+        await tx.insert(purchaseOrders).values({
+          id: poId,
+          poNumber,
+          supplierId,
+          targetWarehouseId,
+          status: 'draft',
+          expectedDeliveryAt,
+          createdByUserId: actor.id,
+          subtotalAmount: subtotal,
+          totalAmount: subtotal,
+          currency: 'IDR',
+          notes,
+        });
+
+        for (const line of linesToInsert) {
+          await tx.insert(purchaseOrderItems).values(line);
+        }
+      });
+
+      await writeAuditLog(db, actor.id, 'purchase_order_created', 'purchase_orders', poId, {
+        poNumber,
+        supplierId,
+        targetWarehouseId,
+      });
+
+      return res.status(201).json({ ok: true, id: poId, poNumber, message: `Purchase Order ${poNumber} saved as Draft.` });
+    } catch (err) {
+      return res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to create PO.' });
+    }
+  });
+
+  app.patch('/api/operations/purchase-orders/:id/status', canPo, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '');
+    const nextStatus = String(req.body?.status ?? '').trim() as PurchaseOrderStatus;
+
+    try {
+      const poRows = await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, id)).limit(1);
+      if (poRows.length === 0) return res.status(404).json({ ok: false, message: 'Purchase Order not found.' });
+      const po = poRows[0];
+      const current = po.status as PurchaseOrderStatus;
+
+      if (!canTransitionPurchaseOrderStatus(current, nextStatus)) {
+        return res.status(400).json({ ok: false, message: `Cannot move PO from "${current}" to "${nextStatus}".` });
+      }
+
+      const items = await db.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.purchaseOrderId, id));
+      const nowIso = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        const updates: Record<string, unknown> = { status: nextStatus, updatedAt: nowIso };
+        if (nextStatus === 'approved') updates.approvedByUserId = actor.id;
+        if (nextStatus === 'ordered') {
+          updates.orderedAt = nowIso;
+          for (const item of items) {
+            await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: po.targetWarehouseId,
+              incomingDelta: item.quantityOrdered,
+            });
+          }
+        }
+        if (nextStatus === 'cancelled' && current === 'ordered') {
+          for (const item of items) {
+            const unreceived = Math.max(0, item.quantityOrdered - item.quantityReceived);
+            if (unreceived > 0) {
+              await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: po.targetWarehouseId,
+                incomingDelta: -unreceived,
+              });
+            }
+          }
+        }
+        await tx.update(purchaseOrders).set(updates).where(eq(purchaseOrders.id, id));
+      });
+
+      await writeAuditLog(db, actor.id, 'purchase_order_status_updated', 'purchase_orders', id, {
+        fromStatus: current,
+        toStatus: nextStatus,
+      });
+
+      await emitAdminNotification(db, {
+        category: 'purchase_order',
+        title: `Purchase Order ${po.poNumber} Updated`,
+        message: `PO ${po.poNumber} transitioned from "${current}" to "${nextStatus}" by ${actor.email}.`,
+        severity: nextStatus === 'cancelled' ? 'warning' : 'info',
+        targetEntity: 'purchase_orders',
+        targetId: id,
+        createdByUserId: actor.id,
+      });
+
+      return res.json({ ok: true, message: `PO ${po.poNumber} transitioned to ${nextStatus}.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to update PO.' });
+    }
+  });
+
+  app.post('/api/operations/purchase-orders/:id/receipts', canDashboard, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    if (
+      !hasOperationalCapability(actor.roleCode, actor.secondaryRoles, 'inventory.adjust') &&
+      !hasOperationalCapability(actor.roleCode, actor.secondaryRoles, 'purchase_orders.manage')
+    ) {
+      return res.status(403).json({
+        ok: false,
+        message: 'Insufficient permissions: inventory or procurement authority required for goods receipts.',
+      });
+    }
+    const poId = String(req.params.id ?? '');
+    const idempotencyKey = req.body?.idempotencyKey ? String(req.body.idempotencyKey).trim() : null;
+    const notes = String(req.body?.notes ?? '').trim() || null;
+    const receivedLines = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (receivedLines.length === 0) {
+      return res.status(400).json({ ok: false, message: 'Provide at least one received quantity line.' });
+    }
+
+    try {
+      if (idempotencyKey) {
+        const dup = await db.select().from(goodsReceipts).where(eq(goodsReceipts.idempotencyKey, idempotencyKey)).limit(1);
+        if (dup.length > 0) {
+          return res.json({ ok: true, idempotentReplay: true, receipt: dup[0] });
+        }
+      }
+
+      const poRows = await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, poId)).limit(1);
+      if (poRows.length === 0) return res.status(404).json({ ok: false, message: 'Purchase Order not found.' });
+      const po = poRows[0];
+
+      if (!['ordered', 'partially_received'].includes(po.status)) {
+        return res.status(400).json({ ok: false, message: 'Goods receipts are only permitted when PO is ordered or partially received.' });
+      }
+
+      const poItems = await db.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.purchaseOrderId, poId));
+      const poItemMap = new Map(poItems.map((i) => [i.id, i]));
+
+      const receiptId = crypto.randomUUID();
+      const receiptNumber = generateOperationalCode('GRN', crypto.randomBytes(3).toString('hex'));
+
+      await db.transaction(async (tx) => {
+        await tx.insert(goodsReceipts).values({
+          id: receiptId,
+          receiptNumber,
+          purchaseOrderId: poId,
+          warehouseId: po.targetWarehouseId,
+          receivedByUserId: actor.id,
+          idempotencyKey,
+          notes,
+        });
+
+        const updatedTracker: { quantityOrdered: number; quantityReceivedAfter: number }[] = [];
+        const lineQtyByPoItem = new Map<string, number>();
+
+        for (const l of receivedLines) {
+          const poItemId = String(l?.poItemId ?? '').trim();
+          const qty = Math.floor(Number(l?.quantityReceived ?? 0));
+          const poItem = poItemMap.get(poItemId);
+          if (!poItem || !Number.isInteger(qty) || qty <= 0) continue;
+
+          const remaining = poItem.quantityOrdered - poItem.quantityReceived;
+          if (qty > remaining) {
+            throw new Error(`Received qty (${qty}) exceeds remaining ordered qty (${remaining}) for ${poItem.productNameSnapshot}.`);
+          }
+
+          lineQtyByPoItem.set(poItemId, qty);
+          await tx.insert(goodsReceiptItems).values({
+            id: crypto.randomUUID(),
+            goodsReceiptId: receiptId,
+            poItemId,
+            productId: poItem.productId,
+            variantId: poItem.variantId,
+            quantityReceived: qty,
+            conditionNotes: l?.conditionNotes ? String(l.conditionNotes).trim() : null,
+          });
+
+          await tx
+            .update(purchaseOrderItems)
+            .set({ quantityReceived: poItem.quantityReceived + qty })
+            .where(eq(purchaseOrderItems.id, poItemId));
+
+          const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+            productId: poItem.productId,
+            variantId: poItem.variantId,
+            warehouseId: po.targetWarehouseId,
+            availableDelta: qty,
+            incomingDelta: -qty,
+          });
+
+          await tx.insert(inventoryMovements).values({
+            id: crypto.randomUUID(),
+            productId: poItem.productId,
+            variantId: poItem.variantId,
+            warehouseId: po.targetWarehouseId,
+            movementType: 'purchase_receipt',
+            quantityDelta: qty,
+            quantityBefore: beforeAvailable,
+            quantityAfter: afterAvailable,
+            referenceType: 'goods_receipt',
+            referenceId: receiptId,
+            reason: `Goods receipt ${receiptNumber} for PO ${po.poNumber}`,
+            actorUserId: actor.id,
+          });
+        }
+
+        if (lineQtyByPoItem.size === 0) {
+          throw new Error('No positive receipt quantities were provided.');
+        }
+
+        for (const item of poItems) {
+          const added = lineQtyByPoItem.get(item.id) ?? 0;
+          updatedTracker.push({
+            quantityOrdered: item.quantityOrdered,
+            quantityReceivedAfter: item.quantityReceived + added,
+          });
+        }
+
+        const nextPoStatus = computePoStatusAfterReceipt(updatedTracker);
+        await tx
+          .update(purchaseOrders)
+          .set({ status: nextPoStatus, updatedAt: new Date().toISOString() })
+          .where(eq(purchaseOrders.id, poId));
+      });
+
+      await writeAuditLog(db, actor.id, 'goods_receipt_recorded', 'goods_receipts', receiptId, {
+        poId,
+        poNumber: po.poNumber,
+        receiptNumber,
+      });
+
+      return res.status(201).json({ ok: true, id: receiptId, receiptNumber, message: `Goods receipt ${receiptNumber} posted to inventory.` });
+    } catch (err) {
+      return res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to post goods receipt.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Order Management, Payment Verification, Fulfillments & Returns
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/orders', canDashboard, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+    const warehouseFilter = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    try {
+      const [orderRows, itemRows, payRows, histRows, fulRows] = await Promise.all([
+        db
+          .select({
+            id: orders.id,
+            orderNumber: orders.orderNumber,
+            buyerUserId: orders.buyerUserId,
+            buyerName: users.fullName,
+            buyerEmail: users.email,
+            guestName: orders.guestName,
+            guestEmail: orders.guestEmail,
+            guestPhone: orders.guestPhone,
+            warehouseId: orders.warehouseId,
+            fulfillmentPartnerId: orders.fulfillmentPartnerId,
+            fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
+            fulfillmentStatus: orders.fulfillmentStatus,
+            shippingAddressId: orders.shippingAddressId,
+            shippingSnapshotJson: orders.shippingSnapshotJson,
+            orderChannel: orders.orderChannel,
+            orderStatus: orders.orderStatus,
+            priceTierSnapshot: orders.priceTierSnapshot,
+            subtotalAmount: orders.subtotalAmount,
+            shippingCostAmount: orders.shippingCostAmount,
+            discountAmount: orders.discountAmount,
+            totalAmount: orders.totalAmount,
+            currency: orders.currency,
+            notes: orders.notes,
+            createdAt: orders.createdAt,
+            updatedAt: orders.updatedAt,
+          })
+          .from(orders)
+          .leftJoin(users, eq(orders.buyerUserId, users.id))
+          .orderBy(desc(orders.createdAt)),
+        db.select().from(orderItems),
+        db.select().from(payments),
+        db.select().from(orderStatusHistory).orderBy(desc(orderStatusHistory.createdAt)),
+        db.select().from(fulfillments).orderBy(desc(fulfillments.createdAt)),
+      ]);
+
+      const itemsMap = new Map<string, typeof itemRows>();
+      for (const i of itemRows) {
+        const list = itemsMap.get(i.orderId) ?? [];
+        list.push(i);
+        itemsMap.set(i.orderId, list);
+      }
+      const payMap = new Map(payRows.map((p) => [p.orderId, p]));
+      const histMap = new Map<string, typeof histRows>();
+      for (const h of histRows) {
+        const list = histMap.get(h.orderId) ?? [];
+        list.push(h);
+        histMap.set(h.orderId, list);
+      }
+      const fulMap = new Map<string, typeof fulRows>();
+      for (const f of fulRows) {
+        const list = fulMap.get(f.orderId) ?? [];
+        list.push(f);
+        fulMap.set(f.orderId, list);
+      }
+
+      const hydrated = orderRows.map((o) => {
+        let shippingSnapshot = null;
+        try {
+          shippingSnapshot = o.shippingSnapshotJson ? JSON.parse(o.shippingSnapshotJson) : null;
+        } catch {
+          shippingSnapshot = null;
+        }
+        return {
+          ...o,
+          buyerName: o.buyerName ?? o.guestName ?? 'Guest Customer',
+          buyerEmail: o.buyerEmail ?? o.guestEmail ?? null,
+          shippingSnapshot,
+          items: itemsMap.get(o.id) ?? [],
+          payment: payMap.get(o.id) ?? null,
+          statusHistory: histMap.get(o.id) ?? [],
+          fulfillments: fulMap.get(o.id) ?? [],
+        };
+      });
+
+      const filtered = hydrated.filter((o) => {
+        if (warehouseFilter && o.warehouseId !== warehouseFilter) return false;
+        if (statusFilter === 'pending') {
+          if (!['pending', 'awaiting_payment', 'pending_payment', 'payment_pending_verification', 'draft'].includes(o.orderStatus)) {
+            return false;
+          }
+        } else if (statusFilter === 'processing') {
+          if (!['paid', 'confirmed', 'processing', 'ready_for_fulfillment'].includes(o.orderStatus)) {
+            return false;
+          }
+        } else if (statusFilter === 'shipped') {
+          if (o.orderStatus !== 'shipped') return false;
+        } else if (statusFilter === 'completed') {
+          if (o.orderStatus !== 'completed') return false;
+        } else if (statusFilter === 'cancelled') {
+          if (!['cancelled', 'return_requested', 'returned'].includes(o.orderStatus)) return false;
+        } else if (statusFilter !== 'all' && o.orderStatus !== statusFilter) {
+          return false;
+        }
+
+        if (!search) return true;
+        const itemText = o.items.map((i) => `${i.productNameSnapshot} ${i.skuSnapshot ?? ''}`).join(' ');
+        return `${o.orderNumber} ${o.buyerName ?? ''} ${o.buyerEmail ?? ''} ${o.guestPhone ?? ''} ${itemText}`
+          .toLowerCase()
+          .includes(search);
+      });
+
+      const counts = {
+        total: hydrated.length,
+        pending: hydrated.filter((o) =>
+          ['pending', 'awaiting_payment', 'pending_payment', 'payment_pending_verification'].includes(o.orderStatus)
+        ).length,
+        processing: hydrated.filter((o) =>
+          ['paid', 'confirmed', 'processing', 'ready_for_fulfillment', 'shipped'].includes(o.orderStatus)
+        ).length,
+        completed: hydrated.filter((o) => o.orderStatus === 'completed').length,
+        cancelled: hydrated.filter((o) => ['cancelled', 'returned'].includes(o.orderStatus)).length,
+      };
+
+      return res.json({ items: filtered, counts });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.patch('/api/operations/orders/:id/status', canOrders, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const orderId = String(req.params.id ?? '');
+    const nextOrderStatus = req.body?.orderStatus ? (String(req.body.orderStatus).trim() as OrderStatus) : null;
+    const nextPaymentStatus = req.body?.paymentStatus ? String(req.body.paymentStatus).trim() : null;
+    const reason = String(req.body?.reason ?? '').trim() || null;
+
+    try {
+      const orderRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (orderRows.length === 0) return res.status(404).json({ ok: false, message: 'Order not found.' });
+      const order = orderRows[0];
+      const currentStatus = order.orderStatus as OrderStatus;
+
+      if (nextOrderStatus && nextOrderStatus !== currentStatus) {
+        const allowed = getAllowedNextOrderStatuses(currentStatus, 'admin');
+        if (!allowed.includes(nextOrderStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Invalid status transition from "${currentStatus}" to "${nextOrderStatus}".`,
+          });
+        }
+      }
+
+      if (
+        nextPaymentStatus &&
+        !hasOperationalCapability(actor.roleCode, actor.secondaryRoles, 'payments.verify')
+      ) {
+        return res.status(403).json({
+          ok: false,
+          message: 'Payment verification authority ("payments.verify") is required to update payment status.',
+        });
+      }
+
+      const items = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+      const whId = order.warehouseId || 'wh-main-central';
+      const nowIso = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        if (nextPaymentStatus) {
+          const payUpdates: Record<string, unknown> = { paymentStatus: nextPaymentStatus };
+          if (nextPaymentStatus === 'paid') {
+            payUpdates.paidAt = nowIso;
+            payUpdates.amountPaid = order.totalAmount;
+          }
+          await tx.update(payments).set(payUpdates).where(eq(payments.orderId, orderId));
+        }
+
+        if (nextOrderStatus && nextOrderStatus !== currentStatus) {
+          await tx
+            .update(orders)
+            .set({ orderStatus: nextOrderStatus, updatedAt: nowIso })
+            .where(eq(orders.id, orderId));
+
+          await tx.insert(orderStatusHistory).values({
+            id: crypto.randomUUID(),
+            orderId,
+            fromStatus: currentStatus,
+            toStatus: nextOrderStatus,
+            changedByUserId: actor.id,
+            reason,
+          });
+
+          const wasReserved = isStockReservedStatus(currentStatus);
+
+          if (wasReserved && nextOrderStatus === 'cancelled') {
+            for (const item of items) {
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: whId,
+                availableDelta: item.quantity,
+                reservedDelta: -item.quantity,
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: whId,
+                movementType: 'adjustment_increase',
+                quantityDelta: item.quantity,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'order',
+                referenceId: orderId,
+                reason: `Released reserved stock upon order ${order.orderNumber} cancellation`,
+                actorUserId: actor.id,
+              });
+            }
+            await tx
+              .update(stockReservations)
+              .set({ status: 'released', updatedAt: nowIso })
+              .where(eq(stockReservations.orderId, orderId));
+          } else if (wasReserved && isStockCommittedStatus(nextOrderStatus)) {
+            for (const item of items) {
+              await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: whId,
+                reservedDelta: -item.quantity,
+              });
+            }
+            await tx
+              .update(stockReservations)
+              .set({ status: 'committed', updatedAt: nowIso })
+              .where(eq(stockReservations.orderId, orderId));
+          }
+        }
+      });
+
+      await writeAuditLog(db, actor.id, 'order_status_updated', 'orders', orderId, {
+        orderNumber: order.orderNumber,
+        fromStatus: currentStatus,
+        toStatus: nextOrderStatus,
+        nextPaymentStatus,
+      });
+
+      if (nextOrderStatus === 'cancelled' || nextOrderStatus === 'returned' || nextPaymentStatus === 'refunded' || nextPaymentStatus === 'failed') {
+        await cancelOrReverseOrderCommissions(
+          db,
+          orderId,
+          actor.id,
+          `Status pesanan diubah ke ${nextOrderStatus ?? nextPaymentStatus}`
+        ).catch(() => undefined);
+      } else if (nextPaymentStatus === 'paid') {
+        await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => undefined);
+      }
+
+      return res.json({ ok: true, message: `Order ${order.orderNumber} updated.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to update order.' });
+    }
+  });
+
+  app.post('/api/operations/orders/:id/fulfillments', canFulfillment, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const orderId = String(req.params.id ?? '');
+    const warehouseId = String(req.body?.warehouseId ?? '').trim();
+    const courierName = String(req.body?.courierName ?? '').trim() || null;
+    const trackingNumber = String(req.body?.trackingNumber ?? '').trim() || null;
+    const nextStatus = String(req.body?.status ?? 'picking').trim() as FulfillmentStatus;
+    const notes = String(req.body?.notes ?? '').trim() || null;
+
+    try {
+      const orderRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (orderRows.length === 0) return res.status(404).json({ ok: false, message: 'Order not found.' });
+      const order = orderRows[0];
+      const whId = warehouseId || order.warehouseId || 'wh-main-central';
+      const nowIso = new Date().toISOString();
+      const fulId = crypto.randomUUID();
+      const fulNumber = generateOperationalCode('FUL', crypto.randomBytes(3).toString('hex'));
+
+      await db.transaction(async (tx) => {
+        await tx.insert(fulfillments).values({
+          id: fulId,
+          fulfillmentNumber: fulNumber,
+          orderId,
+          warehouseId: whId,
+          status: nextStatus,
+          courierName,
+          trackingNumber,
+          pickedByUserId: ['picking', 'packing', 'ready_to_ship', 'shipped', 'delivered'].includes(nextStatus)
+            ? actor.id
+            : null,
+          packedByUserId: ['packing', 'ready_to_ship', 'shipped', 'delivered'].includes(nextStatus)
+            ? actor.id
+            : null,
+          dispatchedAt: nextStatus === 'shipped' || nextStatus === 'delivered' ? nowIso : null,
+          deliveredAt: nextStatus === 'delivered' ? nowIso : null,
+          notes,
+        });
+
+        await tx
+          .update(orders)
+          .set({
+            fulfillmentStatus: nextStatus,
+            orderStatus:
+              nextStatus === 'delivered'
+                ? 'completed'
+                : nextStatus === 'shipped'
+                  ? 'shipped'
+                  : nextStatus === 'ready_to_ship'
+                    ? 'ready_for_fulfillment'
+                    : 'processing',
+            updatedAt: nowIso,
+          })
+          .where(eq(orders.id, orderId));
+
+        if (nextStatus === 'shipped' || nextStatus === 'delivered') {
+          const activeRes = await tx
+            .select()
+            .from(stockReservations)
+            .where(and(eq(stockReservations.orderId, orderId), eq(stockReservations.status, 'active')));
+          if (activeRes.length > 0) {
+            for (const r of activeRes) {
+              await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: r.productId,
+                variantId: r.variantId,
+                warehouseId: r.warehouseId,
+                reservedDelta: -r.quantityReserved,
+              });
+            }
+            await tx
+              .update(stockReservations)
+              .set({ status: 'committed', updatedAt: nowIso })
+              .where(eq(stockReservations.orderId, orderId));
+          }
+        }
+      });
+
+      await writeAuditLog(db, actor.id, 'fulfillment_created', 'fulfillments', fulId, {
+        orderId,
+        fulfillmentNumber: fulNumber,
+        status: nextStatus,
+        courierName,
+        trackingNumber,
+      });
+
+      return res.status(201).json({ ok: true, id: fulId, fulfillmentNumber: fulNumber, message: `Fulfillment ${fulNumber} saved.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to create fulfillment.' });
+    }
+  });
+
+  app.patch('/api/operations/fulfillments/:id', canFulfillment, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '');
+    const nextStatus = req.body?.status ? (String(req.body.status).trim() as FulfillmentStatus) : null;
+
+    try {
+      const rows = await db.select().from(fulfillments).where(eq(fulfillments.id, id)).limit(1);
+      if (rows.length === 0) return res.status(404).json({ ok: false, message: 'Fulfillment not found.' });
+      const ful = rows[0];
+
+      if (nextStatus && nextStatus !== ful.status && !canTransitionFulfillmentStatus(ful.status as FulfillmentStatus, nextStatus)) {
+        return res.status(400).json({ ok: false, message: `Invalid fulfillment transition from "${ful.status}" to "${nextStatus}".` });
+      }
+
+      const nowIso = new Date().toISOString();
+      await db.transaction(async (tx) => {
+        const updates: Record<string, unknown> = { updatedAt: nowIso };
+        if (req.body?.courierName !== undefined) updates.courierName = String(req.body.courierName ?? '').trim() || null;
+        if (req.body?.trackingNumber !== undefined) updates.trackingNumber = String(req.body.trackingNumber ?? '').trim() || null;
+        if (req.body?.notes !== undefined) updates.notes = String(req.body.notes ?? '').trim() || null;
+        if (nextStatus) {
+          updates.status = nextStatus;
+          if (nextStatus === 'packing') updates.packedByUserId = actor.id;
+          if (nextStatus === 'shipped') updates.dispatchedAt = nowIso;
+          if (nextStatus === 'delivered') updates.deliveredAt = nowIso;
+
+          await tx
+            .update(orders)
+            .set({
+              fulfillmentStatus: nextStatus,
+              orderStatus:
+                nextStatus === 'delivered'
+                  ? 'completed'
+                  : nextStatus === 'shipped'
+                    ? 'shipped'
+                    : nextStatus === 'ready_to_ship'
+                      ? 'ready_for_fulfillment'
+                      : 'processing',
+              updatedAt: nowIso,
+            })
+            .where(eq(orders.id, ful.orderId));
+
+          if (nextStatus === 'shipped' || nextStatus === 'delivered') {
+            const activeRes = await tx
+              .select()
+              .from(stockReservations)
+              .where(and(eq(stockReservations.orderId, ful.orderId), eq(stockReservations.status, 'active')));
+            for (const r of activeRes) {
+              await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: r.productId,
+                variantId: r.variantId,
+                warehouseId: r.warehouseId,
+                reservedDelta: -r.quantityReserved,
+              });
+            }
+            if (activeRes.length > 0) {
+              await tx
+                .update(stockReservations)
+                .set({ status: 'committed', updatedAt: nowIso })
+                .where(eq(stockReservations.orderId, ful.orderId));
+            }
+          }
+        }
+        await tx.update(fulfillments).set(updates).where(eq(fulfillments.id, id));
+      });
+
+      return res.json({ ok: true, message: 'Fulfillment updated cleanly.' });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to update fulfillment.' });
+    }
+  });
+
+  // Returns & Inspection Preparation
+  app.get('/api/operations/returns', canDashboard, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const [retRows, rItems, ordRows] = await Promise.all([
+        db.select().from(returns).orderBy(desc(returns.createdAt)),
+        db.select().from(returnItems),
+        db.select({ id: orders.id, orderNumber: orders.orderNumber }).from(orders),
+      ]);
+      const ordMap = new Map(ordRows.map((o) => [o.id, o.orderNumber]));
+      const itemsByRet = new Map<string, typeof rItems>();
+      for (const it of rItems) {
+        const list = itemsByRet.get(it.returnId) ?? [];
+        list.push(it);
+        itemsByRet.set(it.returnId, list);
+      }
+
+      return res.json({
+        items: retRows.map((r) => ({
+          ...r,
+          orderNumber: ordMap.get(r.orderId) ?? r.orderId,
+          items: itemsByRet.get(r.id) ?? [],
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({ items: [], message: err instanceof Error ? err.message : 'Failed.' });
+    }
+  });
+
+  app.post('/api/orders/:id/returns', async (req: Request, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ ok: false, message: 'Database unavailable.' });
+    const user = await resolveSessionUser(req);
+    const orderId = String(req.params.id ?? '');
+    const reason = String(req.body?.reason ?? '').trim();
+    const lines = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (reason.length < 5) {
+      return res.status(400).json({ ok: false, message: 'Provide a clear return reason (at least 5 characters).' });
+    }
+
+    try {
+      const orderRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (orderRows.length === 0) return res.status(404).json({ ok: false, message: 'Order not found.' });
+      const order = orderRows[0];
+
+      // Buyers can request return for their own shipped/completed order; staff/admin for any order
+      const isStaff = user && ['admin', 'super_admin', 'order_manager', 'warehouse_manager'].includes(user.roleCode);
+      if (!isStaff && (!user || order.buyerUserId !== user.id)) {
+        return res.status(403).json({ ok: false, message: 'Unauthorized to request return for this order.' });
+      }
+      if (!['shipped', 'completed'].includes(order.orderStatus)) {
+        return res.status(400).json({ ok: false, message: 'Returns can only be requested on shipped or completed orders.' });
+      }
+
+      const oItems = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+      const oItemMap = new Map(oItems.map((i) => [i.id, i]));
+      const returnId = crypto.randomUUID();
+      const returnNumber = generateOperationalCode('RET', crypto.randomBytes(3).toString('hex'));
+
+      await db.transaction(async (tx) => {
+        await tx.insert(returns).values({
+          id: returnId,
+          returnNumber,
+          orderId,
+          warehouseId: order.warehouseId || 'wh-main-central',
+          requestedByUserId: user?.id ?? null,
+          status: 'requested',
+          reason,
+          refundPrepStatus: 'none',
+        });
+
+        const itemsToInsert = lines.length > 0 ? lines : oItems.map((i) => ({ orderItemId: i.id, quantityRequested: i.quantity }));
+        for (const l of itemsToInsert) {
+          const oi = oItemMap.get(String(l?.orderItemId ?? ''));
+          const qty = Math.floor(Number(l?.quantityRequested ?? 0));
+          if (!oi || !Number.isInteger(qty) || qty <= 0 || qty > oi.quantity) {
+            throw new Error('Invalid return item quantity.');
+          }
+          await tx.insert(returnItems).values({
+            id: crypto.randomUUID(),
+            returnId,
+            orderItemId: oi.id,
+            productId: oi.productId,
+            variantId: oi.variantId,
+            quantityRequested: qty,
+            conditionStatus: 'pending_inspection',
+          });
+        }
+
+        await tx
+          .update(orders)
+          .set({ orderStatus: 'return_requested', updatedAt: new Date().toISOString() })
+          .where(eq(orders.id, orderId));
+
+        await tx.insert(orderStatusHistory).values({
+          id: crypto.randomUUID(),
+          orderId,
+          fromStatus: order.orderStatus,
+          toStatus: 'return_requested',
+          changedByUserId: user?.id ?? null,
+          reason: `Return ${returnNumber} requested: ${reason}`,
+        });
+      });
+
+      return res.status(201).json({ ok: true, id: returnId, returnNumber, message: `Return ${returnNumber} submitted for warehouse inspection.` });
+    } catch (err) {
+      return res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to submit return.' });
+    }
+  });
+
+  app.patch('/api/operations/returns/:id/inspect', canReturns, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '');
+    const nextStatus = String(req.body?.status ?? '').trim() as ReturnStatus;
+    const inspectionNotes = String(req.body?.inspectionNotes ?? '').trim() || null;
+
+    try {
+      const retRows = await db.select().from(returns).where(eq(returns.id, id)).limit(1);
+      if (retRows.length === 0) return res.status(404).json({ ok: false, message: 'Return record not found.' });
+      const ret = retRows[0];
+
+      if (!canTransitionReturnStatus(ret.status as ReturnStatus, nextStatus)) {
+        return res.status(400).json({
+          ok: false,
+          message: `Cannot transition return from "${ret.status}" to "${nextStatus}". Warehouse inspection must precede approval.`,
+        });
+      }
+
+      const rItems = await db.select().from(returnItems).where(eq(returnItems.returnId, id));
+      const nowIso = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(returns)
+          .set({
+            status: nextStatus,
+            inspectionNotes: inspectionNotes ?? ret.inspectionNotes,
+            inspectedByUserId: actor.id,
+            refundPrepStatus:
+              nextStatus === 'approved_restock' || nextStatus === 'approved_damaged'
+                ? 'pending_finance'
+                : ret.refundPrepStatus,
+            updatedAt: nowIso,
+          })
+          .where(eq(returns.id, id));
+
+        if (nextStatus === 'approved_restock') {
+          for (const item of rItems) {
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: ret.warehouseId,
+              availableDelta: item.quantityRequested,
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: ret.warehouseId,
+              movementType: 'customer_return',
+              quantityDelta: item.quantityRequested,
+              quantityBefore: beforeAvailable,
+              quantityAfter: afterAvailable,
+              referenceType: 'return',
+              referenceId: ret.id,
+              reason: `Verified restock from return ${ret.returnNumber}`,
+              actorUserId: actor.id,
+            });
+            await tx
+              .update(returnItems)
+              .set({
+                quantityApprovedRestock: item.quantityRequested,
+                conditionStatus: 'good_restocked',
+              })
+              .where(eq(returnItems.id, item.id));
+          }
+          await tx
+            .update(orders)
+            .set({ orderStatus: 'returned', updatedAt: nowIso })
+            .where(eq(orders.id, ret.orderId));
+        } else if (nextStatus === 'approved_damaged') {
+          for (const item of rItems) {
+            await tx
+              .update(returnItems)
+              .set({
+                quantityDamaged: item.quantityRequested,
+                conditionStatus: 'damaged_not_restocked',
+              })
+              .where(eq(returnItems.id, item.id));
+          }
+          await tx
+            .update(orders)
+            .set({ orderStatus: 'returned', updatedAt: nowIso })
+            .where(eq(orders.id, ret.orderId));
+        }
+      });
+
+      await writeAuditLog(db, actor.id, 'return_inspected', 'returns', id, {
+        returnNumber: ret.returnNumber,
+        nextStatus,
+        inspectionNotes,
+      });
+
+      if (nextStatus === 'approved_restock' || nextStatus === 'approved_damaged') {
+        await cancelOrReverseOrderCommissions(
+          db,
+          ret.orderId,
+          actor.id,
+          `Retur ${ret.returnNumber} disetujui (${nextStatus})`
+        ).catch(() => undefined);
+      }
+
+      return res.json({ ok: true, message: `Return ${ret.returnNumber} updated to ${nextStatus}.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to process inspection.' });
+    }
+  });
+}

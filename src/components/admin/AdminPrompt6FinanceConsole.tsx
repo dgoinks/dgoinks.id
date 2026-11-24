@@ -1,0 +1,1902 @@
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Ban,
+  CheckCircle2,
+  Coins,
+  Download,
+  FileCheck2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Scale,
+  ShieldCheck,
+  Snowflake,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  formatFinanceStatusLabel,
+  formatTransactionTypeLabel,
+  formatWalletLedgerTypeLabel,
+} from '../../shared/commissionWallet';
+import { formatCurrencyAmount, formatPartnerTierLabel } from '../../shared/ecosystem';
+import { useLocalizedCopy } from '../../utils/languageContext';
+import { apiFetch } from '../../utils/sessionClient';
+import { Button } from '../ui/Button';
+import { Card } from '../ui/Card';
+import { EmptyState, ErrorState, LoadingState } from '../ui/StateViews';
+import { StatusBadge } from '../ui/StatusBadge';
+
+interface AdminPrompt6FinanceConsoleProps {
+  mode: 'commissions' | 'partner_wallet' | 'finance' | 'settlements';
+  canCreate: boolean;
+  canUpdate: boolean;
+  canApprove: boolean;
+  canReject: boolean;
+  canExport: boolean;
+  onJumpSection?: (sectionId: string) => void;
+}
+
+function mapStatusTone(status: string): 'success' | 'warning' | 'error' | 'info' | 'neutral' {
+  switch (status) {
+    case 'active':
+    case 'credited':
+    case 'applied':
+    case 'PAID':
+    case 'RECONCILED':
+    case 'matched':
+      return 'success';
+    case 'pending_approval':
+    case 'pending_review':
+    case 'PENDING_APPROVAL':
+    case 'PROCESSING':
+    case 'disabled_pending_approval':
+      return 'warning';
+    case 'rejected':
+    case 'cancelled':
+    case 'reversed':
+    case 'FAILED':
+    case 'CANCELLED':
+    case 'frozen':
+    case 'mismatch_detected':
+      return 'error';
+    case 'approved':
+    case 'APPROVED':
+      return 'info';
+    default:
+      return 'neutral';
+  }
+}
+
+const TIER_COLORS = ['#28643B', '#A8D92F', '#2D5AB8', '#D9822B', '#5A695E'];
+
+export function AdminPrompt6FinanceConsole({
+  mode,
+  canCreate,
+  canUpdate,
+  canApprove,
+  canReject,
+  canExport,
+  onJumpSection,
+}: AdminPrompt6FinanceConsoleProps) {
+  const { language, bi } = useLocalizedCopy();
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const [overview, setOverview] = useState<any>(null);
+  const [prepFinance, setPrepFinance] = useState<any>(null);
+  const [policies, setPolicies] = useState<any[]>([]);
+  const [commissions, setCommissions] = useState<any[]>([]);
+  const [referrals, setReferrals] = useState<any[]>([]);
+  const [walletsData, setWalletsData] = useState<any>(null);
+  const [settlementsData, setSettlementsData] = useState<any>(null);
+  const [reconciliations, setReconciliations] = useState<any[]>([]);
+  const [finAuditLogs, setFinAuditLogs] = useState<any[]>([]);
+
+  // Sub-tabs & drawers
+  const [commTab, setCommTab] = useState<'queue' | 'policies' | 'referrals'>('queue');
+  const [commFilter, setCommFilter] = useState('all');
+  const [commSearch, setCommSearch] = useState('');
+  const [selectedWalletId, setSelectedWalletId] = useState<string | null>(null);
+  const [walletLedger, setWalletLedger] = useState<any[]>([]);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+
+  // Forms
+  const [showPolicyForm, setShowPolicyForm] = useState(false);
+  const [polCode, setPolCode] = useState('');
+  const [polName, setPolName] = useState('');
+  const [polDesc, setPolDesc] = useState('');
+  const [polTier, setPolTier] = useState('all');
+  const [polTxType, setPolTxType] = useState('all_verified_sales');
+  const [polBasis, setPolBasis] = useState('subtotal_excluding_shipping');
+  const [polType, setPolType] = useState('percentage');
+  const [polRateBps, setPolRateBps] = useState('500');
+  const [polFixedAmt, setPolFixedAmt] = useState('');
+  const [polMinOrder, setPolMinOrder] = useState('0');
+  const [polMaxCap, setPolMaxCap] = useState('');
+  const [polSubmitNow, setPolSubmitNow] = useState(true);
+
+  const [adjWalletId, setAdjWalletId] = useState('');
+  const [adjType, setAdjType] = useState<'credit' | 'debit'>('credit');
+  const [adjAmount, setAdjAmount] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+  const [adjRef, setAdjRef] = useState('');
+
+  const [stlWalletId, setStlWalletId] = useState('');
+  const [stlAmount, setStlAmount] = useState('');
+  const [stlChannel, setStlChannel] = useState('Transfer Bank Manual (Persiapan)');
+  const [stlNotes, setStlNotes] = useState('');
+  const [stlSubmitNow, setStlSubmitNow] = useState(true);
+
+  const [paidBatchId, setPaidBatchId] = useState<string | null>(null);
+  const [paidExternalRef, setPaidExternalRef] = useState('');
+  const [decisionBusyId, setDecisionBusyId] = useState<string | null>(null);
+  const [reverseTargetId, setReverseTargetId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+
+  const [evalOrderId, setEvalOrderId] = useState('');
+  const [reportType, setReportType] = useState<'commission_by_partner' | 'wallet_balances' | 'settlements'>('commission_by_partner');
+  const [reportPreview, setReportPreview] = useState<{ headers: string[]; rows: any[] } | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const ovRes = await apiFetch('/api/enterprise/finance/overview', { credentials: 'same-origin' });
+      const ovJson = await ovRes.json();
+      if (!ovRes.ok) {
+        setError(ovJson.message ?? bi('Gagal memuat modul keuangan.', 'Unable to load financial workspace.'));
+        return;
+      }
+      setOverview(ovJson);
+
+      if (mode === 'commissions') {
+        const [pRes, cRes, rRes] = await Promise.all([
+          apiFetch('/api/enterprise/finance/policies', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/commissions', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/referrals', { credentials: 'same-origin' }),
+        ]);
+        const [pJson, cJson, rJson] = await Promise.all([pRes.json(), cRes.json(), rRes.json()]);
+        setPolicies(Array.isArray(pJson.items) ? pJson.items : []);
+        setCommissions(Array.isArray(cJson.items) ? cJson.items : []);
+        setReferrals(Array.isArray(rJson.items) ? rJson.items : []);
+      } else if (mode === 'partner_wallet') {
+        const wRes = await apiFetch('/api/enterprise/finance/wallets', { credentials: 'same-origin' });
+        const wJson = await wRes.json();
+        setWalletsData(wJson);
+        const firstWallet = wJson?.wallets?.[0]?.id;
+        if (firstWallet && !adjWalletId) setAdjWalletId(firstWallet);
+      } else if (mode === 'settlements') {
+        const [sRes, wRes, recRes] = await Promise.all([
+          apiFetch('/api/enterprise/finance/settlements', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/wallets', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/reconciliations', { credentials: 'same-origin' }),
+        ]);
+        const [sJson, wJson, recJson] = await Promise.all([sRes.json(), wRes.json(), recRes.json()]);
+        setSettlementsData(sJson);
+        setWalletsData(wJson);
+        setReconciliations(Array.isArray(recJson.items) ? recJson.items : []);
+        const firstWallet = wJson?.wallets?.[0]?.id;
+        if (firstWallet && !stlWalletId) setStlWalletId(firstWallet);
+      } else {
+        const [prepRes, audRes, repRes] = await Promise.all([
+          apiFetch('/api/enterprise/preparation/finance', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/audit-logs', { credentials: 'same-origin' }),
+          apiFetch(`/api/enterprise/finance/reports?type=${reportType}`, { credentials: 'same-origin' }),
+        ]);
+        const [prepJson, audJson, repJson] = await Promise.all([
+          prepRes.json(),
+          audRes.json(),
+          repRes.json(),
+        ]);
+        setPrepFinance(prepJson);
+        setFinAuditLogs(Array.isArray(audJson.items) ? audJson.items : []);
+        if (repRes.ok) {
+          setReportPreview({ headers: repJson.headers ?? [], rows: repJson.rows ?? [] });
+        }
+      }
+    } catch {
+      setError(bi('Terjadi gangguan koneksi ke server keuangan.', 'Unable to reach enterprise finance API.'));
+    } finally {
+      setLoading(false);
+    }
+  }, [mode, reportType]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const loadLedger = async (walletId: string) => {
+    setSelectedWalletId(walletId);
+    setLedgerLoading(true);
+    try {
+      const res = await apiFetch(`/api/enterprise/finance/wallets/${encodeURIComponent(walletId)}/ledger`, {
+        credentials: 'same-origin',
+      });
+      const json = await res.json();
+      setWalletLedger(Array.isArray(json.items) ? json.items : []);
+    } finally {
+      setLedgerLoading(false);
+    }
+  };
+
+  const handleCreatePolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    setDecisionBusyId('create-policy');
+    try {
+      const res = await apiFetch('/api/enterprise/finance/policies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          code: polCode,
+          name: polName,
+          description: polDesc,
+          applicablePartnerTier: polTier,
+          applicableTransactionType: polTxType,
+          calculationBasis: polBasis,
+          commissionType: polType,
+          commissionRateBps: polType === 'percentage' ? Number(polRateBps) : null,
+          fixedAmount: polType === 'fixed_amount' ? Number(polFixedAmt) : null,
+          minOrderAmount: Number(polMinOrder || 0),
+          maxLimitAmount: polMaxCap ? Number(polMaxCap) : null,
+          submitForApproval: polSubmitNow,
+          mlmProhibited: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: 'error', text: json.message ?? 'Gagal menyimpan kebijakan.' });
+        return;
+      }
+      setBanner({ type: 'success', text: json.message });
+      setShowPolicyForm(false);
+      setPolCode('');
+      setPolName('');
+      setPolDesc('');
+      await loadAll();
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
+  const handlePolicyApprove = async (id: string) => {
+    setBanner(null);
+    setDecisionBusyId(id);
+    try {
+      const res = await apiFetch(`/api/enterprise/finance/policies/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+      if (res.ok) await loadAll();
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
+  const handlePolicyDeactivate = async (id: string) => {
+    setBanner(null);
+    setDecisionBusyId(id);
+    try {
+      const res = await apiFetch(`/api/enterprise/finance/policies/${encodeURIComponent(id)}/deactivate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ status: 'inactive' }),
+      });
+      const json = await res.json();
+      setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+      if (res.ok) await loadAll();
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
+  const handleCommissionDecision = async (id: string, action: 'approve' | 'reject' | 'reverse', notes?: string) => {
+    setBanner(null);
+    setDecisionBusyId(id);
+    try {
+      const res = await apiFetch(`/api/enterprise/finance/commissions/${encodeURIComponent(id)}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ action, notes }),
+      });
+      const json = await res.json();
+      setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+      if (res.ok) {
+        setReverseTargetId(null);
+        setReverseReason('');
+        await loadAll();
+      }
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
+  const handleEvaluateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evalOrderId.trim()) return;
+    setBanner(null);
+    setDecisionBusyId('eval-order');
+    try {
+      const res = await apiFetch(
+        `/api/enterprise/finance/commissions/evaluate/${encodeURIComponent(evalOrderId.trim())}`,
+        { method: 'POST', credentials: 'same-origin' }
+      );
+      const json = await res.json();
+      setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+      if (res.ok) {
+        setEvalOrderId('');
+        await loadAll();
+      }
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
+  const handleEnsureWallet = async (partnerId: string) => {
+    setBanner(null);
+    const res = await apiFetch(`/api/enterprise/finance/wallets/ensure/${encodeURIComponent(partnerId)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) await loadAll();
+  };
+
+  const handleToggleFreezeWallet = async (walletId: string, currentStatus: string) => {
+    const nextStatus = currentStatus === 'frozen' ? 'active' : 'frozen';
+    const res = await apiFetch(`/api/enterprise/finance/wallets/${encodeURIComponent(walletId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) await loadAll();
+  };
+
+  const handleCreateAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    const res = await apiFetch('/api/enterprise/finance/adjustments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        walletId: adjWalletId,
+        adjustmentType: adjType,
+        amount: Number(adjAmount),
+        reason: adjReason,
+        supportingReference: adjRef,
+      }),
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) {
+      setAdjAmount('');
+      setAdjReason('');
+      setAdjRef('');
+      await loadAll();
+    }
+  };
+
+  const handleAdjustmentDecision = async (id: string, action: 'approve' | 'reject') => {
+    setBanner(null);
+    const res = await apiFetch(`/api/enterprise/finance/adjustments/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ action }),
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) {
+      await loadAll();
+      if (selectedWalletId) await loadLedger(selectedWalletId);
+    }
+  };
+
+  const handleCreateSettlement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    const res = await apiFetch('/api/enterprise/finance/settlements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        walletId: stlWalletId,
+        totalAmount: Number(stlAmount),
+        payoutChannelLabel: stlChannel,
+        notes: stlNotes,
+        submitImmediately: stlSubmitNow,
+      }),
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) {
+      setStlAmount('');
+      setStlNotes('');
+      await loadAll();
+    }
+  };
+
+  const handleSettlementTransition = async (batchId: string, toStatus: string, externalRef?: string) => {
+    setBanner(null);
+    const res = await apiFetch(`/api/enterprise/finance/settlements/${encodeURIComponent(batchId)}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ toStatus, externalReference: externalRef }),
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) {
+      setPaidBatchId(null);
+      setPaidExternalRef('');
+      await loadAll();
+    }
+  };
+
+  const handleRunReconciliation = async () => {
+    setBanner(null);
+    const res = await apiFetch('/api/enterprise/finance/reconciliations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        periodLabel: new Date().toISOString().slice(0, 7),
+        notes: 'Rekonsiliasi ledger dompet & komisi oleh Enterprise Admin',
+      }),
+    });
+    const json = await res.json();
+    setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
+    if (res.ok) await loadAll();
+  };
+
+  if (loading) return <LoadingState rows={5} />;
+  if (error) return <ErrorState message={error} onRetry={loadAll} />;
+
+  const kpis = overview?.kpis ?? {};
+  const monthlySeries: Array<{ month: string; pending: number; credited: number; count: number }> =
+    overview?.monthlySeries ?? [];
+  const tierBreakdown: Array<{ tier: string; amount: number; count: number }> =
+    overview?.tierBreakdown ?? [];
+
+  const maxMonthlyVal = Math.max(
+    1,
+    ...monthlySeries.map((m) => m.credited + m.pending)
+  );
+  const totalTierAmount = Math.max(
+    1,
+    tierBreakdown.reduce((s, t) => s + t.amount, 0)
+  );
+
+  return (
+    <div className="space-y-6">
+      {banner ? (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 rounded-[12px] border px-4 py-3 text-xs sm:text-sm font-medium ${
+            banner.type === 'success'
+              ? 'border-[#B9DBA0] bg-[#DDF2C5] text-[#28643B]'
+              : 'border-[#F3B9B9] bg-[#FDECEC] text-[#9F1F1F]'
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)} className="font-bold cursor-pointer">
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* MODE 1: MANAJEMEN KOMISI                                              */}
+      {/* ===================================================================== */}
+      {mode === 'commissions' ? (
+        <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#17211B]">
+                {bi('Manajemen Komisi & Kebijakan Mitra', 'Commission Management & Policies')}
+              </h2>
+              <p className="mt-0.5 text-sm text-[#5A695E]">
+                {bi(
+                  'Perhitungan komisi hanya aktif bila kebijakan resmi telah disetujui manajemen. Skema MLM & perekrutan berjenjang dilarang.',
+                  'Commissions compute only under approved corporate policies. MLM trees & recruitment rewards are strictly prohibited.'
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge tone="neutral" label={bi('Non-MLM · Referral Langsung', 'Non-MLM · Direct Only')} />
+              {canCreate ? (
+                <Button variant="primary" size="sm" onClick={() => { setShowPolicyForm((v) => !v); setCommTab('policies'); }}>
+                  <Plus className="h-4 w-4" />
+                  <span>{bi('Buat Kebijakan', 'New Policy')}</span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* 4 Pastel KPI Cards matching reference */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card padding="md" className="border-[#B9DBA0] bg-[#DDF2C5]/55">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#28643B]">
+                <span>{bi('Kebijakan Aktif', 'Active Policies')}</span>
+                <FileCheck2 className="h-4 w-4" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#28643B]">
+                {kpis.activePoliciesCount ?? 0} / {kpis.totalPoliciesCount ?? 0}
+              </p>
+              <p className="mt-1 text-[11px] text-[#355E51]">
+                {kpis.activePoliciesCount > 0
+                  ? bi('Kebijakan terotorisasi aktif', 'Authorized policies active')
+                  : bi('Semua perhitungan aman nonaktif', 'Zero active policies (safe idle)')}
+              </p>
+            </Card>
+
+            <Card padding="md" className="border-[#F4DF9B] bg-[#FEF7E0]/65">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#8F5810]">
+                <span>{bi('Menunggu Tinjauan', 'Pending Review')}</span>
+                <Coins className="h-4 w-4" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#8F5810]">
+                {formatCurrencyAmount(kpis.totalCommissionPendingAmount ?? 0, 'IDR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#78531E]">
+                {kpis.pendingReviewCount ?? 0} {bi('catatan komisi menunggu persetujuan', 'records awaiting decision')}
+              </p>
+            </Card>
+
+            <Card padding="md" className="border-[#D0E0F7] bg-[#EEF4FC]/65">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#1E448A]">
+                <span>{bi('Total Komisi Dikreditkan', 'Total Credited')}</span>
+                <CheckCircle2 className="h-4 w-4" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#1E448A]">
+                {formatCurrencyAmount(kpis.totalCommissionCreditedAmount ?? 0, 'IDR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#2D4D8A]">
+                {kpis.totalCommissionsCount ?? 0} {bi('total kalkulasi tercatat', 'total calculations logged')}
+              </p>
+            </Card>
+
+            <Card padding="md" className="border-[#E2D9F7] bg-[#F3EEFC]/65">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#4D2E87]">
+                <span>{bi('Referral Langsung', 'Direct Referrals')}</span>
+                <Users className="h-4 w-4" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#4D2E87]">
+                {kpis.directReferralsCount ?? 0}
+              </p>
+              <p className="mt-1 text-[11px] text-[#5B4485]">
+                {kpis.approvedPartnersCount ?? 0} {bi('mitra terverifikasi aktif', 'verified active partners')}
+              </p>
+            </Card>
+          </div>
+
+          {/* Analytics Row matching Screenshot Reference */}
+          <div className="grid gap-5 lg:grid-cols-12">
+            <Card className="lg:col-span-7">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[#17211B]">
+                    {bi('Komisi Terverifikasi per Bulan', 'Verified Commissions by Month')}
+                  </h3>
+                  <p className="text-xs text-[#5A695E]">
+                    {bi('Hijau tua: Dikreditkan · Hijau muda: Menunggu Review', 'Forest: Credited · Lime: Pending Review')}
+                  </p>
+                </div>
+              </div>
+              {monthlySeries.length === 0 ? (
+                <div className="mt-6 flex h-44 items-center justify-center rounded-[12px] border border-dashed border-[#DCE8D0] bg-[#FAFFF4] text-xs text-[#5A695E]">
+                  {bi('Belum ada catatan komisi bulanan yang terhitung.', 'No monthly commission entries recorded yet.')}
+                </div>
+              ) : (
+                <div className="mt-4 overflow-x-auto">
+                  <svg viewBox="0 0 460 175" className="w-full min-w-[340px] h-44" role="img" aria-label={bi('Grafik komisi bulanan', 'Monthly commissions chart')}>
+                    <line x1="30" y1="145" x2="445" y2="145" stroke="#DCE8D0" strokeWidth="1" />
+                    {monthlySeries.slice(-6).map((m, idx) => {
+                      const x = 48 + idx * 66;
+                      const credH = Math.round((m.credited / maxMonthlyVal) * 115);
+                      const pendH = Math.round((m.pending / maxMonthlyVal) * 115);
+                      return (
+                        <g key={m.month}>
+                          <rect x={x} y={145 - credH - pendH} width="28" height={pendH} rx="4" fill="#A8D92F" />
+                          <rect x={x} y={145 - credH} width="28" height={credH} rx="4" fill="#28643B" />
+                          <text x={x + 14} y="162" textAnchor="middle" fontSize="10" fill="#5A695E">
+                            {m.month}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                </div>
+              )}
+            </Card>
+
+            <Card className="lg:col-span-5">
+              <h3 className="font-display text-sm font-bold text-[#17211B]">
+                {bi('Distribusi per Kategori Mitra', 'Distribution by Partner Tier')}
+              </h3>
+              {tierBreakdown.length === 0 ? (
+                <div className="mt-6 flex h-44 items-center justify-center rounded-[12px] border border-dashed border-[#DCE8D0] bg-[#FAFFF4] text-xs text-[#5A695E]">
+                  {bi('Belum ada distribusi komisi antar kategori mitra.', 'No partner tier commission distribution yet.')}
+                </div>
+              ) : (
+                <div className="mt-4 flex flex-col sm:flex-row items-center gap-5">
+                  <svg viewBox="0 0 120 120" className="h-32 w-32 shrink-0" role="img" aria-label={bi('Distribusi kategori mitra', 'Partner tier distribution')}>
+                    <circle cx="60" cy="60" r="44" fill="none" stroke="#F0F2F0" strokeWidth="16" />
+                    {(() => {
+                      let offset = 0;
+                      const circ = 2 * Math.PI * 44;
+                      return tierBreakdown.map((t, i) => {
+                        const seg = (t.amount / totalTierAmount) * circ;
+                        const el = (
+                          <circle
+                            key={t.tier}
+                            cx="60"
+                            cy="60"
+                            r="44"
+                            fill="none"
+                            stroke={TIER_COLORS[i % TIER_COLORS.length]}
+                            strokeWidth="16"
+                            strokeDasharray={`${seg} ${circ - seg}`}
+                            strokeDashoffset={-offset}
+                            transform="rotate(-90 60 60)"
+                          />
+                        );
+                        offset += seg;
+                        return el;
+                      });
+                    })()}
+                  </svg>
+                  <div className="space-y-2 flex-1 min-w-0">
+                    {tierBreakdown.map((t, i) => (
+                      <div key={t.tier} className="flex items-center justify-between text-xs gap-2">
+                        <span className="flex items-center gap-2 truncate">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: TIER_COLORS[i % TIER_COLORS.length] }}
+                          />
+                          <span className="truncate text-[#17211B]">{formatPartnerTierLabel(t.tier, language)}</span>
+                        </span>
+                        <span className="font-semibold tabular-nums text-[#28643B]">
+                          {formatCurrencyAmount(t.amount, 'IDR')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Card>
+          </div>
+
+          {/* Sub-tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE8D0] pb-3">
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'queue', label: bi(`Antrean Komisi (${commissions.length})`, `Commission Queue (${commissions.length})`) },
+                  { id: 'policies', label: bi(`Kebijakan Komisi (${policies.length})`, `Commission Policies (${policies.length})`) },
+                  { id: 'referrals', label: bi(`Referral Langsung (${referrals.length})`, `Direct Referrals (${referrals.length})`) },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCommTab(tab.id)}
+                  className={`rounded-[10px] px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    commTab === tab.id
+                      ? 'bg-[#28643B] text-[#FFFFFF]'
+                      : 'bg-[#FFFFFF] border border-[#DCE8D0] text-[#5A695E] hover:text-[#17211B]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {commTab === 'queue' && canCreate ? (
+              <form onSubmit={handleEvaluateOrder} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={evalOrderId}
+                  onChange={(e) => setEvalOrderId(e.target.value)}
+                  placeholder={bi('ID Order terverifikasi...', 'Verified Order ID...')}
+                  className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs text-[#17211B]"
+                />
+                <Button type="submit" size="sm" variant="outline" disabled={decisionBusyId === 'eval-order'}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{bi('Evaluasi Pesanan', 'Evaluate Order')}</span>
+                </Button>
+              </form>
+            ) : null}
+          </div>
+
+          {/* Create Policy Form */}
+          {showPolicyForm && commTab === 'policies' && canCreate ? (
+            <Card className="border-[#B9DBA0]">
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Tambah Kebijakan Komisi Baru (Tanpa MLM)', 'Create Commission Policy (Zero MLM)')}
+              </h3>
+              <form onSubmit={handleCreatePolicy} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Kode Kebijakan', 'Policy Code')}</label>
+                  <input
+                    required
+                    value={polCode}
+                    onChange={(e) => setPolCode(e.target.value.toUpperCase())}
+                    placeholder="RESELLER_DIRECT_5PCT"
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Nama Kebijakan', 'Policy Name')}</label>
+                  <input
+                    required
+                    value={polName}
+                    onChange={(e) => setPolName(e.target.value)}
+                    placeholder="Komisi Penjualan Langsung Reseller"
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Kategori Mitra', 'Partner Tier')}</label>
+                  <select
+                    value={polTier}
+                    onChange={(e) => setPolTier(e.target.value)}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                  >
+                    <option value="all">{bi('Semua Mitra Terverifikasi', 'All Approved Partners')}</option>
+                    <option value="reseller">{formatPartnerTierLabel('reseller', language)}</option>
+                    <option value="dgoinks_hub">{formatPartnerTierLabel('dgoinks_hub', language)}</option>
+                    <option value="distributor">{formatPartnerTierLabel('distributor', language)}</option>
+                    <option value="strategic_partner">{formatPartnerTierLabel('strategic_partner', language)}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Jenis Transaksi', 'Transaction Scope')}</label>
+                  <select
+                    value={polTxType}
+                    onChange={(e) => setPolTxType(e.target.value)}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                  >
+                    <option value="all_verified_sales">{bi('Semua Transaksi Terhubung', 'All Eligible Linked Sales')}</option>
+                    <option value="direct_referral_sale">{bi('Penjualan Pelanggan Referral Langsung', 'Direct Referral Customer Sale')}</option>
+                    <option value="partner_fulfillment">{bi('Order Dipenuhi Hub/Mitra', 'Partner Fulfillment Order')}</option>
+                    <option value="partner_order">{bi('Pembelian Langsung Mitra', 'Partner Direct Order')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Dasar Perhitungan', 'Calculation Basis')}</label>
+                  <select
+                    value={polBasis}
+                    onChange={(e) => setPolBasis(e.target.value)}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                  >
+                    <option value="subtotal_excluding_shipping">{bi('Subtotal Produk (Tanpa Ongkir)', 'Subtotal Excl. Shipping')}</option>
+                    <option value="order_total">{bi('Total Pesanan Dibayar', 'Paid Order Total')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Tipe Komisi', 'Commission Type')}</label>
+                  <select
+                    value={polType}
+                    onChange={(e) => setPolType(e.target.value)}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                  >
+                    <option value="percentage">{bi('Persentase (Basis Points, 100 = 1%)', 'Percentage (bps, 100 = 1%)')}</option>
+                    <option value="fixed_amount">{bi('Nominal Tetap (IDR)', 'Fixed Amount (IDR)')}</option>
+                  </select>
+                </div>
+                {polType === 'percentage' ? (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">
+                      {bi('Tarif Basis Points (mis. 500 = 5%)', 'Rate bps (e.g. 500 = 5%)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5000}
+                      required
+                      value={polRateBps}
+                      onChange={(e) => setPolRateBps(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs tabular-nums"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Nominal Tetap (IDR)', 'Fixed Amount (IDR)')}</label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={polFixedAmt}
+                      onChange={(e) => setPolFixedAmt(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs tabular-nums"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Min. Nilai Order (IDR)', 'Min. Order Amount')}</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={polMinOrder}
+                    onChange={(e) => setPolMinOrder(e.target.value)}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs tabular-nums"
+                  />
+                </div>
+                    <div>
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Batas Maksimum (Opsional)', 'Max Cap (Optional)')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={polMaxCap}
+                    onChange={(e) => setPolMaxCap(e.target.value)}
+                    placeholder={bi('Kosong = tanpa batas', 'Leave blank for no cap')}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label className="block text-xs font-semibold text-[#17211B]">{bi('Deskripsi & Aturan Kebijakan', 'Policy Description')}</label>
+                  <input
+                    required
+                    value={polDesc}
+                    onChange={(e) => setPolDesc(e.target.value)}
+                    placeholder={bi('Deskripsi resmi kebijakan komisi transaksi langsung terverifikasi...', 'Official policy description for direct verified transactions...')}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <label className="flex items-center gap-2 text-xs text-[#17211B]">
+                    <input
+                      type="checkbox"
+                      checked={polSubmitNow}
+                      onChange={(e) => setPolSubmitNow(e.target.checked)}
+                    />
+                    <span>{bi('Langsung ajukan untuk persetujuan Admin lain (Pending Approval)', 'Submit for second-admin approval')}</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={() => setShowPolicyForm(false)}>
+                      {bi('Batal', 'Cancel')}
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm" disabled={decisionBusyId === 'create-policy'}>
+                      {bi('Simpan Kebijakan', 'Save Policy')}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </Card>
+          ) : null}
+
+          {/* Commission Queue */}
+          {commTab === 'queue' ? (
+            <Card>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Daftar Pemeriksaan & Persetujuan Komisi', 'Commission Calculation & Approval Queue')}
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={commSearch}
+                    onChange={(e) => setCommSearch(e.target.value)}
+                    placeholder={bi('Cari no. komisi, order, mitra...', 'Search commission, order, partner...')}
+                    className="h-9 rounded-[10px] border border-[#DCE8D0] px-3 text-xs"
+                  />
+                  <select
+                    value={commFilter}
+                    onChange={(e) => setCommFilter(e.target.value)}
+                    className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
+                  >
+                    <option value="all">{bi('Semua Status', 'All Statuses')}</option>
+                    <option value="pending_review">{formatFinanceStatusLabel('pending_review', language)}</option>
+                    <option value="credited">{formatFinanceStatusLabel('credited', language)}</option>
+                    <option value="rejected">{formatFinanceStatusLabel('rejected', language)}</option>
+                    <option value="cancelled">{formatFinanceStatusLabel('cancelled', language)}</option>
+                    <option value="reversed">{formatFinanceStatusLabel('reversed', language)}</option>
+                  </select>
+                </div>
+              </div>
+
+              {(() => {
+                const filtered = commissions.filter((c) => {
+                  if (commFilter !== 'all' && c.status !== commFilter) return false;
+                  if (!commSearch.trim()) return true;
+                  const q = commSearch.toLowerCase();
+                  return `${c.commissionNumber} ${c.sourceOrderNumber} ${c.partnerName ?? ''} ${c.policyCode ?? ''}`
+                    .toLowerCase()
+                    .includes(q);
+                });
+                if (filtered.length === 0) {
+                  return (
+                    <div className="mt-4">
+                      <EmptyState
+                        title={bi('Belum Ada Catatan Komisi', 'No Commission Records')}
+                        description={bi(
+                          'Komisi hanya tercipta bila terdapat kebijakan berstatus AKTIF dan pesanan terverifikasi lunas.',
+                          'Commissions calculate only when an active approved policy matches a verified paid order.'
+                        )}
+                      />
+                    </div>
+                  );
+                }
+                return (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                          <th className="py-2 pr-3 font-semibold">{bi('No. Komisi', 'Commission')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Mitra', 'Partner')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Order', 'Order')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Kebijakan', 'Policy')}</th>
+                          <th className="py-2 pr-3 font-semibold text-right">{bi('Dasar Nilai', 'Base')}</th>
+                          <th className="py-2 pr-3 font-semibold text-right">{bi('Komisi', 'Amount')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Status', 'Status')}</th>
+                          <th className="py-2 font-semibold text-right">{bi('Aksi', 'Action')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0F2F0]">
+                        {filtered.map((c) => (
+                          <tr key={c.id}>
+                            <td className="py-2.5 pr-3 font-mono font-semibold text-[#17211B]">{c.commissionNumber}</td>
+                            <td className="py-2.5 pr-3">
+                              <p className="font-semibold text-[#17211B]">{c.partnerName ?? c.partnerCode}</p>
+                              <p className="text-[11px] text-[#5A695E]">{formatPartnerTierLabel(String(c.partnerTier), language)}</p>
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-[#28643B]">{c.sourceOrderNumber}</td>
+                            <td className="py-2.5 pr-3 font-mono text-[11px] text-[#5A695E]">{c.policyCode}</td>
+                            <td className="py-2.5 pr-3 text-right tabular-nums text-[#5A695E]">
+                              {formatCurrencyAmount(c.eligibleBaseAmount, c.currency)}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-bold tabular-nums text-[#28643B]">
+                              {formatCurrencyAmount(c.commissionAmount, c.currency)}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <StatusBadge tone={mapStatusTone(c.status)} label={formatFinanceStatusLabel(c.status, language)} />
+                            </td>
+                            <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
+                              {c.status === 'pending_review' && canApprove ? (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={decisionBusyId === c.id}
+                                  onClick={() => handleCommissionDecision(c.id, 'approve')}
+                                >
+                                  {bi('Setujui & Kredit', 'Approve')}
+                                </Button>
+                              ) : null}
+                              {c.status === 'pending_review' && canReject ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={decisionBusyId === c.id}
+                                  onClick={() => handleCommissionDecision(c.id, 'reject', 'Ditolak setelah peninjauan keuangan')}
+                                >
+                                  {bi('Tolak', 'Reject')}
+                                </Button>
+                              ) : null}
+                              {c.status === 'credited' && canApprove ? (
+                                reverseTargetId === c.id ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <input
+                                      type="text"
+                                      value={reverseReason}
+                                      onChange={(e) => setReverseReason(e.target.value)}
+                                      placeholder={bi('Alasan pembalikan...', 'Reversal reason...')}
+                                      className="h-8 rounded border border-[#DCE8D0] px-2 text-[11px]"
+                                    />
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleCommissionDecision(c.id, 'reverse', reverseReason)}
+                                    >
+                                      {bi('Balikkan', 'Confirm')}
+                                    </Button>
+                                  </span>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setReverseTargetId(c.id)}
+                                  >
+                                    {bi('Reversal', 'Reverse')}
+                                  </Button>
+                                )
+                              ) : null}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </Card>
+          ) : null}
+
+          {/* Commission Policies List */}
+          {commTab === 'policies' ? (
+            <Card>
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Daftar Kebijakan Komisi & Riwayat Versi', 'Commission Policies & Version Control')}
+              </h3>
+              <div className="mt-4 space-y-3">
+                {policies.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-col gap-3 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-[#28643B]">{p.code}</span>
+                        <span className="font-semibold text-sm text-[#17211B]">{p.name}</span>
+                        <StatusBadge tone={mapStatusTone(p.policyStatus)} label={formatFinanceStatusLabel(p.policyStatus, language)} />
+                        <StatusBadge tone="neutral" label={bi('MLM Dilarang', 'MLM Prohibited')} />
+                      </div>
+                      <p className="text-xs text-[#5A695E]">{p.description}</p>
+                      <p className="text-[11px] text-[#5A695E]">
+                        {bi('Kategori:', 'Tier:')} <strong>{formatPartnerTierLabel(p.applicablePartnerTier, language)}</strong> ·{' '}
+                        {bi('Transaksi:', 'Tx:')} <strong>{formatTransactionTypeLabel(p.applicableTransactionType, language)}</strong> ·{' '}
+                        {bi('Tarif:', 'Rate:')}{' '}
+                        <strong>
+                          {p.commissionType === 'percentage' && p.commissionRateBps
+                            ? `${(p.commissionRateBps / 100).toFixed(2)}%`
+                            : p.fixedAmount
+                              ? formatCurrencyAmount(p.fixedAmount, 'IDR')
+                              : bi('Belum ditetapkan', 'Not set')}
+                        </strong>{' '}
+                        · v{p.activeVersion ?? 1}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {(p.policyStatus === 'draft' || p.policyStatus === 'pending_approval') && canApprove ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={decisionBusyId === p.id}
+                          onClick={() => handlePolicyApprove(p.id)}
+                        >
+                          {bi('Setujui & Aktifkan', 'Approve & Activate')}
+                        </Button>
+                      ) : null}
+                      {p.policyStatus === 'active' && canUpdate ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={decisionBusyId === p.id}
+                          onClick={() => handlePolicyDeactivate(p.id)}
+                        >
+                          {bi('Nonaktifkan', 'Deactivate')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+
+          {/* Direct Referrals Directory */}
+          {commTab === 'referrals' ? (
+            <Card>
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Relasi Referral Langsung (Satu Tingkat — Tanpa Downline)', 'Direct Referral Relationships (Single-Level)')}
+              </h3>
+              {referrals.length === 0 ? (
+                <div className="mt-4">
+                  <EmptyState
+                    title={bi('Belum Ada Relasi Referral Langsung', 'No Direct Referral Links Yet')}
+                    description={bi(
+                      'Relasi tercatat otomatis saat member baru memasukkan Referral Member ID yang valid saat mendaftar.',
+                      'Links record automatically when new members register with a valid Referral Member ID.'
+                    )}
+                  />
+                </div>
+              ) : (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                        <th className="py-2 pr-3 font-semibold">{bi('Pemberi Referral', 'Referrer')}</th>
+                        <th className="py-2 pr-3 font-semibold">{bi('Member Direferensikan', 'Referred Member')}</th>
+                        <th className="py-2 pr-3 font-semibold">{bi('Sumber', 'Source')}</th>
+                        <th className="py-2 pr-3 font-semibold">{bi('Status', 'Status')}</th>
+                        <th className="py-2 font-semibold">{bi('Tanggal', 'Created')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0F2F0]">
+                      {referrals.map((r) => (
+                        <tr key={r.id}>
+                          <td className="py-2.5 pr-3">
+                            <span className="font-mono font-bold text-[#28643B]">{r.referrerMemberId}</span>{' '}
+                            <span className="text-[#17211B]">({r.referrerName})</span>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <span className="font-mono font-bold text-[#17211B]">{r.referredMemberId}</span>{' '}
+                            <span className="text-[#5A695E]">({r.referredName})</span>
+                          </td>
+                          <td className="py-2.5 pr-3 text-[#5A695E]">{r.attributionSource}</td>
+                          <td className="py-2.5 pr-3">
+                            <StatusBadge tone="success" label={formatFinanceStatusLabel(r.status, language)} />
+                          </td>
+                          <td className="py-2.5 text-[#5A695E]">{String(r.createdAt).slice(0, 10)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          ) : null}
+        </>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* MODE 2: DOMPET MITRA (PARTNER WALLET & LEDGER & ADJUSTMENTS)          */}
+      {/* ===================================================================== */}
+      {mode === 'partner_wallet' ? (
+        <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#17211B]">
+                {bi('Dompet Mitra & Buku Besar (Ledger)', 'Partner Wallets & Immutable Ledger')}
+              </h2>
+              <p className="mt-0.5 text-sm text-[#5A695E]">
+                {bi(
+                  'Saldo tersedia, tertunda, dan dicadangkan dihitung langsung dari buku besar yang tidak dapat diubah.',
+                  'Available, pending, and reserved balances are strictly derived from immutable wallet ledger entries.'
+                )}
+              </p>
+            </div>
+            <StatusBadge tone="success" label={bi('Berbasis Ledger Immutabel', 'Ledger-Verified')} />
+          </div>
+
+          {/* KPI Strip */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card padding="md" className="border-[#B9DBA0] bg-[#DDF2C5]/55">
+              <p className="text-xs font-semibold text-[#28643B]">{bi('Total Saldo Tersedia', 'Total Available')}</p>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#28643B]">
+                {formatCurrencyAmount(kpis.totalWalletAvailable ?? 0, 'IDR')}
+              </p>
+            </Card>
+            <Card padding="md" className="border-[#F4DF9B] bg-[#FEF7E0]/65">
+              <p className="text-xs font-semibold text-[#8F5810]">{bi('Total Komisi Tertunda', 'Total Pending')}</p>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#8F5810]">
+                {formatCurrencyAmount(kpis.totalWalletPending ?? 0, 'IDR')}
+              </p>
+            </Card>
+            <Card padding="md" className="border-[#D0E0F7] bg-[#EEF4FC]/65">
+              <p className="text-xs font-semibold text-[#1E448A]">{bi('Dana Dicadangkan', 'Total Reserved')}</p>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#1E448A]">
+                {formatCurrencyAmount(kpis.totalWalletReserved ?? 0, 'IDR')}
+              </p>
+            </Card>
+            <Card padding="md">
+              <p className="text-xs font-semibold text-[#5A695E]">{bi('Dompet Mitra Aktif', 'Active Wallets')}</p>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#17211B]">
+                {kpis.activeWalletsCount ?? 0}
+              </p>
+            </Card>
+          </div>
+
+          {/* Uninitialized Approved Partners Banner */}
+          {(walletsData?.approvedPartnersWithoutWallet?.length ?? 0) > 0 && canCreate ? (
+            <Card className="border-[#B9DBA0] bg-[#DDF2C5]/45">
+              <p className="text-xs font-bold text-[#28643B]">
+                {bi('Mitra Terverifikasi Belum Memiliki Dompet:', 'Verified Partners Missing Wallet:')}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {walletsData.approvedPartnersWithoutWallet.map((p: any) => (
+                  <Button key={p.id} size="sm" variant="outline" onClick={() => handleEnsureWallet(p.id)}>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{p.businessName} ({p.partnerCode})</span>
+                  </Button>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+
+          {/* Wallets Table */}
+          <Card>
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Direktori Dompet Mitra', 'Partner Wallet Directory')}
+            </h3>
+            {(walletsData?.wallets?.length ?? 0) === 0 ? (
+              <div className="mt-4">
+                <EmptyState
+                  title={bi('Belum Ada Dompet Mitra', 'No Partner Wallets Yet')}
+                  description={bi(
+                    'Dompet dibuat otomatis saat komisi pertama dihitung atau dapat diinisialisasi untuk mitra terverifikasi.',
+                    'Wallets initialize automatically upon commission calculation or manually for approved partners.'
+                  )}
+                />
+              </div>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                      <th className="py-2 pr-3 font-semibold">{bi('Mitra', 'Partner')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Tersedia', 'Available')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Tertunda', 'Pending')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Dicadangkan', 'Reserved')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Total Kredit', 'Credited')}</th>
+                      <th className="py-2 pr-3 font-semibold">{bi('Status', 'Status')}</th>
+                      <th className="py-2 font-semibold text-right">{bi('Aksi', 'Action')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0F2F0]">
+                    {walletsData.wallets.map((w: any) => (
+                      <tr key={w.id}>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-semibold text-[#17211B]">{w.partner?.businessName ?? w.partnerId}</p>
+                          <p className="font-mono text-[11px] text-[#5A695E]">
+                            {w.partner?.partnerCode} · {formatPartnerTierLabel(w.partner?.partnerTier ?? '', language)}
+                          </p>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-bold tabular-nums text-[#28643B]">
+                          {formatCurrencyAmount(w.availableBalance, w.currency)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums text-[#8F5810]">
+                          {formatCurrencyAmount(w.pendingBalance, w.currency)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums text-[#1E448A]">
+                          {formatCurrencyAmount(w.reservedBalance, w.currency)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums text-[#5A695E]">
+                          {formatCurrencyAmount(w.totalCredited, w.currency)}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <StatusBadge tone={mapStatusTone(w.status)} label={formatFinanceStatusLabel(w.status, language)} />
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
+                          <Button size="sm" variant="outline" onClick={() => loadLedger(w.id)}>
+                            {bi('Lihat Ledger', 'Inspect Ledger')}
+                          </Button>
+                          {canUpdate ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleToggleFreezeWallet(w.id, w.status)}
+                            >
+                              <Snowflake className="h-3.5 w-3.5" />
+                              <span>{w.status === 'frozen' ? bi('Aktifkan', 'Unfreeze') : bi('Bekukan', 'Freeze')}</span>
+                            </Button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {/* Selected Wallet Ledger */}
+          {selectedWalletId ? (
+            <Card className="border-[#B9DBA0]">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Rincian Mutasi Ledger Dompet', 'Wallet Ledger Entries')}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSelectedWalletId(null)}
+                  className="text-xs font-semibold text-[#5A695E] hover:text-[#17211B] cursor-pointer"
+                >
+                  {bi('Tutup', 'Close')}
+                </button>
+              </div>
+              {ledgerLoading ? (
+                <LoadingState rows={3} />
+              ) : walletLedger.length === 0 ? (
+                <p className="mt-3 text-xs text-[#5A695E]">{bi('Belum ada mutasi pada dompet ini.', 'No ledger entries for this wallet.')}</p>
+              ) : (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                        <th className="py-2 pr-3 font-semibold">{bi('No. Entri', 'Entry')}</th>
+                        <th className="py-2 pr-3 font-semibold">{bi('Tipe', 'Type')}</th>
+                        <th className="py-2 pr-3 font-semibold">{bi('Deskripsi', 'Description')}</th>
+                        <th className="py-2 pr-3 font-semibold text-right">{bi('Nominal', 'Amount')}</th>
+                        <th className="py-2 pr-3 font-semibold text-right">{bi('Saldo Akhir', 'After')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0F2F0]">
+                      {walletLedger.map((l) => (
+                        <tr key={l.id}>
+                          <td className="py-2 pr-3 font-mono font-semibold">{l.entryNumber}</td>
+                          <td className="py-2 pr-3">{formatWalletLedgerTypeLabel(l.transactionType, language)}</td>
+                          <td className="py-2 pr-3">{l.description}</td>
+                          <td className={`py-2 pr-3 text-right font-semibold tabular-nums ${l.direction === 'credit' ? 'text-[#28643B]' : 'text-[#9F1F1F]'}`}>
+                            {l.direction === 'credit' ? '+' : '-'}{formatCurrencyAmount(l.amount, 'IDR')}
+                          </td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{formatCurrencyAmount(l.balanceAfterAvailable, 'IDR')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          ) : null}
+
+          {/* Controlled Adjustments Section */}
+          <div className="grid gap-6 lg:grid-cols-12">
+            {canCreate && (walletsData?.wallets?.length ?? 0) > 0 ? (
+              <Card className="lg:col-span-5">
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Ajukan Penyesuaian Dompet Terkontrol', 'Request Controlled Adjustment')}
+                </h3>
+                <p className="mt-1 text-xs text-[#5A695E]">
+                  {bi(
+                    'Penyesuaian membutuhkan persetujuan administrator kedua sebelum saldo berubah.',
+                    'Adjustments require second-admin approval before modifying wallet balances.'
+                  )}
+                </p>
+                <form onSubmit={handleCreateAdjustment} className="mt-4 space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Dompet Mitra', 'Partner Wallet')}</label>
+                    <select
+                      value={adjWalletId}
+                      onChange={(e) => setAdjWalletId(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                    >
+                      {walletsData.wallets.map((w: any) => (
+                        <option key={w.id} value={w.id}>
+                          {w.partner?.businessName} ({formatCurrencyAmount(w.availableBalance, w.currency)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17211B]">{bi('Tipe', 'Type')}</label>
+                      <select
+                        value={adjType}
+                        onChange={(e) => setAdjType(e.target.value as 'credit' | 'debit')}
+                        className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                      >
+                        <option value="credit">{bi('Kredit (+)', 'Credit (+)')}</option>
+                        <option value="debit">{bi('Debit (-)', 'Debit (-)')}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17211B]">{bi('Nominal (IDR)', 'Amount (IDR)')}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={adjAmount}
+                        onChange={(e) => setAdjAmount(e.target.value)}
+                        className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Alasan Audit (Wajib)', 'Audit Reason (Required)')}</label>
+                    <input
+                      required
+                      value={adjReason}
+                      onChange={(e) => setAdjReason(e.target.value)}
+                      placeholder={bi('Koreksi selisih verifikasi atau penalti klaim...', 'Verification correction or claim adjustment...')}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Ref. Pendukung (Opsional)', 'Supporting Ref.')}</label>
+                    <input
+                      value={adjRef}
+                      onChange={(e) => setAdjRef(e.target.value)}
+                      placeholder="MEMO-FIN-..."
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" size="sm" fullWidth>
+                    {bi('Kirim Pengajuan Penyesuaian', 'Submit Adjustment Request')}
+                  </Button>
+                </form>
+              </Card>
+            ) : null}
+
+            <Card className={canCreate && (walletsData?.wallets?.length ?? 0) > 0 ? 'lg:col-span-7' : 'lg:col-span-12'}>
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Antrean Persetujuan Penyesuaian Dompet', 'Wallet Adjustments Queue')}
+              </h3>
+              {(walletsData?.adjustments?.length ?? 0) === 0 ? (
+                <p className="mt-3 text-xs text-[#5A695E]">{bi('Belum ada pengajuan penyesuaian saldo.', 'No wallet adjustment requests yet.')}</p>
+              ) : (
+                <div className="mt-3 space-y-2.5">
+                  {walletsData.adjustments.map((a: any) => (
+                    <div key={a.id} className="flex flex-col gap-2 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-[#17211B]">{a.adjustmentNumber}</span>
+                          <StatusBadge tone={mapStatusTone(a.status)} label={formatFinanceStatusLabel(a.status, language)} />
+                        </div>
+                        <p className="mt-0.5 text-xs font-semibold text-[#28643B]">
+                          {a.partnerName} · {a.adjustmentType === 'credit' ? bi('KREDIT', 'CREDIT') : bi('DEBIT', 'DEBIT')} {formatCurrencyAmount(a.amount, a.currency)}
+                        </p>
+                        <p className="text-[11px] text-[#5A695E]">{a.reason}</p>
+                      </div>
+                      {a.status === 'pending_approval' && canApprove ? (
+                        <div className="flex gap-2 shrink-0">
+                          <Button size="sm" variant="primary" onClick={() => handleAdjustmentDecision(a.id, 'approve')}>
+                            {bi('Setujui', 'Approve')}
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => handleAdjustmentDecision(a.id, 'reject')}>
+                            {bi('Tolak', 'Reject')}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+        </>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* MODE 3: SETTLEMENT & REKONSILIASI                                     */}
+      {/* ===================================================================== */}
+      {mode === 'settlements' ? (
+        <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#17211B]">
+                {bi('Persiapan Settlement & Rekonsiliasi Ledger', 'Settlement Preparation & Ledger Reconciliation')}
+              </h2>
+              <p className="mt-0.5 text-sm text-[#5A695E]">
+                {bi(
+                  'Siklus persetujuan batch settlement berjenjang dan pencocokan saldo buku besar secara otomatis.',
+                  'Staged settlement batch preparation & automated ledger-to-wallet reconciliation.'
+                )}
+              </p>
+            </div>
+            <Button variant="primary" size="sm" onClick={handleRunReconciliation}>
+              <Scale className="h-4 w-4" />
+              <span>{bi('Jalankan Rekonsiliasi Sekarang', 'Run Reconciliation')}</span>
+            </Button>
+          </div>
+
+          <Card className="border-[#F4DF9B] bg-[#FEF7E0]/75">
+            <div className="flex items-start gap-3">
+              <Ban className="mt-0.5 h-5 w-5 shrink-0 text-[#8F5810]" />
+              <div className="text-xs sm:text-sm text-[#5C3A06]">
+                <p className="font-bold">
+                  {bi('Eksekusi Transfer Bank Otomatis Dinonaktifkan (Mode Persiapan Manual)', 'Automated Bank Execution Disabled (Manual Preparation Only)')}
+                </p>
+                <p className="mt-1">
+                  {bi(
+                    'Batch settlement mencadangkan dan mendebit saldo ledger secara aman berdasarkan referensi transfer manual terverifikasi. Tidak ada API pencairan rekening bank otomatis yang dieksekusi.',
+                    'Settlement batches safely reserve and debit wallet balances against verified manual transfer references. Automated banking disbursement APIs remain disabled.'
+                  )}
+                </p>
+              </div>
+            </div>
+          </Card>
+
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Create Batch Form */}
+            {canCreate && (walletsData?.wallets?.length ?? 0) > 0 ? (
+              <Card className="lg:col-span-4">
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Siapkan Batch Settlement Baru', 'Prepare Settlement Batch')}
+                </h3>
+                <form onSubmit={handleCreateSettlement} className="mt-4 space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Pilih Dompet Mitra', 'Partner Wallet')}</label>
+                    <select
+                      value={stlWalletId}
+                      onChange={(e) => setStlWalletId(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
+                    >
+                      {walletsData.wallets.map((w: any) => (
+                        <option key={w.id} value={w.id}>
+                          {w.partner?.businessName} (Tersedia: {formatCurrencyAmount(w.availableBalance, w.currency)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Nominal Settlement (IDR)', 'Settlement Amount')}</label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={stlAmount}
+                      onChange={(e) => setStlAmount(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Kanal Pencairan Manual', 'Manual Channel')}</label>
+                    <input
+                      required
+                      value={stlChannel}
+                      onChange={(e) => setStlChannel(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#17211B]">{bi('Catatan Internal', 'Notes')}</label>
+                    <input
+                      value={stlNotes}
+                      onChange={(e) => setStlNotes(e.target.value)}
+                      placeholder={bi('Periode mingguan / bulanan...', 'Weekly / monthly period...')}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-[#17211B]">
+                    <input
+                      type="checkbox"
+                      checked={stlSubmitNow}
+                      onChange={(e) => setStlSubmitNow(e.target.checked)}
+                    />
+                    <span>{bi('Ajukan langsung ke Menunggu Persetujuan & cadangkan saldo', 'Submit directly to Pending Approval & reserve balance')}</span>
+                  </label>
+                  <Button type="submit" variant="primary" size="sm" fullWidth>
+                    {bi('Buat Batch Settlement', 'Create Batch')}
+                  </Button>
+                </form>
+              </Card>
+            ) : null}
+
+            {/* Settlement Batches Queue */}
+            <Card className={canCreate && (walletsData?.wallets?.length ?? 0) > 0 ? 'lg:col-span-8' : 'lg:col-span-12'}>
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Daftar Batch Settlement Mitra', 'Partner Settlement Batches')}
+              </h3>
+              {(settlementsData?.items?.length ?? 0) === 0 ? (
+                <div className="mt-4">
+                  <EmptyState
+                    title={bi('Belum Ada Batch Settlement', 'No Settlement Batches Yet')}
+                    description={bi(
+                      'Buat batch settlement dari saldo tersedia mitra untuk memulai alur persetujuan dan pencatatan.',
+                      'Create a batch from an active partner wallet to begin controlled settlement review.'
+                    )}
+                  />
+                </div>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {settlementsData.items.map((b: any) => (
+                    <div key={b.id} className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 space-y-2">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-sm font-bold text-[#17211B]">{b.batchNumber}</span>
+                            <StatusBadge tone={mapStatusTone(b.status)} label={formatFinanceStatusLabel(b.status, language)} />
+                          </div>
+                          <p className="text-xs text-[#5A695E]">
+                            {b.partnerName} ({b.partnerCode}) · {b.payoutChannelLabel}
+                            {b.externalReference ? ` · Ref: ${b.externalReference}` : ''}
+                          </p>
+                        </div>
+                        <p className="font-display text-lg font-bold tabular-nums text-[#28643B]">
+                          {formatCurrencyAmount(b.totalAmount, b.currency)}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {b.status === 'DRAFT' && canUpdate ? (
+                          <Button size="sm" variant="primary" onClick={() => handleSettlementTransition(b.id, 'PENDING_APPROVAL')}>
+                            {bi('Ajukan Persetujuan', 'Submit for Approval')}
+                          </Button>
+                        ) : null}
+                        {b.status === 'PENDING_APPROVAL' && canApprove ? (
+                          <Button size="sm" variant="primary" onClick={() => handleSettlementTransition(b.id, 'APPROVED')}>
+                            {bi('Setujui Batch (SoD)', 'Approve Batch')}
+                          </Button>
+                        ) : null}
+                        {b.status === 'APPROVED' && canUpdate ? (
+                          <Button size="sm" variant="primary" onClick={() => handleSettlementTransition(b.id, 'PROCESSING')}>
+                            {bi('Proses Manual', 'Mark Processing')}
+                          </Button>
+                        ) : null}
+                        {b.status === 'PROCESSING' && canUpdate ? (
+                          paidBatchId === b.id ? (
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={paidExternalRef}
+                                onChange={(e) => setPaidExternalRef(e.target.value)}
+                                placeholder={bi('No. Ref Transfer Bank...', 'Bank transfer ref...')}
+                                className="h-8 rounded border border-[#DCE8D0] bg-[#FFFFFF] px-2 text-xs"
+                              />
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => handleSettlementTransition(b.id, 'PAID', paidExternalRef)}
+                              >
+                                {bi('Konfirmasi Dibayar', 'Confirm PAID')}
+                              </Button>
+                            </span>
+                          ) : (
+                            <>
+                              <Button size="sm" variant="primary" onClick={() => setPaidBatchId(b.id)}>
+                                {bi('Catat Sudah Dibayar', 'Record Paid')}
+                              </Button>
+                              <Button size="sm" variant="outline" onClick={() => handleSettlementTransition(b.id, 'FAILED')}>
+                                {bi('Tandai Gagal', 'Mark Failed')}
+                              </Button>
+                            </>
+                          )
+                        ) : null}
+                        {b.status === 'PAID' && canUpdate ? (
+                          <Button size="sm" variant="outline" onClick={() => handleSettlementTransition(b.id, 'RECONCILED')}>
+                            {bi('Tandai Terekonsiliasi', 'Mark Reconciled')}
+                          </Button>
+                        ) : null}
+                        {['DRAFT', 'PENDING_APPROVAL', 'APPROVED'].includes(b.status) && canUpdate ? (
+                          <Button size="sm" variant="outline" onClick={() => handleSettlementTransition(b.id, 'CANCELLED')}>
+                            {bi('Batalkan & Lepas Dana', 'Cancel')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+
+          {/* Reconciliation History */}
+          <Card>
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Riwayat Rekonsiliasi Ledger & Dompet', 'Ledger Reconciliation Snapshots')}
+            </h3>
+            {reconciliations.length === 0 ? (
+              <p className="mt-3 text-xs text-[#5A695E]">
+                {bi('Klik "Jalankan Rekonsiliasi Sekarang" untuk memverifikasi kesesuaian saldo buku besar dan komisi.', 'Click "Run Reconciliation" to verify ledger integrity.')}
+              </p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                      <th className="py-2 pr-3 font-semibold">{bi('No. Rekonsiliasi', 'Reconciliation')}</th>
+                      <th className="py-2 pr-3 font-semibold">{bi('Periode', 'Period')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Penjualan Terverifikasi', 'Verified Sales')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Ledger Tersedia', 'Ledger Avail.')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Dompet Dilaporkan', 'Wallet Reported')}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{bi('Selisih', 'Variance')}</th>
+                      <th className="py-2 font-semibold">{bi('Status', 'Status')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0F2F0]">
+                    {reconciliations.map((rec) => (
+                      <tr key={rec.id}>
+                        <td className="py-2.5 pr-3 font-mono font-bold text-[#17211B]">{rec.reconciliationNumber}</td>
+                        <td className="py-2.5 pr-3">{rec.periodLabel}</td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums">
+                          {formatCurrencyAmount(rec.totalVerifiedSales, 'IDR')}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums text-[#28643B]">
+                          {formatCurrencyAmount(rec.ledgerSumAvailable, 'IDR')}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums">
+                          {formatCurrencyAmount(rec.walletReportedAvailable, 'IDR')}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-bold tabular-nums">
+                          {formatCurrencyAmount(rec.varianceAmount, 'IDR')}
+                        </td>
+                        <td className="py-2.5">
+                          <StatusBadge tone={mapStatusTone(rec.status)} label={formatFinanceStatusLabel(rec.status, language)} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* MODE 4: RINGKASAN KEUANGAN, LAPORAN & AUDIT TRAIL KEUANGAN            */}
+      {/* ===================================================================== */}
+      {mode === 'finance' ? (
+        <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#17211B]">
+                {bi('Ringkasan Keuangan, Laporan & Audit Trail', 'Financial Overview, Reports & Audit Trail')}
+              </h2>
+              <p className="mt-0.5 text-sm text-[#5A695E]">
+                {bi(
+                  'Pendapatan terverifikasi nyata, liabilitas dompet mitra, ekspor CSV aman, dan catatan audit keuangan immutabel.',
+                  'Real verified revenue, partner wallet liabilities, CSV reports, and immutable financial audit trail.'
+                )}
+              </p>
+            </div>
+            {onJumpSection ? (
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => onJumpSection('commissions')}>
+                  {bi('Manajemen Komisi', 'Commissions')}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => onJumpSection('partner_wallet')}>
+                  {bi('Dompet Mitra', 'Wallets')}
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => onJumpSection('settlements')}>
+                  {bi('Settlement & Rekonsiliasi', 'Settlements')}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card padding="md" className="border-[#B9DBA0] bg-[#DDF2C5]/55">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#28643B]">
+                <ShieldCheck className="h-4 w-4" />
+                <span>{bi('Pendapatan Terverifikasi', 'Verified Revenue')}</span>
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#28643B]">
+                {formatCurrencyAmount(prepFinance?.allTimeSummary?.verifiedRevenue ?? 0, 'IDR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#355E51]">
+                {prepFinance?.allTimeSummary?.verifiedPaidOrdersCount ?? 0} {bi('pesanan lunas', 'verified paid orders')}
+              </p>
+            </Card>
+
+            <Card padding="md">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#5A695E]">
+                <Wallet className="h-4 w-4 text-[#8F5810]" />
+                <span>{bi('Nilai Pesanan Kotor', 'Gross Order Value')}</span>
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#17211B]">
+                {formatCurrencyAmount(prepFinance?.allTimeSummary?.grossOrderValue ?? 0, 'IDR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#5A695E]">
+                {bi('Menunggu bayar:', 'Pending:')} {formatCurrencyAmount(prepFinance?.allTimeSummary?.pendingPaymentValue ?? 0, 'IDR')}
+              </p>
+            </Card>
+
+            <Card padding="md" className="border-[#D0E0F7] bg-[#EEF4FC]/60">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#1E448A]">
+                <Coins className="h-4 w-4" />
+                <span>{bi('Saldo Tersedia Mitra', 'Partner Wallet Available')}</span>
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#1E448A]">
+                {formatCurrencyAmount(kpis.totalWalletAvailable ?? 0, 'IDR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#2D4D8A]">
+                {bi('Dicadangkan:', 'Reserved:')} {formatCurrencyAmount(kpis.totalWalletReserved ?? 0, 'IDR')}
+              </p>
+            </Card>
+
+            <Card padding="md" className="border-[#E2D9F7] bg-[#F3EEFC]/60">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#4D2E87]">
+                <AlertTriangle className="h-4 w-4" />
+                <span>{bi('Komisi Dikreditkan', 'Credited Commissions')}</span>
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#4D2E87]">
+                {formatCurrencyAmount(kpis.totalCommissionCreditedAmount ?? 0, 'IDR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#5B4485]">
+                {bi('Menunggu review:', 'Pending review:')} {kpis.pendingReviewCount ?? 0}
+              </p>
+            </Card>
+          </div>
+
+          {/* Partner Financial Reports */}
+          <Card>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Laporan Keuangan Mitra', 'Partner Financial Reports')}
+                </h3>
+                <p className="text-xs text-[#5A695E]">
+                  {bi('Data real-time dari Turso dengan ekspor CSV aman anti-formula.', 'Real Turso queries with formula-safe CSV export.')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={reportType}
+                  onChange={(e) => setReportType(e.target.value as any)}
+                  className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
+                >
+                  <option value="commission_by_partner">{bi('Komisi per Mitra', 'Commissions by Partner')}</option>
+                  <option value="wallet_balances">{bi('Saldo Dompet Mitra', 'Partner Wallet Balances')}</option>
+                  <option value="settlements">{bi('Riwayat Settlement', 'Settlement History')}</option>
+                </select>
+                {canExport ? (
+                  <a
+                    href={`/api/enterprise/finance/reports?type=${encodeURIComponent(reportType)}&format=csv`}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#B9DBA0] bg-[#DDF2C5] px-3 text-xs font-semibold text-[#28643B] hover:bg-[#DBF0D3]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{bi('Unduh CSV', 'Export CSV')}</span>
+                  </a>
+                ) : null}
+              </div>
+            </div>
+
+            {reportPreview && reportPreview.rows.length > 0 ? (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                      {reportPreview.headers.map((h) => (
+                        <th key={h} className="py-2 pr-3 font-semibold">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0F2F0]">
+                    {reportPreview.rows.slice(0, 15).map((row, idx) => (
+                      <tr key={idx}>
+                        {row.map((cell: any, cIdx: number) => (
+                          <td key={cIdx} className="py-2 pr-3 tabular-nums text-[#17211B]">
+                            {String(cell ?? '-')}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-4 text-xs text-[#5A695E]">{bi('Belum ada baris data untuk laporan ini.', 'No data rows available for this report yet.')}</p>
+            )}
+          </Card>
+
+          {/* Financial Audit Trail */}
+          <Card>
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Audit Trail Keuangan Immutabel', 'Immutable Financial Audit Logs')}
+            </h3>
+            {finAuditLogs.length === 0 ? (
+              <p className="mt-3 text-xs text-[#5A695E]">{bi('Belum ada aktivitas keuangan tercatat.', 'No financial audit events logged yet.')}</p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                      <th className="py-2 pr-3 font-semibold">{bi('Waktu', 'Timestamp')}</th>
+                      <th className="py-2 pr-3 font-semibold">{bi('Aktor', 'Actor')}</th>
+                      <th className="py-2 pr-3 font-semibold">{bi('Aksi', 'Action')}</th>
+                      <th className="py-2 pr-3 font-semibold">{bi('Tabel', 'Target')}</th>
+                      <th className="py-2 font-semibold text-right">{bi('Nominal', 'Amount')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0F2F0]">
+                    {finAuditLogs.slice(0, 20).map((log) => (
+                      <tr key={log.id}>
+                        <td className="py-2 pr-3 text-[#5A695E]">{String(log.createdAt).slice(0, 16).replace('T', ' ')}</td>
+                        <td className="py-2 pr-3 text-[#17211B]">{log.actorEmail ?? 'System'}</td>
+                        <td className="py-2 pr-3 font-mono font-semibold text-[#28643B]">{log.action}</td>
+                        <td className="py-2 pr-3 text-[#5A695E]">{log.targetTable}</td>
+                        <td className="py-2 text-right tabular-nums">
+                          {log.amount != null ? formatCurrencyAmount(log.amount, log.currency ?? 'IDR') : '-'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      ) : null}
+    </div>
+  );
+}

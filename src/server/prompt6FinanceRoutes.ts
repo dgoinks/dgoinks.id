@@ -1,0 +1,2762 @@
+import crypto from 'node:crypto';
+import type { Express, NextFunction, Response } from 'express';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { getDb, getTursoConfigStatus } from '../db/client';
+import {
+  commissionPolicies,
+  commissionPolicyVersions,
+  commissionRecords,
+  commissionStatusHistory,
+  financialAuditLogs,
+  financialReconciliation,
+  orders,
+  partnerProfiles,
+  partnerWallets,
+  payments,
+  referralRelationships,
+  settlementBatches,
+  settlementItems,
+  settlementStatusHistory,
+  users,
+  walletAdjustments,
+  walletLedger,
+} from '../db/schema';
+import {
+  canApplyWalletOutflow,
+  canApproveWithSeparation,
+  canTransitionSettlementStatus,
+  computeCommissionForTransaction,
+  deriveWalletBalancesFromLedger,
+  evaluateReconciliationSummary,
+  validateCommissionPolicyInput,
+  validateDirectReferralPair,
+  type ApplicablePartnerTier,
+  type ApplicableTransactionType,
+  type CalculationBasis,
+  type CommissionType,
+  type SettlementBatchStatus,
+} from '../shared/commissionWallet';
+import { buildSafeCsvContent, evaluatePermissionFromGrants, isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
+import { emitAdminNotification } from './enterpriseNotifications';
+import {
+  requireAuth,
+  requireSameOriginForCookieMutation,
+  resolveSessionUser,
+  writeAuditLog,
+  type AuthedRequest,
+  type DbInstance,
+} from './stage2Routes';
+import { resolveUserGrants } from './enterpriseAdminRoutes';
+
+function generateFinanceCode(prefix: string): string {
+  const d = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `${prefix}-${d}-${rand}`;
+}
+
+export async function writeFinancialAuditLog(
+  db: DbInstance,
+  params: {
+    actorUserId: string | null;
+    actorRole?: string | null;
+    eventType: string;
+    action: string;
+    targetTable: string;
+    targetId?: string | null;
+    amount?: number | null;
+    currency?: string | null;
+    details?: Record<string, unknown>;
+  }
+) {
+  try {
+    await db.insert(financialAuditLogs).values({
+      id: crypto.randomUUID(),
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole ?? null,
+      eventType: params.eventType,
+      action: params.action,
+      targetTable: params.targetTable,
+      targetId: params.targetId ?? null,
+      amount: params.amount ?? null,
+      currency: params.currency ?? 'IDR',
+      detailsJson: params.details ? JSON.stringify(params.details) : null,
+    });
+  } catch {
+    // Non-fatal financial audit write
+  }
+}
+
+export async function recordDirectReferralRelationshipInTx(
+  tx: Parameters<Parameters<DbInstance['transaction']>[0]>[0],
+  params: {
+    referrerUserId: string;
+    referrerMemberId: string;
+    referredUserId: string;
+    referredMemberId: string;
+    attributionSource?: string;
+    notes?: string | null;
+  }
+) {
+  const existing = await tx
+    .select({ id: referralRelationships.id })
+    .from(referralRelationships)
+    .where(eq(referralRelationships.referredUserId, params.referredUserId))
+    .limit(1);
+
+  const check = validateDirectReferralPair({
+    referrerUserId: params.referrerUserId,
+    referredUserId: params.referredUserId,
+    referrerMemberId: params.referrerMemberId,
+    referredMemberId: params.referredMemberId,
+    existingReferrerForReferred: existing[0]?.id ?? null,
+  });
+  if (!check.valid) {
+    throw new Error(check.reason ?? 'Relasi referral langsung tidak valid.');
+  }
+
+  await tx.insert(referralRelationships).values({
+    id: crypto.randomUUID(),
+    referrerUserId: params.referrerUserId,
+    referrerMemberId: params.referrerMemberId,
+    referredUserId: params.referredUserId,
+    referredMemberId: params.referredMemberId,
+    status: 'active',
+    attributionSource: params.attributionSource ?? 'registration',
+    notes: params.notes ?? null,
+  });
+}
+
+async function ensureWalletExistsInTx(
+  tx: Parameters<Parameters<DbInstance['transaction']>[0]>[0],
+  partnerId: string,
+  userId: string,
+  currency = 'IDR'
+) {
+  const existing = await tx
+    .select()
+    .from(partnerWallets)
+    .where(eq(partnerWallets.partnerId, partnerId))
+    .limit(1);
+  if (existing.length > 0) {
+    return existing[0];
+  }
+  const walletId = crypto.randomUUID();
+  await tx.insert(partnerWallets).values({
+    id: walletId,
+    partnerId,
+    userId,
+    currency,
+    availableBalance: 0,
+    pendingBalance: 0,
+    reservedBalance: 0,
+    totalCredited: 0,
+    totalDebited: 0,
+    status: 'active',
+  });
+  const created = await tx
+    .select()
+    .from(partnerWallets)
+    .where(eq(partnerWallets.id, walletId))
+    .limit(1);
+  return created[0];
+}
+
+async function recalculateAndSyncWalletInTx(
+  tx: Parameters<Parameters<DbInstance['transaction']>[0]>[0],
+  walletId: string,
+  partnerId: string,
+  nowIso: string
+) {
+  const [ledgerRows, commRows] = await Promise.all([
+    tx
+      .select({
+        transactionType: walletLedger.transactionType,
+        amount: walletLedger.amount,
+      })
+      .from(walletLedger)
+      .where(eq(walletLedger.walletId, walletId))
+      .orderBy(asc(sql`rowid`)),
+    tx
+      .select({
+        status: commissionRecords.status,
+        commissionAmount: commissionRecords.commissionAmount,
+      })
+      .from(commissionRecords)
+      .where(eq(commissionRecords.partnerId, partnerId)),
+  ]);
+
+  const pendingCommSum = commRows
+    .filter((c) => c.status === 'pending_review' || c.status === 'approved')
+    .reduce((sum, c) => sum + Math.max(0, Number(c.commissionAmount || 0)), 0);
+
+  const derived = deriveWalletBalancesFromLedger(ledgerRows, pendingCommSum);
+
+  await tx
+    .update(partnerWallets)
+    .set({
+      availableBalance: derived.availableBalance,
+      pendingBalance: derived.pendingBalance,
+      reservedBalance: derived.reservedBalance,
+      totalCredited: derived.totalCredited,
+      totalDebited: derived.totalDebited,
+      lastLedgerEntryAt: nowIso,
+      updatedAt: nowIso,
+    })
+    .where(eq(partnerWallets.id, walletId));
+
+  return derived;
+}
+
+/**
+ * Evaluates verified paid order against ONLY active, approved, non-MLM commission policies.
+ * Does NOTHING when no active approved policy exists (zero invented rates).
+ */
+export async function evaluateAndRecordOrderCommissions(
+  db: DbInstance,
+  orderId: string,
+  actorUserId: string | null
+): Promise<{ createdCount: number; skippedReason?: string }> {
+  const [orderRows, payRows, activePolicies, existingCommissions] = await Promise.all([
+    db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+    db.select().from(payments).where(eq(payments.orderId, orderId)),
+    db
+      .select()
+      .from(commissionPolicies)
+      .where(and(eq(commissionPolicies.policyStatus, 'active'), eq(commissionPolicies.mlmProhibited, true))),
+    db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
+  ]);
+
+  if (orderRows.length === 0) {
+    return { createdCount: 0, skippedReason: 'Order not found.' };
+  }
+  const order = orderRows[0];
+
+  if (activePolicies.length === 0) {
+    return { createdCount: 0, skippedReason: 'Tidak ada kebijakan komisi aktif yang disetujui.' };
+  }
+
+  const paidPayment = payRows.find((p) => p.paymentStatus === 'paid');
+  if (!paidPayment) {
+    return { createdCount: 0, skippedReason: 'Pembayaran pesanan belum berstatus lunas (paid).' };
+  }
+  if (order.orderStatus === 'cancelled' || order.orderStatus === 'returned') {
+    return { createdCount: 0, skippedReason: 'Pesanan dibatalkan atau diretur.' };
+  }
+
+  const existingKeys = new Set(existingCommissions.map((c) => c.idempotencyKey));
+
+  // Identify up to three legitimate direct attribution relationships (all single-level, zero MLM):
+  // 1) Direct Referrer Partner (from referral_relationships / users.referredByMemberId)
+  // 2) Fulfillment Partner (fulfillmentPartnerId)
+  // 3) Buyer's own approved Partner profile (if purchasing on partner_order)
+  type CandidateAttribution = {
+    partnerId: string;
+    partnerUserId: string;
+    partnerTier: string;
+    partnerVerificationStatus: string;
+    hasDirectReferralLink: boolean;
+    referralRelationshipId: string | null;
+    isPartnerFulfillment: boolean;
+    isPartnerOwnOrder: boolean;
+  };
+
+  const candidates = new Map<string, CandidateAttribution>();
+
+  const upsertCandidate = async (
+    partnerRow: typeof partnerProfiles.$inferSelect,
+    flags: Partial<
+      Pick<
+        CandidateAttribution,
+        'hasDirectReferralLink' | 'referralRelationshipId' | 'isPartnerFulfillment' | 'isPartnerOwnOrder'
+      >
+    >
+  ) => {
+    const existing = candidates.get(partnerRow.id) ?? {
+      partnerId: partnerRow.id,
+      partnerUserId: partnerRow.userId,
+      partnerTier: partnerRow.partnerTier,
+      partnerVerificationStatus: partnerRow.verificationStatus,
+      hasDirectReferralLink: false,
+      referralRelationshipId: null,
+      isPartnerFulfillment: false,
+      isPartnerOwnOrder: false,
+    };
+    candidates.set(partnerRow.id, {
+      ...existing,
+      hasDirectReferralLink: existing.hasDirectReferralLink || Boolean(flags.hasDirectReferralLink),
+      referralRelationshipId: flags.referralRelationshipId ?? existing.referralRelationshipId,
+      isPartnerFulfillment: existing.isPartnerFulfillment || Boolean(flags.isPartnerFulfillment),
+      isPartnerOwnOrder: existing.isPartnerOwnOrder || Boolean(flags.isPartnerOwnOrder),
+    });
+  };
+
+  if (order.buyerUserId) {
+    const refRows = await db
+      .select()
+      .from(referralRelationships)
+      .where(
+        and(
+          eq(referralRelationships.referredUserId, order.buyerUserId),
+          eq(referralRelationships.status, 'active')
+        )
+      )
+      .limit(1);
+
+    let referrerUserId = refRows[0]?.referrerUserId ?? null;
+    const referralRelId = refRows[0]?.id ?? null;
+
+    if (!referrerUserId) {
+      const buyerRows = await db
+        .select({ referredByMemberId: users.referredByMemberId })
+        .from(users)
+        .where(eq(users.id, order.buyerUserId))
+        .limit(1);
+      if (buyerRows[0]?.referredByMemberId) {
+        const uRefRows = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.memberId, buyerRows[0].referredByMemberId))
+          .limit(1);
+        referrerUserId = uRefRows[0]?.id ?? null;
+      }
+    }
+
+    if (referrerUserId && referrerUserId !== order.buyerUserId) {
+      const refPartnerRows = await db
+        .select()
+        .from(partnerProfiles)
+        .where(eq(partnerProfiles.userId, referrerUserId))
+        .limit(1);
+      if (refPartnerRows[0]) {
+        await upsertCandidate(refPartnerRows[0], {
+          hasDirectReferralLink: true,
+          referralRelationshipId: referralRelId,
+        });
+      }
+    }
+
+    const buyerPartnerRows = await db
+      .select()
+      .from(partnerProfiles)
+      .where(eq(partnerProfiles.userId, order.buyerUserId))
+      .limit(1);
+    if (buyerPartnerRows[0]) {
+      await upsertCandidate(buyerPartnerRows[0], { isPartnerOwnOrder: true });
+    }
+  }
+
+  if (order.fulfillmentPartnerId) {
+    const fulPartnerRows = await db
+      .select()
+      .from(partnerProfiles)
+      .where(eq(partnerProfiles.id, order.fulfillmentPartnerId))
+      .limit(1);
+    if (fulPartnerRows[0]) {
+      await upsertCandidate(fulPartnerRows[0], { isPartnerFulfillment: true });
+    }
+  }
+
+  if (candidates.size === 0) {
+    return { createdCount: 0, skippedReason: 'Tidak ada mitra terverifikasi yang terkait langsung dengan pesanan ini.' };
+  }
+
+  let createdCount = 0;
+
+  for (const cand of candidates.values()) {
+    for (const pol of activePolicies) {
+      const decision = computeCommissionForTransaction({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        orderStatus: order.orderStatus,
+        paymentStatus: paidPayment.paymentStatus,
+        orderSubtotalAmount: order.subtotalAmount,
+        orderShippingAmount: order.shippingCostAmount,
+        orderDiscountAmount: order.discountAmount,
+        orderTotalAmount: order.totalAmount,
+        orderCreatedAt: order.createdAt,
+        buyerUserId: order.buyerUserId,
+        partnerId: cand.partnerId,
+        partnerUserId: cand.partnerUserId,
+        partnerTier: cand.partnerTier,
+        partnerVerificationStatus: cand.partnerVerificationStatus,
+        hasDirectReferralLink: cand.hasDirectReferralLink,
+        isPartnerFulfillment: cand.isPartnerFulfillment,
+        isPartnerOwnOrder: cand.isPartnerOwnOrder,
+        policy: {
+          id: pol.id,
+          code: pol.code,
+          policyStatus: pol.policyStatus,
+          mlmProhibited: Boolean(pol.mlmProhibited),
+          applicablePartnerTier: pol.applicablePartnerTier,
+          applicableTransactionType: pol.applicableTransactionType,
+          calculationBasis: pol.calculationBasis,
+          commissionType: pol.commissionType,
+          commissionRateBps: pol.commissionRateBps,
+          fixedAmount: pol.fixedAmount,
+          minOrderAmount: pol.minOrderAmount,
+          maxLimitAmount: pol.maxLimitAmount,
+          effectiveStartAt: pol.effectiveStartAt,
+          effectiveEndAt: pol.effectiveEndAt,
+          approvedByUserId: pol.approvedByUserId,
+        },
+        existingIdempotencyKeys: existingKeys,
+      });
+
+      if (!decision.eligible || decision.duplicate) {
+        continue;
+      }
+
+      const policyVersions = await db
+        .select({ id: commissionPolicyVersions.id })
+        .from(commissionPolicyVersions)
+        .where(
+          and(
+            eq(commissionPolicyVersions.policyId, pol.id),
+            eq(commissionPolicyVersions.versionNumber, pol.activeVersion)
+          )
+        )
+        .limit(1);
+
+      const commId = crypto.randomUUID();
+      const commNumber = generateFinanceCode('COM');
+      const nowIso = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        await tx.insert(commissionRecords).values({
+          id: commId,
+          commissionNumber: commNumber,
+          partnerId: cand.partnerId,
+          partnerUserId: cand.partnerUserId,
+          partnerTier: cand.partnerTier,
+          sourceOrderId: order.id,
+          sourceOrderNumber: order.orderNumber,
+          sourcePaymentId: paidPayment.id,
+          policyId: pol.id,
+          policyVersionId: policyVersions[0]?.id ?? null,
+          referralRelationshipId: cand.referralRelationshipId,
+          commissionType: pol.commissionType,
+          calculationBasis: pol.calculationBasis,
+          eligibleBaseAmount: decision.eligibleBaseAmount,
+          rateBpsApplied: pol.commissionType === 'percentage' ? pol.commissionRateBps : null,
+          fixedAmountApplied: pol.commissionType === 'fixed_amount' ? pol.fixedAmount : null,
+          commissionAmount: decision.commissionAmount,
+          currency: order.currency,
+          idempotencyKey: decision.idempotencyKey,
+          status: 'pending_review',
+          calculatedAt: nowIso,
+        });
+
+        await tx.insert(commissionStatusHistory).values({
+          id: crypto.randomUUID(),
+          commissionId: commId,
+          fromStatus: null,
+          toStatus: 'pending_review',
+          actorUserId,
+          reason: `Dihitung otomatis dari transaksi terverifikasi ${order.orderNumber} (Kebijakan: ${pol.code})`,
+        });
+
+        const wallet = await ensureWalletExistsInTx(tx, cand.partnerId, cand.partnerUserId, order.currency);
+        await recalculateAndSyncWalletInTx(tx, wallet.id, cand.partnerId, nowIso);
+      });
+
+      existingKeys.add(decision.idempotencyKey);
+      createdCount += 1;
+
+      await writeFinancialAuditLog(db, {
+        actorUserId,
+        eventType: 'commission',
+        action: 'commission_calculated',
+        targetTable: 'commission_records',
+        targetId: commId,
+        amount: decision.commissionAmount,
+        currency: order.currency,
+        details: {
+          commissionNumber: commNumber,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          partnerId: cand.partnerId,
+          policyCode: pol.code,
+          eligibleBaseAmount: decision.eligibleBaseAmount,
+        },
+      });
+    }
+  }
+
+  return { createdCount };
+}
+
+/**
+ * Cancels pending commissions or reverses already-credited commissions if an order is cancelled or returned.
+ */
+export async function cancelOrReverseOrderCommissions(
+  db: DbInstance,
+  orderId: string,
+  actorUserId: string | null,
+  reason: string
+): Promise<{ cancelledCount: number; reversedCount: number }> {
+  const existing = await db
+    .select()
+    .from(commissionRecords)
+    .where(eq(commissionRecords.sourceOrderId, orderId));
+
+  if (existing.length === 0) {
+    return { cancelledCount: 0, reversedCount: 0 };
+  }
+
+  let cancelledCount = 0;
+  let reversedCount = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const comm of existing) {
+    if (comm.status === 'cancelled' || comm.status === 'rejected' || comm.status === 'reversed') {
+      continue;
+    }
+
+    if (comm.status === 'pending_review' || comm.status === 'approved') {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(commissionRecords)
+          .set({ status: 'cancelled', decisionNotes: reason, updatedAt: nowIso })
+          .where(eq(commissionRecords.id, comm.id));
+
+        await tx.insert(commissionStatusHistory).values({
+          id: crypto.randomUUID(),
+          commissionId: comm.id,
+          fromStatus: comm.status,
+          toStatus: 'cancelled',
+          actorUserId,
+          reason,
+        });
+
+        const walletRows = await tx
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.partnerId, comm.partnerId))
+          .limit(1);
+        if (walletRows[0]) {
+          await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+        }
+      });
+
+      cancelledCount += 1;
+      await writeFinancialAuditLog(db, {
+        actorUserId,
+        eventType: 'commission',
+        action: 'commission_cancelled_order',
+        targetTable: 'commission_records',
+        targetId: comm.id,
+        amount: comm.commissionAmount,
+        currency: comm.currency,
+        details: { commissionNumber: comm.commissionNumber, orderId, reason },
+      });
+    } else if (comm.status === 'credited') {
+      await db.transaction(async (tx) => {
+        const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+        const beforeAvail = wallet.availableBalance;
+        const afterAvail = beforeAvail - comm.commissionAmount;
+        const ledgerId = crypto.randomUUID();
+
+        await tx.insert(walletLedger).values({
+          id: ledgerId,
+          walletId: wallet.id,
+          partnerId: comm.partnerId,
+          entryNumber: generateFinanceCode('LDG'),
+          transactionType: 'COMMISSION_REVERSAL',
+          direction: 'debit',
+          amount: comm.commissionAmount,
+          balanceBeforeAvailable: beforeAvail,
+          balanceAfterAvailable: afterAvail,
+          balanceBeforeReserved: wallet.reservedBalance,
+          balanceAfterReserved: wallet.reservedBalance,
+          referenceType: 'commission_reversal',
+          referenceId: comm.id,
+          idempotencyKey: `REV:${comm.id}`,
+          description: `Pembalikan komisi ${comm.commissionNumber}: ${reason}`,
+          createdByUserId: actorUserId,
+          approvedByUserId: actorUserId,
+        });
+
+        await tx
+          .update(commissionRecords)
+          .set({ status: 'reversed', decisionNotes: reason, updatedAt: nowIso })
+          .where(eq(commissionRecords.id, comm.id));
+
+        await tx.insert(commissionStatusHistory).values({
+          id: crypto.randomUUID(),
+          commissionId: comm.id,
+          fromStatus: 'credited',
+          toStatus: 'reversed',
+          actorUserId,
+          reason,
+        });
+
+        await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+      });
+
+      reversedCount += 1;
+      await writeFinancialAuditLog(db, {
+        actorUserId,
+        eventType: 'commission',
+        action: 'commission_reversed_order',
+        targetTable: 'commission_records',
+        targetId: comm.id,
+        amount: comm.commissionAmount,
+        currency: comm.currency,
+        details: { commissionNumber: comm.commissionNumber, orderId, reason },
+      });
+    }
+  }
+
+  return { cancelledCount, reversedCount };
+}
+
+function requireFinancePermission(
+  moduleKey: 'commissions' | 'finance',
+  actionKey: 'view' | 'create' | 'update' | 'approve' | 'reject' | 'export'
+) {
+  return async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.status(503).json({ ok: false, message: config.message });
+    }
+    try {
+      const user = await resolveSessionUser(req);
+      if (!user) {
+        return res.status(401).json({ ok: false, message: 'Autentikasi diperlukan.' });
+      }
+      const { roleCodes, isSuperAdmin, grants } = await resolveUserGrants(db, user);
+      const hasAnyEnterpriseRole =
+        isEnterpriseConsoleRole(user.roleCode, user.secondaryRoles) || grants.length > 0;
+      if (!hasAnyEnterpriseRole) {
+        return res.status(403).json({
+          ok: false,
+          message: 'Akses terbatas untuk staf operasional/keuangan PT AINK JAYA SEJAHTERA.',
+        });
+      }
+      const allowed =
+        isSuperAdmin || evaluatePermissionFromGrants(roleCodes, grants, moduleKey, actionKey);
+      if (!allowed) {
+        return res.status(403).json({
+          ok: false,
+          message: `Izin RBAC tidak mencukupi: "${moduleKey}.${actionKey}" diperlukan.`,
+        });
+      }
+      req.authUser = user;
+      return next();
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memeriksa izin keuangan.',
+      });
+    }
+  };
+}
+
+export function registerPrompt6FinanceRoutes(app: Express) {
+  // ---------------------------------------------------------------------------
+  // 1. Customer & Partner Portal Scoped Endpoints (Strict Own-Data Isolation)
+  // ---------------------------------------------------------------------------
+  app.get('/api/portal/referrals', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    try {
+      const relRows = await db
+        .select({
+          id: referralRelationships.id,
+          referredUserId: referralRelationships.referredUserId,
+          referredMemberId: referralRelationships.referredMemberId,
+          status: referralRelationships.status,
+          attributionSource: referralRelationships.attributionSource,
+          createdAt: referralRelationships.createdAt,
+          referredName: users.fullName,
+        })
+        .from(referralRelationships)
+        .leftJoin(users, eq(referralRelationships.referredUserId, users.id))
+        .where(eq(referralRelationships.referrerUserId, user.id))
+        .orderBy(desc(referralRelationships.createdAt));
+
+      const referredUserIds = relRows.map((r) => r.referredUserId);
+      const orderCounts = new Map<string, number>();
+      if (referredUserIds.length > 0) {
+        const ordRows = await db
+          .select({ buyerUserId: orders.buyerUserId })
+          .from(orders)
+          .where(inArray(orders.buyerUserId, referredUserIds));
+        for (const o of ordRows) {
+          if (o.buyerUserId) {
+            orderCounts.set(o.buyerUserId, (orderCounts.get(o.buyerUserId) ?? 0) + 1);
+          }
+        }
+      }
+
+      let referredBy: { memberId: string; fullName: string } | null = null;
+      const myRefRel = await db
+        .select({
+          memberId: referralRelationships.referrerMemberId,
+          fullName: users.fullName,
+        })
+        .from(referralRelationships)
+        .leftJoin(users, eq(referralRelationships.referrerUserId, users.id))
+        .where(eq(referralRelationships.referredUserId, user.id))
+        .limit(1);
+      if (myRefRel[0]) {
+        referredBy = {
+          memberId: myRefRel[0].memberId,
+          fullName: myRefRel[0].fullName ?? myRefRel[0].memberId,
+        };
+      } else if (user.referredByMemberId) {
+        const refUserRow = await db
+          .select({ memberId: users.memberId, fullName: users.fullName })
+          .from(users)
+          .where(eq(users.memberId, user.referredByMemberId))
+          .limit(1);
+        referredBy = refUserRow[0]
+          ? { memberId: refUserRow[0].memberId ?? user.referredByMemberId, fullName: refUserRow[0].fullName }
+          : { memberId: user.referredByMemberId, fullName: user.referredByMemberId };
+      }
+
+      return res.json({
+        ok: true,
+        myMemberId: user.memberId,
+        directReferralOnly: true,
+        referredBy,
+        items: relRows.map((r) => ({
+          id: r.id,
+          referredMemberId: r.referredMemberId,
+          referredName: r.referredName ?? 'Member DGOINKS',
+          status: r.status,
+          attributionSource: r.attributionSource,
+          ordersCount: orderCounts.get(r.referredUserId) ?? 0,
+          createdAt: r.createdAt,
+        })),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memuat referral langsung.',
+      });
+    }
+  });
+
+  app.get('/api/portal/wallet', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const partner = user.partnerProfile;
+
+    try {
+      const [activePolicies, refRows] = await Promise.all([
+        db
+          .select({
+            id: commissionPolicies.id,
+            code: commissionPolicies.code,
+            name: commissionPolicies.name,
+            applicablePartnerTier: commissionPolicies.applicablePartnerTier,
+            commissionType: commissionPolicies.commissionType,
+            commissionRateBps: commissionPolicies.commissionRateBps,
+            fixedAmount: commissionPolicies.fixedAmount,
+          })
+          .from(commissionPolicies)
+          .where(eq(commissionPolicies.policyStatus, 'active')),
+        db
+          .select({ id: referralRelationships.id })
+          .from(referralRelationships)
+          .where(eq(referralRelationships.referrerUserId, user.id)),
+      ]);
+
+      if (!partner || partner.verificationStatus !== 'approved') {
+        return res.json({
+          ok: true,
+          isApprovedPartner: false,
+          partnerStatus: partner?.verificationStatus ?? 'none',
+          directReferralsCount: refRows.length,
+          activePoliciesCount: activePolicies.length,
+          wallet: null,
+          summary: {
+            availableBalance: 0,
+            pendingBalance: 0,
+            reservedBalance: 0,
+            totalCredited: 0,
+            totalDebited: 0,
+          },
+          commissions: [],
+          ledger: [],
+          settlements: [],
+          message:
+            'Dompet Mitra & pencairan komisi tersedia khusus setelah pengajuan kemitraan Anda disetujui dan kebijakan aktif berlaku.',
+        });
+      }
+
+      const [walletRows, commRows, ledgerRows, settlementRows] = await Promise.all([
+        db
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.partnerId, partner.id))
+          .limit(1),
+        db
+          .select()
+          .from(commissionRecords)
+          .where(eq(commissionRecords.partnerId, partner.id))
+          .orderBy(desc(commissionRecords.createdAt)),
+        db
+          .select()
+          .from(walletLedger)
+          .where(eq(walletLedger.partnerId, partner.id))
+          .orderBy(desc(sql`rowid`)),
+        db
+          .select()
+          .from(settlementBatches)
+          .where(eq(settlementBatches.partnerId, partner.id))
+          .orderBy(desc(settlementBatches.createdAt)),
+      ]);
+
+      const pendingSum = commRows
+        .filter((c) => c.status === 'pending_review' || c.status === 'approved')
+        .reduce((s, c) => s + Math.max(0, c.commissionAmount), 0);
+      const derived = deriveWalletBalancesFromLedger(
+        [...ledgerRows].reverse().map((l) => ({
+          transactionType: l.transactionType,
+          amount: l.amount,
+        })),
+        pendingSum
+      );
+
+      return res.json({
+        ok: true,
+        isApprovedPartner: true,
+        partnerStatus: partner.verificationStatus,
+        partnerCode: partner.partnerCode,
+        partnerTier: partner.partnerTier,
+        directReferralsCount: refRows.length,
+        activePoliciesCount: activePolicies.length,
+        executionMode: 'manual_preparation_only',
+        wallet: walletRows[0] ?? null,
+        summary: derived,
+        commissions: commRows,
+        ledger: ledgerRows,
+        settlements: settlementRows,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memuat dompet mitra.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Enterprise Finance & Commission Overview Dashboard Metrics
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/overview',
+    requireFinancePermission('commissions', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const [policies, comms, wallets, adjustments, batches, reconciliations, refs, partners] =
+          await Promise.all([
+            db.select().from(commissionPolicies).orderBy(desc(commissionPolicies.updatedAt)),
+            db.select().from(commissionRecords).orderBy(desc(commissionRecords.createdAt)),
+            db.select().from(partnerWallets),
+            db.select().from(walletAdjustments).orderBy(desc(walletAdjustments.createdAt)),
+            db.select().from(settlementBatches).orderBy(desc(settlementBatches.createdAt)),
+            db.select().from(financialReconciliation).orderBy(desc(financialReconciliation.createdAt)).limit(5),
+            db.select({ id: referralRelationships.id }).from(referralRelationships),
+            db.select({ id: partnerProfiles.id, partnerTier: partnerProfiles.partnerTier, verificationStatus: partnerProfiles.verificationStatus }).from(partnerProfiles),
+          ]);
+
+        const activePolicies = policies.filter((p) => p.policyStatus === 'active');
+        const pendingReviewCommissions = comms.filter((c) => c.status === 'pending_review');
+        const approvedOrCreditedComms = comms.filter((c) => c.status === 'approved' || c.status === 'credited');
+        const totalCommissionPendingAmount = pendingReviewCommissions.reduce((s, c) => s + c.commissionAmount, 0);
+        const totalCommissionCreditedAmount = comms
+          .filter((c) => c.status === 'credited')
+          .reduce((s, c) => s + c.commissionAmount, 0);
+
+        const totalWalletAvailable = wallets.reduce((s, w) => s + w.availableBalance, 0);
+        const totalWalletReserved = wallets.reduce((s, w) => s + w.reservedBalance, 0);
+        const totalWalletPending = wallets.reduce((s, w) => s + w.pendingBalance, 0);
+
+        // Monthly series from actual commission_records
+        const monthlyMap = new Map<string, { month: string; pending: number; credited: number; count: number }>();
+        for (const c of comms) {
+          const m = c.calculatedAt.slice(0, 7);
+          const cur = monthlyMap.get(m) ?? { month: m, pending: 0, credited: 0, count: 0 };
+          cur.count += 1;
+          if (c.status === 'credited') cur.credited += c.commissionAmount;
+          if (c.status === 'pending_review' || c.status === 'approved') cur.pending += c.commissionAmount;
+          monthlyMap.set(m, cur);
+        }
+
+        // Tier distribution from actual commission_records
+        const tierMap = new Map<string, { tier: string; amount: number; count: number }>();
+        for (const c of approvedOrCreditedComms.concat(pendingReviewCommissions)) {
+          const cur = tierMap.get(c.partnerTier) ?? { tier: c.partnerTier, amount: 0, count: 0 };
+          cur.amount += c.commissionAmount;
+          cur.count += 1;
+          tierMap.set(c.partnerTier, cur);
+        }
+
+        return res.json({
+          ok: true,
+          mlmProhibited: true,
+          directReferralOnly: true,
+          payoutExecutionMode: 'manual_preparation_only',
+          kpis: {
+            activePoliciesCount: activePolicies.length,
+            totalPoliciesCount: policies.length,
+            totalCommissionsCount: comms.length,
+            pendingReviewCount: pendingReviewCommissions.length,
+            totalCommissionPendingAmount,
+            totalCommissionCreditedAmount,
+            activeWalletsCount: wallets.filter((w) => w.status === 'active').length,
+            totalWalletAvailable,
+            totalWalletReserved,
+            totalWalletPending,
+            pendingAdjustmentsCount: adjustments.filter((a) => a.status === 'pending_approval').length,
+            openSettlementsCount: batches.filter((b) =>
+              ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PROCESSING'].includes(b.status)
+            ).length,
+            directReferralsCount: refs.length,
+            approvedPartnersCount: partners.filter((p) => p.verificationStatus === 'approved').length,
+          },
+          monthlySeries: Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month)),
+          tierBreakdown: Array.from(tierMap.values()).sort((a, b) => b.amount - a.amount),
+          latestReconciliation: reconciliations[0] ?? null,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat ringkasan keuangan.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 3. Commission Policy CRUD, Versioning & Separation-of-Duties Approval
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/policies',
+    requireFinancePermission('commissions', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const [policies, versions] = await Promise.all([
+          db.select().from(commissionPolicies).orderBy(desc(commissionPolicies.createdAt)),
+          db.select().from(commissionPolicyVersions).orderBy(desc(commissionPolicyVersions.versionNumber)),
+        ]);
+
+        const verByPolicy = new Map<string, typeof versions>();
+        for (const v of versions) {
+          const list = verByPolicy.get(v.policyId) ?? [];
+          list.push(v);
+          verByPolicy.set(v.policyId, list);
+        }
+
+        return res.json({
+          ok: true,
+          items: policies.map((p) => ({
+            ...p,
+            versions: verByPolicy.get(p.id) ?? [],
+          })),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat kebijakan komisi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/policies',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'create'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const payload = {
+        code: String(req.body?.code ?? '').trim().toUpperCase(),
+        name: String(req.body?.name ?? '').trim(),
+        description: String(req.body?.description ?? '').trim(),
+        applicablePartnerTier: String(req.body?.applicablePartnerTier ?? 'all').trim() as ApplicablePartnerTier,
+        applicableTransactionType: String(req.body?.applicableTransactionType ?? 'all_verified_sales').trim() as ApplicableTransactionType,
+        calculationBasis: String(req.body?.calculationBasis ?? 'subtotal_excluding_shipping').trim() as CalculationBasis,
+        commissionType: String(req.body?.commissionType ?? 'percentage').trim() as CommissionType,
+        commissionRateBps:
+          req.body?.commissionRateBps != null && req.body?.commissionRateBps !== ''
+            ? Number(req.body.commissionRateBps)
+            : null,
+        fixedAmount:
+          req.body?.fixedAmount != null && req.body?.fixedAmount !== ''
+            ? Number(req.body.fixedAmount)
+            : null,
+        minOrderAmount: Number(req.body?.minOrderAmount ?? 0),
+        maxLimitAmount:
+          req.body?.maxLimitAmount != null && req.body?.maxLimitAmount !== ''
+            ? Number(req.body.maxLimitAmount)
+            : null,
+        effectiveStartAt: req.body?.effectiveStartAt ? String(req.body.effectiveStartAt).trim() : null,
+        effectiveEndAt: req.body?.effectiveEndAt ? String(req.body.effectiveEndAt).trim() : null,
+        mlmProhibited: req.body?.mlmProhibited !== false,
+      };
+
+      const validation = validateCommissionPolicyInput(payload);
+      if (!validation.valid) {
+        return res.status(400).json({
+          ok: false,
+          message: Object.values(validation.errors)[0] ?? 'Data kebijakan tidak valid.',
+          errors: validation.errors,
+        });
+      }
+
+      try {
+        const dup = await db
+          .select({ id: commissionPolicies.id })
+          .from(commissionPolicies)
+          .where(eq(commissionPolicies.code, payload.code))
+          .limit(1);
+        if (dup.length > 0) {
+          return res.status(409).json({
+            ok: false,
+            message: `Kode kebijakan "${payload.code}" sudah terdaftar.`,
+          });
+        }
+
+        const policyId = crypto.randomUUID();
+        const initialStatus = req.body?.submitForApproval ? 'pending_approval' : 'draft';
+        const nowIso = new Date().toISOString();
+
+        await db.transaction(async (tx) => {
+          await tx.insert(commissionPolicies).values({
+            id: policyId,
+            code: payload.code,
+            name: payload.name,
+            description: payload.description,
+            policyStatus: initialStatus,
+            mlmProhibited: true,
+            applicablePartnerTier: payload.applicablePartnerTier,
+            applicableTransactionType: payload.applicableTransactionType,
+            calculationBasis: payload.calculationBasis,
+            commissionType: payload.commissionType,
+            commissionRateBps: payload.commissionType === 'percentage' ? payload.commissionRateBps : null,
+            fixedAmount: payload.commissionType === 'fixed_amount' ? payload.fixedAmount : null,
+            minOrderAmount: Math.max(0, Math.round(payload.minOrderAmount)),
+            maxLimitAmount: payload.maxLimitAmount,
+            effectiveStartAt: payload.effectiveStartAt,
+            effectiveEndAt: payload.effectiveEndAt,
+            activeVersion: 1,
+            rulesJson: JSON.stringify({ ...payload, directReferralOnly: true, mlmProhibited: true }),
+            createdByUserId: actor.id,
+            updatedByUserId: actor.id,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          await tx.insert(commissionPolicyVersions).values({
+            id: crypto.randomUUID(),
+            policyId,
+            versionNumber: 1,
+            snapshotJson: JSON.stringify(payload),
+            changeSummary: 'Pembuatan draf kebijakan komisi awal',
+            createdByUserId: actor.id,
+          });
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'policy',
+          action: 'commission_policy_created',
+          targetTable: 'commission_policies',
+          targetId: policyId,
+          details: { code: payload.code, initialStatus },
+        });
+        await writeAuditLog(db, actor.id, 'commission_policy_created', 'commission_policies', policyId, {
+          code: payload.code,
+          status: initialStatus,
+        });
+
+        return res.status(201).json({
+          ok: true,
+          id: policyId,
+          status: initialStatus,
+          message: `Kebijakan "${payload.code}" tersimpan sebagai ${initialStatus}. Persetujuan administrator lain diperlukan sebelum aktif.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal membuat kebijakan komisi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/policies/:id/approve',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '');
+
+      try {
+        const rows = await db
+          .select()
+          .from(commissionPolicies)
+          .where(eq(commissionPolicies.id, id))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Kebijakan tidak ditemukan.' });
+        }
+        const pol = rows[0];
+
+        if (!pol.mlmProhibited) {
+          return res.status(400).json({ ok: false, message: 'Kebijakan yang melanggar larangan MLM tidak boleh diaktifkan.' });
+        }
+
+        const hasRate =
+          (pol.commissionType === 'percentage' && Number(pol.commissionRateBps ?? 0) > 0) ||
+          (pol.commissionType === 'fixed_amount' && Number(pol.fixedAmount ?? 0) > 0);
+        if (!hasRate) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Kebijakan tanpa tarif persentase atau nominal tetap yang sah tidak dapat diaktifkan.',
+          });
+        }
+
+        const sod = canApproveWithSeparation({
+          actorUserId: actor.id,
+          creatorOrRequesterUserId: pol.createdByUserId,
+        });
+        if (!sod.allowed) {
+          return res.status(403).json({ ok: false, message: sod.reason });
+        }
+
+        const nowIso = new Date().toISOString();
+        await db.transaction(async (tx) => {
+          await tx
+            .update(commissionPolicies)
+            .set({
+              policyStatus: 'active',
+              approvedByUserId: actor.id,
+              approvedAt: nowIso,
+              updatedByUserId: actor.id,
+              updatedAt: nowIso,
+            })
+            .where(eq(commissionPolicies.id, id));
+
+          await tx
+            .update(commissionPolicyVersions)
+            .set({
+              approvedByUserId: actor.id,
+              approvedAt: nowIso,
+            })
+            .where(
+              and(
+                eq(commissionPolicyVersions.policyId, id),
+                eq(commissionPolicyVersions.versionNumber, pol.activeVersion)
+              )
+            );
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'policy',
+          action: 'commission_policy_approved',
+          targetTable: 'commission_policies',
+          targetId: id,
+          details: { code: pol.code, version: pol.activeVersion },
+        });
+        await emitAdminNotification(db, {
+          category: 'system',
+          title: `Kebijakan Komisi Diaktifkan (${pol.code})`,
+          message: `${actor.email} menyetujui & mengaktifkan kebijakan komisi ${pol.name}.`,
+          severity: 'info',
+          targetEntity: 'commission_policies',
+          targetId: id,
+          createdByUserId: actor.id,
+        });
+
+        return res.json({
+          ok: true,
+          message: `Kebijakan ${pol.code} telah disetujui dan berstatus AKTIF.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menyetujui kebijakan komisi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/policies/:id/deactivate',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'update'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '');
+      const nextStatus = req.body?.status === 'archived' ? 'archived' : 'inactive';
+      try {
+        const rows = await db
+          .select()
+          .from(commissionPolicies)
+          .where(eq(commissionPolicies.id, id))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Kebijakan tidak ditemukan.' });
+        }
+        await db
+          .update(commissionPolicies)
+          .set({
+            policyStatus: nextStatus,
+            updatedByUserId: actor.id,
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(commissionPolicies.id, id));
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'policy',
+          action: `commission_policy_${nextStatus}`,
+          targetTable: 'commission_policies',
+          targetId: id,
+          details: { code: rows[0].code },
+        });
+
+        return res.json({ ok: true, message: `Kebijakan diubah menjadi ${nextStatus}.` });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menonaktifkan kebijakan.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 4. Commission Queue, Evaluation & Approval / Rejection / Reversal
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/commissions',
+    requireFinancePermission('commissions', 'view'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const status = String(req.query.status ?? 'all').trim();
+      const q = String(req.query.q ?? '').trim().toLowerCase();
+      try {
+        const rows = await db
+          .select({
+            id: commissionRecords.id,
+            commissionNumber: commissionRecords.commissionNumber,
+            partnerId: commissionRecords.partnerId,
+            partnerUserId: commissionRecords.partnerUserId,
+            partnerName: partnerProfiles.businessName,
+            partnerCode: partnerProfiles.partnerCode,
+            partnerTier: commissionRecords.partnerTier,
+            sourceOrderId: commissionRecords.sourceOrderId,
+            sourceOrderNumber: commissionRecords.sourceOrderNumber,
+            policyId: commissionRecords.policyId,
+            policyCode: commissionPolicies.code,
+            policyName: commissionPolicies.name,
+            commissionType: commissionRecords.commissionType,
+            calculationBasis: commissionRecords.calculationBasis,
+            eligibleBaseAmount: commissionRecords.eligibleBaseAmount,
+            rateBpsApplied: commissionRecords.rateBpsApplied,
+            fixedAmountApplied: commissionRecords.fixedAmountApplied,
+            commissionAmount: commissionRecords.commissionAmount,
+            currency: commissionRecords.currency,
+            status: commissionRecords.status,
+            calculatedAt: commissionRecords.calculatedAt,
+            approvedAt: commissionRecords.approvedAt,
+            decisionNotes: commissionRecords.decisionNotes,
+          })
+          .from(commissionRecords)
+          .leftJoin(partnerProfiles, eq(commissionRecords.partnerId, partnerProfiles.id))
+          .leftJoin(commissionPolicies, eq(commissionRecords.policyId, commissionPolicies.id))
+          .orderBy(desc(commissionRecords.createdAt));
+
+        const filtered = rows.filter((r) => {
+          if (status !== 'all' && r.status !== status) return false;
+          if (!q) return true;
+          return `${r.commissionNumber} ${r.sourceOrderNumber} ${r.partnerName ?? ''} ${r.partnerCode ?? ''} ${r.policyCode ?? ''}`
+            .toLowerCase()
+            .includes(q);
+        });
+
+        return res.json({ ok: true, items: filtered });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat daftar komisi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/commissions/evaluate/:orderId',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'create'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const orderId = String(req.params.orderId ?? '');
+      try {
+        const result = await evaluateAndRecordOrderCommissions(db, orderId, actor.id);
+        return res.json({
+          ok: true,
+          createdCount: result.createdCount,
+          message:
+            result.createdCount > 0
+              ? `${result.createdCount} catatan komisi berhasil dihitung (pending_review).`
+              : result.skippedReason ?? 'Tidak ada komisi baru yang memenuhi syarat.',
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mengevaluasi komisi pesanan.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/commissions/:id/decision',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '');
+      const action = String(req.body?.action ?? '').trim(); // approve | reject | reverse
+      const notes = String(req.body?.notes ?? '').trim() || null;
+
+      if (!['approve', 'reject', 'reverse'].includes(action)) {
+        return res.status(400).json({ ok: false, message: 'Aksi komisi tidak valid.' });
+      }
+
+      try {
+        const rows = await db
+          .select()
+          .from(commissionRecords)
+          .where(eq(commissionRecords.id, id))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Catatan komisi tidak ditemukan.' });
+        }
+        const comm = rows[0];
+
+        const sod = canApproveWithSeparation({
+          actorUserId: actor.id,
+          beneficiaryUserId: comm.partnerUserId,
+        });
+        if (!sod.allowed) {
+          return res.status(403).json({ ok: false, message: sod.reason });
+        }
+
+        const nowIso = new Date().toISOString();
+
+        if (action === 'approve') {
+          if (comm.status !== 'pending_review') {
+            return res.status(400).json({
+              ok: false,
+              message: `Komisi berstatus "${comm.status}" tidak dapat disetujui ulang.`,
+            });
+          }
+
+          await db.transaction(async (tx) => {
+            const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+            if (wallet.status === 'frozen') {
+              throw new Error('Dompet mitra sedang dibekukan; tidak dapat mengkredit komisi baru.');
+            }
+            const beforeAvail = wallet.availableBalance;
+            const afterAvail = beforeAvail + comm.commissionAmount;
+            const ledgerId = crypto.randomUUID();
+
+            await tx.insert(walletLedger).values({
+              id: ledgerId,
+              walletId: wallet.id,
+              partnerId: comm.partnerId,
+              entryNumber: generateFinanceCode('LDG'),
+              transactionType: 'COMMISSION_CREDIT',
+              direction: 'credit',
+              amount: comm.commissionAmount,
+              balanceBeforeAvailable: beforeAvail,
+              balanceAfterAvailable: afterAvail,
+              balanceBeforeReserved: wallet.reservedBalance,
+              balanceAfterReserved: wallet.reservedBalance,
+              referenceType: 'commission',
+              referenceId: comm.id,
+              idempotencyKey: `COMM_CR:${comm.id}`,
+              description: `Kredit komisi disetujui (${comm.commissionNumber} · Order ${comm.sourceOrderNumber})`,
+              createdByUserId: actor.id,
+              approvedByUserId: actor.id,
+            });
+
+            await tx
+              .update(commissionRecords)
+              .set({
+                status: 'credited',
+                reviewedByUserId: actor.id,
+                reviewedAt: nowIso,
+                approvedByUserId: actor.id,
+                approvedAt: nowIso,
+                creditedLedgerId: ledgerId,
+                decisionNotes: notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(commissionRecords.id, comm.id));
+
+            await tx.insert(commissionStatusHistory).values({
+              id: crypto.randomUUID(),
+              commissionId: comm.id,
+              fromStatus: comm.status,
+              toStatus: 'credited',
+              actorUserId: actor.id,
+              reason: notes ?? 'Disetujui dan dikreditkan ke Dompet Mitra',
+            });
+
+            await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+          });
+
+          await writeFinancialAuditLog(db, {
+            actorUserId: actor.id,
+            actorRole: actor.roleCode,
+            eventType: 'commission',
+            action: 'commission_approved_and_credited',
+            targetTable: 'commission_records',
+            targetId: comm.id,
+            amount: comm.commissionAmount,
+            currency: comm.currency,
+            details: { commissionNumber: comm.commissionNumber, notes },
+          });
+
+          return res.json({
+            ok: true,
+            status: 'credited',
+            message: `Komisi ${comm.commissionNumber} disetujui dan dikreditkan ke ledger Dompet Mitra.`,
+          });
+        }
+
+        if (action === 'reject') {
+          if (comm.status !== 'pending_review') {
+            return res.status(400).json({
+              ok: false,
+              message: `Komisi berstatus "${comm.status}" tidak dapat ditolak.`,
+            });
+          }
+          await db.transaction(async (tx) => {
+            await tx
+              .update(commissionRecords)
+              .set({
+                status: 'rejected',
+                reviewedByUserId: actor.id,
+                reviewedAt: nowIso,
+                decisionNotes: notes ?? 'Ditolak oleh Finance/Admin',
+                updatedAt: nowIso,
+              })
+              .where(eq(commissionRecords.id, comm.id));
+
+            await tx.insert(commissionStatusHistory).values({
+              id: crypto.randomUUID(),
+              commissionId: comm.id,
+              fromStatus: comm.status,
+              toStatus: 'rejected',
+              actorUserId: actor.id,
+              reason: notes ?? 'Ditolak oleh Finance/Admin',
+            });
+
+            const walletRows = await tx
+              .select()
+              .from(partnerWallets)
+              .where(eq(partnerWallets.partnerId, comm.partnerId))
+              .limit(1);
+            if (walletRows[0]) {
+              await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+            }
+          });
+
+          await writeFinancialAuditLog(db, {
+            actorUserId: actor.id,
+            actorRole: actor.roleCode,
+            eventType: 'commission',
+            action: 'commission_rejected',
+            targetTable: 'commission_records',
+            targetId: comm.id,
+            amount: comm.commissionAmount,
+            currency: comm.currency,
+            details: { commissionNumber: comm.commissionNumber, notes },
+          });
+
+          return res.json({ ok: true, status: 'rejected', message: `Komisi ${comm.commissionNumber} ditolak.` });
+        }
+
+        // action === 'reverse'
+        if (comm.status !== 'credited') {
+          return res.status(400).json({
+            ok: false,
+            message: 'Hanya komisi berstatus "credited" yang dapat dibalikkan (reversed).',
+          });
+        }
+        if (!notes) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Alasan pembalikan komisi wajib diisi untuk jejak audit.',
+          });
+        }
+
+        await db.transaction(async (tx) => {
+          const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+          const beforeAvail = wallet.availableBalance;
+          const afterAvail = beforeAvail - comm.commissionAmount;
+          const ledgerId = crypto.randomUUID();
+
+          await tx.insert(walletLedger).values({
+            id: ledgerId,
+            walletId: wallet.id,
+            partnerId: comm.partnerId,
+            entryNumber: generateFinanceCode('LDG'),
+            transactionType: 'COMMISSION_REVERSAL',
+            direction: 'debit',
+            amount: comm.commissionAmount,
+            balanceBeforeAvailable: beforeAvail,
+            balanceAfterAvailable: afterAvail,
+            balanceBeforeReserved: wallet.reservedBalance,
+            balanceAfterReserved: wallet.reservedBalance,
+            referenceType: 'commission_reversal',
+            referenceId: comm.id,
+            idempotencyKey: `COMM_REV:${comm.id}`,
+            description: `Pembalikan komisi manual ${comm.commissionNumber}: ${notes}`,
+            createdByUserId: actor.id,
+            approvedByUserId: actor.id,
+          });
+
+          await tx
+            .update(commissionRecords)
+            .set({ status: 'reversed', decisionNotes: notes, updatedAt: nowIso })
+            .where(eq(commissionRecords.id, comm.id));
+
+          await tx.insert(commissionStatusHistory).values({
+            id: crypto.randomUUID(),
+            commissionId: comm.id,
+            fromStatus: 'credited',
+            toStatus: 'reversed',
+            actorUserId: actor.id,
+            reason: notes,
+          });
+
+          await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'commission',
+          action: 'commission_reversed',
+          targetTable: 'commission_records',
+          targetId: comm.id,
+          amount: comm.commissionAmount,
+          currency: comm.currency,
+          details: { commissionNumber: comm.commissionNumber, notes },
+        });
+
+        return res.json({ ok: true, status: 'reversed', message: `Komisi ${comm.commissionNumber} dibalikkan di ledger.` });
+      } catch (err) {
+        return res.status(400).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memproses keputusan komisi.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 5. Direct Referral Directory (Single-Level Only)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/referrals',
+    requireFinancePermission('commissions', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const [relRows, allUsers] = await Promise.all([
+          db.select().from(referralRelationships).orderBy(desc(referralRelationships.createdAt)),
+          db
+            .select({ id: users.id, fullName: users.fullName, email: users.email, memberId: users.memberId })
+            .from(users),
+        ]);
+        const userMap = new Map(allUsers.map((u) => [u.id, u]));
+
+        return res.json({
+          ok: true,
+          directReferralOnly: true,
+          mlmProhibited: true,
+          items: relRows.map((r) => ({
+            ...r,
+            referrerName: userMap.get(r.referrerUserId)?.fullName ?? '-',
+            referrerEmail: userMap.get(r.referrerUserId)?.email ?? '-',
+            referredName: userMap.get(r.referredUserId)?.fullName ?? '-',
+            referredEmail: userMap.get(r.referredUserId)?.email ?? '-',
+          })),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat relasi referral.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 6. Partner Wallets, Ledger History & Adjustments (Ledger-Derived, SoD)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/wallets',
+    requireFinancePermission('finance', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const [wallets, partners, adjustments] = await Promise.all([
+          db.select().from(partnerWallets).orderBy(desc(partnerWallets.updatedAt)),
+          db
+            .select({
+              id: partnerProfiles.id,
+              userId: partnerProfiles.userId,
+              partnerCode: partnerProfiles.partnerCode,
+              partnerTier: partnerProfiles.partnerTier,
+              businessName: partnerProfiles.businessName,
+              verificationStatus: partnerProfiles.verificationStatus,
+            })
+            .from(partnerProfiles),
+          db.select().from(walletAdjustments).orderBy(desc(walletAdjustments.createdAt)).limit(50),
+        ]);
+
+        const partnerMap = new Map(partners.map((p) => [p.id, p]));
+        return res.json({
+          ok: true,
+          wallets: wallets.map((w) => ({
+            ...w,
+            partner: partnerMap.get(w.partnerId) ?? null,
+          })),
+          approvedPartnersWithoutWallet: partners.filter(
+            (p) => p.verificationStatus === 'approved' && !wallets.some((w) => w.partnerId === p.id)
+          ),
+          adjustments: adjustments.map((a) => ({
+            ...a,
+            partnerName: partnerMap.get(a.partnerId)?.businessName ?? a.partnerId,
+          })),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat data dompet mitra.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/wallets/ensure/:partnerId',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'create'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const partnerId = String(req.params.partnerId ?? '');
+      try {
+        const partnerRows = await db
+          .select()
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, partnerId))
+          .limit(1);
+        if (partnerRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Mitra tidak ditemukan.' });
+        }
+        const partner = partnerRows[0];
+        if (partner.verificationStatus !== 'approved') {
+          return res.status(400).json({
+            ok: false,
+            message: 'Hanya mitra terverifikasi (approved) yang berhak memiliki Dompet Mitra.',
+          });
+        }
+        const wallet = await db.transaction(async (tx) =>
+          ensureWalletExistsInTx(tx, partner.id, partner.userId, 'IDR')
+        );
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'wallet',
+          action: 'wallet_initialized',
+          targetTable: 'partner_wallets',
+          targetId: wallet.id,
+          details: { partnerId: partner.id, partnerCode: partner.partnerCode },
+        });
+        return res.status(201).json({ ok: true, wallet, message: 'Dompet mitra siap digunakan.' });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menginisialisasi dompet.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/enterprise/finance/wallets/:walletId/ledger',
+    requireFinancePermission('finance', 'view'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const walletId = String(req.params.walletId ?? '');
+      try {
+        const rows = await db
+          .select()
+          .from(walletLedger)
+          .where(eq(walletLedger.walletId, walletId))
+          .orderBy(desc(sql`rowid`));
+        return res.json({ ok: true, items: rows });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat riwayat ledger.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/enterprise/finance/wallets/:walletId/status',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'update'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const walletId = String(req.params.walletId ?? '');
+      const nextStatus = req.body?.status === 'frozen' ? 'frozen' : 'active';
+      try {
+        await db
+          .update(partnerWallets)
+          .set({ status: nextStatus, updatedAt: new Date().toISOString() })
+          .where(eq(partnerWallets.id, walletId));
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'wallet',
+          action: nextStatus === 'frozen' ? 'wallet_frozen' : 'wallet_unfrozen',
+          targetTable: 'partner_wallets',
+          targetId: walletId,
+        });
+        return res.json({ ok: true, status: nextStatus, message: `Status dompet diubah ke ${nextStatus}.` });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mengubah status dompet.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/adjustments',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'create'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const walletId = String(req.body?.walletId ?? '').trim();
+      const adjustmentType = req.body?.adjustmentType === 'debit' ? 'debit' : 'credit';
+      const amount = Math.round(Number(req.body?.amount ?? 0));
+      const reason = String(req.body?.reason ?? '').trim();
+      const supportingReference = String(req.body?.supportingReference ?? '').trim() || null;
+
+      if (!walletId || !Number.isInteger(amount) || amount <= 0 || reason.length < 5) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Wallet ID, nominal positif (> 0), dan alasan penyesuaian minimal 5 karakter wajib diisi.',
+        });
+      }
+
+      try {
+        const wRows = await db
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.id, walletId))
+          .limit(1);
+        if (wRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Dompet mitra tidak ditemukan.' });
+        }
+        const wallet = wRows[0];
+
+        if (adjustmentType === 'debit') {
+          const check = canApplyWalletOutflow({
+            walletStatus: wallet.status,
+            availableBalance: wallet.availableBalance,
+            amount,
+          });
+          if (!check.allowed) {
+            return res.status(400).json({ ok: false, message: check.reason });
+          }
+        }
+
+        const adjId = crypto.randomUUID();
+        const adjNum = generateFinanceCode('ADJ');
+
+        await db.insert(walletAdjustments).values({
+          id: adjId,
+          adjustmentNumber: adjNum,
+          walletId: wallet.id,
+          partnerId: wallet.partnerId,
+          adjustmentType,
+          amount,
+          currency: wallet.currency,
+          reason,
+          supportingReference,
+          status: 'pending_approval',
+          requestedByUserId: actor.id,
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'adjustment',
+          action: 'wallet_adjustment_requested',
+          targetTable: 'wallet_adjustments',
+          targetId: adjId,
+          amount,
+          currency: wallet.currency,
+          details: { adjustmentNumber: adjNum, adjustmentType, reason },
+        });
+
+        return res.status(201).json({
+          ok: true,
+          id: adjId,
+          adjustmentNumber: adjNum,
+          message: `Permintaan penyesuaian ${adjNum} dibuat (menunggu persetujuan Finance/Admin lain).`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal membuat pengajuan penyesuaian saldo.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/adjustments/:id/decision',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '');
+      const action = req.body?.action === 'reject' ? 'reject' : 'approve';
+      const decisionNotes = String(req.body?.decisionNotes ?? '').trim() || null;
+
+      try {
+        const rows = await db
+          .select()
+          .from(walletAdjustments)
+          .where(eq(walletAdjustments.id, id))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Pengajuan penyesuaian tidak ditemukan.' });
+        }
+        const adj = rows[0];
+        if (adj.status !== 'pending_approval') {
+          return res.status(400).json({ ok: false, message: 'Pengajuan ini sudah diproses sebelumnya.' });
+        }
+
+        const wRows = await db
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.id, adj.walletId))
+          .limit(1);
+        if (wRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Dompet terkait tidak ditemukan.' });
+        }
+        const wallet = wRows[0];
+
+        const sod = canApproveWithSeparation({
+          actorUserId: actor.id,
+          creatorOrRequesterUserId: adj.requestedByUserId,
+          beneficiaryUserId: wallet.userId,
+        });
+        if (!sod.allowed) {
+          return res.status(403).json({ ok: false, message: sod.reason });
+        }
+
+        const nowIso = new Date().toISOString();
+
+        if (action === 'reject') {
+          await db
+            .update(walletAdjustments)
+            .set({
+              status: 'rejected',
+              approvedByUserId: actor.id,
+              approvedAt: nowIso,
+              decisionNotes,
+              updatedAt: nowIso,
+            })
+            .where(eq(walletAdjustments.id, id));
+          await writeFinancialAuditLog(db, {
+            actorUserId: actor.id,
+            actorRole: actor.roleCode,
+            eventType: 'adjustment',
+            action: 'wallet_adjustment_rejected',
+            targetTable: 'wallet_adjustments',
+            targetId: id,
+            amount: adj.amount,
+            currency: adj.currency,
+          });
+          return res.json({ ok: true, status: 'rejected', message: `Penyesuaian ${adj.adjustmentNumber} ditolak.` });
+        }
+
+        await db.transaction(async (tx) => {
+          const curWalletRows = await tx
+            .select()
+            .from(partnerWallets)
+            .where(eq(partnerWallets.id, wallet.id))
+            .limit(1);
+          const curWallet = curWalletRows[0];
+
+          if (adj.adjustmentType === 'debit') {
+            const check = canApplyWalletOutflow({
+              walletStatus: curWallet.status,
+              availableBalance: curWallet.availableBalance,
+              amount: adj.amount,
+            });
+            if (!check.allowed) {
+              throw new Error(check.reason);
+            }
+          }
+
+          const ledgerId = crypto.randomUUID();
+          const isCredit = adj.adjustmentType === 'credit';
+          const beforeAvail = curWallet.availableBalance;
+          const afterAvail = isCredit ? beforeAvail + adj.amount : beforeAvail - adj.amount;
+
+          await tx.insert(walletLedger).values({
+            id: ledgerId,
+            walletId: curWallet.id,
+            partnerId: curWallet.partnerId,
+            entryNumber: generateFinanceCode('LDG'),
+            transactionType: isCredit ? 'MANUAL_ADJUSTMENT_CREDIT' : 'MANUAL_ADJUSTMENT_DEBIT',
+            direction: isCredit ? 'credit' : 'debit',
+            amount: adj.amount,
+            balanceBeforeAvailable: beforeAvail,
+            balanceAfterAvailable: afterAvail,
+            balanceBeforeReserved: curWallet.reservedBalance,
+            balanceAfterReserved: curWallet.reservedBalance,
+            referenceType: 'adjustment',
+            referenceId: adj.id,
+            idempotencyKey: `ADJ:${adj.id}`,
+            description: `${isCredit ? 'Kredit' : 'Debit'} penyesuaian ${adj.adjustmentNumber}: ${adj.reason}`,
+            createdByUserId: adj.requestedByUserId,
+            approvedByUserId: actor.id,
+          });
+
+          await tx
+            .update(walletAdjustments)
+            .set({
+              status: 'applied',
+              approvedByUserId: actor.id,
+              approvedAt: nowIso,
+              decisionNotes,
+              ledgerEntryId: ledgerId,
+              updatedAt: nowIso,
+            })
+            .where(eq(walletAdjustments.id, adj.id));
+
+          await recalculateAndSyncWalletInTx(tx, curWallet.id, curWallet.partnerId, nowIso);
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'adjustment',
+          action: 'wallet_adjustment_applied',
+          targetTable: 'wallet_adjustments',
+          targetId: id,
+          amount: adj.amount,
+          currency: adj.currency,
+          details: { adjustmentNumber: adj.adjustmentNumber, adjustmentType: adj.adjustmentType },
+        });
+
+        return res.json({
+          ok: true,
+          status: 'applied',
+          message: `Penyesuaian ${adj.adjustmentNumber} disetujui dan dicatat pada buku besar.`,
+        });
+      } catch (err) {
+        return res.status(400).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memproses penyesuaian.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 7. Settlement Preparation & Controlled State Machine
+  //    (Real automated bank/gateway transfer execution remains disabled)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/settlements',
+    requireFinancePermission('finance', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const [batches, items, history, partners] = await Promise.all([
+          db.select().from(settlementBatches).orderBy(desc(settlementBatches.createdAt)),
+          db.select().from(settlementItems),
+          db.select().from(settlementStatusHistory).orderBy(desc(settlementStatusHistory.createdAt)),
+          db
+            .select({
+              id: partnerProfiles.id,
+              businessName: partnerProfiles.businessName,
+              partnerCode: partnerProfiles.partnerCode,
+              partnerTier: partnerProfiles.partnerTier,
+            })
+            .from(partnerProfiles),
+        ]);
+
+        const partnerMap = new Map(partners.map((p) => [p.id, p]));
+        const itemsByBatch = new Map<string, typeof items>();
+        for (const it of items) {
+          const list = itemsByBatch.get(it.batchId) ?? [];
+          list.push(it);
+          itemsByBatch.set(it.batchId, list);
+        }
+        const histByBatch = new Map<string, typeof history>();
+        for (const h of history) {
+          const list = histByBatch.get(h.batchId) ?? [];
+          list.push(h);
+          histByBatch.set(h.batchId, list);
+        }
+
+        return res.json({
+          ok: true,
+          executionMode: 'manual_preparation_only',
+          automatedBankExecutionEnabled: false,
+          items: batches.map((b) => ({
+            ...b,
+            partnerName: partnerMap.get(b.partnerId)?.businessName ?? b.partnerId,
+            partnerCode: partnerMap.get(b.partnerId)?.partnerCode ?? '-',
+            lineItems: itemsByBatch.get(b.id) ?? [],
+            history: histByBatch.get(b.id) ?? [],
+          })),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat daftar settlement.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/settlements',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'create'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const walletId = String(req.body?.walletId ?? '').trim();
+      const totalAmount = Math.round(Number(req.body?.totalAmount ?? 0));
+      const payoutChannelLabel = String(req.body?.payoutChannelLabel ?? 'Manual Bank Transfer (Persiapan)').trim();
+      const notes = String(req.body?.notes ?? '').trim() || null;
+
+      if (!walletId || !Number.isInteger(totalAmount) || totalAmount <= 0) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Dompet mitra dan nominal persiapan settlement (> 0) wajib diisi.',
+        });
+      }
+
+      try {
+        const wRows = await db
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.id, walletId))
+          .limit(1);
+        if (wRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Dompet mitra tidak ditemukan.' });
+        }
+        const wallet = wRows[0];
+
+        const check = canApplyWalletOutflow({
+          walletStatus: wallet.status,
+          availableBalance: wallet.availableBalance,
+          amount: totalAmount,
+        });
+        if (!check.allowed) {
+          return res.status(400).json({ ok: false, message: check.reason });
+        }
+
+        const batchId = crypto.randomUUID();
+        const batchNumber = generateFinanceCode('STL');
+        const submitImmediately = Boolean(req.body?.submitImmediately);
+        const nowIso = new Date().toISOString();
+
+        await db.transaction(async (tx) => {
+          await tx.insert(settlementBatches).values({
+            id: batchId,
+            batchNumber,
+            partnerId: wallet.partnerId,
+            walletId: wallet.id,
+            currency: wallet.currency,
+            totalAmount,
+            payoutChannelLabel,
+            executionMode: 'manual_preparation_only',
+            status: submitImmediately ? 'PENDING_APPROVAL' : 'DRAFT',
+            createdByUserId: actor.id,
+            submittedAt: submitImmediately ? nowIso : null,
+            notes,
+          });
+
+          await tx.insert(settlementItems).values({
+            id: crypto.randomUUID(),
+            batchId,
+            description: `Persiapan pencairan saldo tersedia Dompet Mitra (${payoutChannelLabel})`,
+            amount: totalAmount,
+          });
+
+          await tx.insert(settlementStatusHistory).values({
+            id: crypto.randomUUID(),
+            batchId,
+            fromStatus: null,
+            toStatus: submitImmediately ? 'PENDING_APPROVAL' : 'DRAFT',
+            actorUserId: actor.id,
+            reason: notes ?? 'Draft persiapan settlement dibuat',
+          });
+
+          if (submitImmediately) {
+            const beforeAvail = wallet.availableBalance;
+            const afterAvail = beforeAvail - totalAmount;
+            await tx.insert(walletLedger).values({
+              id: crypto.randomUUID(),
+              walletId: wallet.id,
+              partnerId: wallet.partnerId,
+              entryNumber: generateFinanceCode('LDG'),
+              transactionType: 'SETTLEMENT_RESERVATION',
+              direction: 'debit',
+              amount: totalAmount,
+              balanceBeforeAvailable: beforeAvail,
+              balanceAfterAvailable: afterAvail,
+              balanceBeforeReserved: wallet.reservedBalance,
+              balanceAfterReserved: wallet.reservedBalance + totalAmount,
+              referenceType: 'settlement',
+              referenceId: batchId,
+              idempotencyKey: `STL_RES:${batchId}`,
+              description: `Pencadangan dana untuk pengajuan settlement ${batchNumber}`,
+              createdByUserId: actor.id,
+            });
+            await recalculateAndSyncWalletInTx(tx, wallet.id, wallet.partnerId, nowIso);
+          }
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'settlement',
+          action: 'settlement_batch_created',
+          targetTable: 'settlement_batches',
+          targetId: batchId,
+          amount: totalAmount,
+          currency: wallet.currency,
+          details: { batchNumber, submitImmediately },
+        });
+
+        return res.status(201).json({
+          ok: true,
+          id: batchId,
+          batchNumber,
+          message: `Batch settlement ${batchNumber} berhasil disiapkan (eksekusi otomatis nonaktif).`,
+        });
+      } catch (err) {
+        return res.status(400).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal membuat batch settlement.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/settlements/:id/transition',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'update'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '');
+      const toStatus = String(req.body?.toStatus ?? '').trim() as SettlementBatchStatus;
+      const reason = String(req.body?.reason ?? '').trim() || null;
+      const externalReference = String(req.body?.externalReference ?? '').trim() || null;
+
+      try {
+        const bRows = await db
+          .select()
+          .from(settlementBatches)
+          .where(eq(settlementBatches.id, id))
+          .limit(1);
+        if (bRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Batch settlement tidak ditemukan.' });
+        }
+        const batch = bRows[0];
+        const fromStatus = batch.status as SettlementBatchStatus;
+
+        if (!canTransitionSettlementStatus(fromStatus, toStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Transisi settlement dari "${fromStatus}" ke "${toStatus}" tidak diizinkan.`,
+          });
+        }
+
+        const wRows = await db
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.id, batch.walletId))
+          .limit(1);
+        const wallet = wRows[0];
+        if (!wallet) {
+          return res.status(404).json({ ok: false, message: 'Dompet mitra terkait tidak ditemukan.' });
+        }
+
+        if (toStatus === 'APPROVED') {
+          const { roleCodes, isSuperAdmin, grants } = await resolveUserGrants(db, actor);
+          const hasApprovePerm =
+            isSuperAdmin || evaluatePermissionFromGrants(roleCodes, grants, 'finance', 'approve');
+          if (!hasApprovePerm) {
+            return res.status(403).json({
+              ok: false,
+              message: 'Izin "finance.approve" diperlukan untuk menyetujui settlement.',
+            });
+          }
+          const sod = canApproveWithSeparation({
+            actorUserId: actor.id,
+            creatorOrRequesterUserId: batch.createdByUserId,
+            beneficiaryUserId: wallet.userId,
+          });
+          if (!sod.allowed) {
+            return res.status(403).json({ ok: false, message: sod.reason });
+          }
+        }
+
+        if (toStatus === 'PAID' && !externalReference) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Referensi bukti transfer manual wajib dicatat sebelum menandai PAID.',
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+
+        await db.transaction(async (tx) => {
+          const curWallet = (
+            await tx.select().from(partnerWallets).where(eq(partnerWallets.id, wallet.id)).limit(1)
+          )[0];
+
+          const existingReserve = await tx
+            .select({ id: walletLedger.id })
+            .from(walletLedger)
+            .where(eq(walletLedger.idempotencyKey, `STL_RES:${batch.id}`))
+            .limit(1);
+
+          // Ensure funds are reserved upon submission to PENDING_APPROVAL
+          if (toStatus === 'PENDING_APPROVAL' && existingReserve.length === 0) {
+            const check = canApplyWalletOutflow({
+              walletStatus: curWallet.status,
+              availableBalance: curWallet.availableBalance,
+              amount: batch.totalAmount,
+            });
+            if (!check.allowed) {
+              throw new Error(check.reason);
+            }
+            await tx.insert(walletLedger).values({
+              id: crypto.randomUUID(),
+              walletId: curWallet.id,
+              partnerId: curWallet.partnerId,
+              entryNumber: generateFinanceCode('LDG'),
+              transactionType: 'SETTLEMENT_RESERVATION',
+              direction: 'debit',
+              amount: batch.totalAmount,
+              balanceBeforeAvailable: curWallet.availableBalance,
+              balanceAfterAvailable: curWallet.availableBalance - batch.totalAmount,
+              balanceBeforeReserved: curWallet.reservedBalance,
+              balanceAfterReserved: curWallet.reservedBalance + batch.totalAmount,
+              referenceType: 'settlement',
+              referenceId: batch.id,
+              idempotencyKey: `STL_RES:${batch.id}`,
+              description: `Pencadangan dana untuk persetujuan settlement ${batch.batchNumber}`,
+              createdByUserId: actor.id,
+            });
+          }
+
+          // Release reserved funds if cancelled or failed (and reservation occurred)
+          if ((toStatus === 'CANCELLED' || toStatus === 'FAILED') && existingReserve.length > 0) {
+            const existingRelease = await tx
+              .select({ id: walletLedger.id })
+              .from(walletLedger)
+              .where(eq(walletLedger.idempotencyKey, `STL_REL:${batch.id}`))
+              .limit(1);
+            if (existingRelease.length === 0) {
+              await tx.insert(walletLedger).values({
+                id: crypto.randomUUID(),
+                walletId: curWallet.id,
+                partnerId: curWallet.partnerId,
+                entryNumber: generateFinanceCode('LDG'),
+                transactionType: 'SETTLEMENT_RELEASE',
+                direction: 'credit',
+                amount: batch.totalAmount,
+                balanceBeforeAvailable: curWallet.availableBalance,
+                balanceAfterAvailable: curWallet.availableBalance + batch.totalAmount,
+                balanceBeforeReserved: curWallet.reservedBalance,
+                balanceAfterReserved: Math.max(0, curWallet.reservedBalance - batch.totalAmount),
+                referenceType: 'settlement',
+                referenceId: batch.id,
+                idempotencyKey: `STL_REL:${batch.id}`,
+                description: `Pelepasan dana cadangan settlement ${batch.batchNumber} (${toStatus})`,
+                createdByUserId: actor.id,
+              });
+            }
+          }
+
+          // Finalize reserved -> debited when PAID is recorded with manual external reference
+          if (toStatus === 'PAID') {
+            if (curWallet.reservedBalance < batch.totalAmount) {
+              throw new Error('Saldo dicadangkan (reserved) tidak mencukupi untuk menyelesaikan debit settlement.');
+            }
+            await tx.insert(walletLedger).values({
+              id: crypto.randomUUID(),
+              walletId: curWallet.id,
+              partnerId: curWallet.partnerId,
+              entryNumber: generateFinanceCode('LDG'),
+              transactionType: 'SETTLEMENT_DEBIT',
+              direction: 'debit',
+              amount: batch.totalAmount,
+              balanceBeforeAvailable: curWallet.availableBalance,
+              balanceAfterAvailable: curWallet.availableBalance,
+              balanceBeforeReserved: curWallet.reservedBalance,
+              balanceAfterReserved: curWallet.reservedBalance - batch.totalAmount,
+              referenceType: 'settlement',
+              referenceId: batch.id,
+              idempotencyKey: `STL_DEB:${batch.id}`,
+              description: `Debit settlement ${batch.batchNumber} selesai (Ref: ${externalReference})`,
+              createdByUserId: actor.id,
+              approvedByUserId: batch.approvedByUserId ?? actor.id,
+            });
+          }
+
+          const updates: Record<string, unknown> = {
+            status: toStatus,
+            updatedAt: nowIso,
+          };
+          if (toStatus === 'PENDING_APPROVAL') updates.submittedAt = nowIso;
+          if (toStatus === 'APPROVED') {
+            updates.approvedByUserId = actor.id;
+            updates.approvedAt = nowIso;
+          }
+          if (toStatus === 'PROCESSING') updates.processedAt = nowIso;
+          if (toStatus === 'PAID') {
+            updates.paidAt = nowIso;
+            updates.externalReference = externalReference;
+          }
+          if (toStatus === 'RECONCILED') updates.reconciledAt = nowIso;
+
+          await tx.update(settlementBatches).set(updates).where(eq(settlementBatches.id, id));
+
+          await tx.insert(settlementStatusHistory).values({
+            id: crypto.randomUUID(),
+            batchId: id,
+            fromStatus,
+            toStatus,
+            actorUserId: actor.id,
+            reason: reason ?? (externalReference ? `Ref: ${externalReference}` : `Status diubah ke ${toStatus}`),
+          });
+
+          await recalculateAndSyncWalletInTx(tx, curWallet.id, curWallet.partnerId, nowIso);
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'settlement',
+          action: `settlement_${toStatus.toLowerCase()}`,
+          targetTable: 'settlement_batches',
+          targetId: id,
+          amount: batch.totalAmount,
+          currency: batch.currency,
+          details: { batchNumber: batch.batchNumber, fromStatus, toStatus, externalReference, reason },
+        });
+
+        return res.json({
+          ok: true,
+          status: toStatus,
+          message: `Status settlement ${batch.batchNumber} diperbarui ke ${toStatus}.`,
+        });
+      } catch (err) {
+        return res.status(400).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui status settlement.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 8. Financial Reconciliation Runner & History
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/reconciliations',
+    requireFinancePermission('finance', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const rows = await db
+          .select()
+          .from(financialReconciliation)
+          .orderBy(desc(financialReconciliation.createdAt))
+          .limit(30);
+        return res.json({ ok: true, items: rows });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat riwayat rekonsiliasi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/reconciliations',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'create'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const periodLabel = String(req.body?.periodLabel ?? new Date().toISOString().slice(0, 7)).trim();
+      const notes = String(req.body?.notes ?? '').trim() || null;
+
+      try {
+        const [paidOrders, wallets, ledgerEntries, comms, batches] = await Promise.all([
+          db
+            .select({
+              totalAmount: orders.totalAmount,
+              orderStatus: orders.orderStatus,
+              paymentStatus: payments.paymentStatus,
+            })
+            .from(orders)
+            .innerJoin(payments, eq(orders.id, payments.orderId))
+            .where(eq(payments.paymentStatus, 'paid')),
+          db.select().from(partnerWallets),
+          db
+            .select()
+            .from(walletLedger)
+            .orderBy(asc(sql`rowid`)),
+          db.select().from(commissionRecords),
+          db.select().from(settlementBatches),
+        ]);
+
+        const totalVerifiedSales = paidOrders
+          .filter((o) => o.orderStatus !== 'cancelled' && o.orderStatus !== 'returned')
+          .reduce((s, o) => s + Math.max(0, o.totalAmount), 0);
+
+        const totalEligibleCommissions = comms
+          .filter((c) => ['pending_review', 'approved', 'credited'].includes(c.status))
+          .reduce((s, c) => s + c.commissionAmount, 0);
+
+        const totalCreditedCommRecords = comms
+          .filter((c) => c.status === 'credited')
+          .reduce((s, c) => s + c.commissionAmount, 0);
+
+        let totalCreditedCommLedger = 0;
+        const ledgerByWallet = new Map<string, Array<{ transactionType: string; amount: number }>>();
+        for (const e of ledgerEntries) {
+          const list = ledgerByWallet.get(e.walletId) ?? [];
+          list.push({ transactionType: e.transactionType, amount: e.amount });
+          ledgerByWallet.set(e.walletId, list);
+          if (e.transactionType === 'COMMISSION_CREDIT') {
+            totalCreditedCommLedger += e.amount;
+          } else if (e.transactionType === 'COMMISSION_REVERSAL') {
+            totalCreditedCommLedger -= e.amount;
+          }
+        }
+
+        let ledgerSumAvailable = 0;
+        let ledgerSumReserved = 0;
+        let totalWalletCredits = 0;
+        let totalWalletDebits = 0;
+        let negativeAnomalyCount = 0;
+
+        for (const w of wallets) {
+          const d = deriveWalletBalancesFromLedger(ledgerByWallet.get(w.id) ?? [], 0);
+          ledgerSumAvailable += d.availableBalance;
+          ledgerSumReserved += d.reservedBalance;
+          totalWalletCredits += d.totalCredited;
+          totalWalletDebits += d.totalDebited;
+          if (d.negativeBalanceAnomaly) negativeAnomalyCount += 1;
+        }
+
+        const walletReportedAvailable = wallets.reduce((s, w) => s + w.availableBalance, 0);
+        const walletReportedReserved = wallets.reduce((s, w) => s + w.reservedBalance, 0);
+
+        const evalRes = evaluateReconciliationSummary({
+          walletReportedAvailable,
+          walletReportedReserved,
+          ledgerSumAvailable,
+          ledgerSumReserved,
+          totalCreditedCommissionLedger: totalCreditedCommLedger,
+          totalCreditedCommissionRecords: totalCreditedCommRecords,
+          negativeAnomalyCount,
+        });
+
+        const totalSettlementReserved = batches
+          .filter((b) => ['PENDING_APPROVAL', 'APPROVED', 'PROCESSING'].includes(b.status))
+          .reduce((s, b) => s + b.totalAmount, 0);
+        const totalSettlementPaid = batches
+          .filter((b) => b.status === 'PAID' || b.status === 'RECONCILED')
+          .reduce((s, b) => s + b.totalAmount, 0);
+
+        const recId = crypto.randomUUID();
+        const recNum = generateFinanceCode('REC');
+
+        await db.insert(financialReconciliation).values({
+          id: recId,
+          reconciliationNumber: recNum,
+          periodLabel,
+          totalVerifiedSales,
+          totalEligibleCommissions,
+          totalWalletCredits,
+          totalWalletDebits,
+          totalSettlementReserved,
+          totalSettlementPaid,
+          ledgerSumAvailable,
+          walletReportedAvailable,
+          varianceAmount: evalRes.varianceAmount,
+          mismatchCount: evalRes.mismatchCount,
+          mismatchDetailsJson: JSON.stringify(evalRes.mismatches),
+          status: evalRes.status,
+          reconciledByUserId: actor.id,
+          notes,
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'reconciliation',
+          action: 'reconciliation_executed',
+          targetTable: 'financial_reconciliation',
+          targetId: recId,
+          amount: evalRes.varianceAmount,
+          details: {
+            reconciliationNumber: recNum,
+            status: evalRes.status,
+            mismatchCount: evalRes.mismatchCount,
+          },
+        });
+
+        return res.status(201).json({
+          ok: true,
+          reconciliationNumber: recNum,
+          evaluation: evalRes,
+          message:
+            evalRes.status === 'matched'
+              ? `Rekonsiliasi ${recNum} COCOK (0 selisih).`
+              : `Rekonsiliasi ${recNum} mendeteksi ${evalRes.mismatchCount} ketidaksesuaian.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menjalankan rekonsiliasi keuangan.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 9. Financial Audit Logs & Exportable Partner Financial Reports
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/audit-logs',
+    requireFinancePermission('finance', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const rows = await db
+          .select({
+            id: financialAuditLogs.id,
+            actorEmail: users.email,
+            actorName: users.fullName,
+            actorRole: financialAuditLogs.actorRole,
+            eventType: financialAuditLogs.eventType,
+            action: financialAuditLogs.action,
+            targetTable: financialAuditLogs.targetTable,
+            targetId: financialAuditLogs.targetId,
+            amount: financialAuditLogs.amount,
+            currency: financialAuditLogs.currency,
+            detailsJson: financialAuditLogs.detailsJson,
+            createdAt: financialAuditLogs.createdAt,
+          })
+          .from(financialAuditLogs)
+          .leftJoin(users, eq(financialAuditLogs.actorUserId, users.id))
+          .orderBy(desc(financialAuditLogs.createdAt))
+          .limit(150);
+
+        return res.json({ ok: true, items: rows });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat audit trail keuangan.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/enterprise/finance/reports',
+    requireFinancePermission('finance', 'view'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const type = String(req.query.type ?? 'commission_by_partner').trim();
+      const format = String(req.query.format ?? 'json').trim();
+
+      if (format === 'csv') {
+        const { roleCodes, isSuperAdmin, grants } = await resolveUserGrants(db, actor);
+        const canExport =
+          isSuperAdmin || evaluatePermissionFromGrants(roleCodes, grants, 'finance', 'export');
+        if (!canExport) {
+          return res.status(403).json({
+            ok: false,
+            message: 'Izin "finance.export" diperlukan untuk mengekspor laporan CSV.',
+          });
+        }
+      }
+
+      try {
+        let headers: string[] = [];
+        let rows: Array<Array<string | number | boolean | null>> = [];
+
+        if (type === 'wallet_balances') {
+          const data = await db
+            .select({
+              partnerCode: partnerProfiles.partnerCode,
+              businessName: partnerProfiles.businessName,
+              partnerTier: partnerProfiles.partnerTier,
+              availableBalance: partnerWallets.availableBalance,
+              pendingBalance: partnerWallets.pendingBalance,
+              reservedBalance: partnerWallets.reservedBalance,
+              totalCredited: partnerWallets.totalCredited,
+              totalDebited: partnerWallets.totalDebited,
+              status: partnerWallets.status,
+            })
+            .from(partnerWallets)
+            .innerJoin(partnerProfiles, eq(partnerWallets.partnerId, partnerProfiles.id));
+
+          headers = ['Kode Mitra', 'Nama Usaha', 'Kategori', 'Tersedia', 'Tertunda', 'Dicadangkan', 'Total Kredit', 'Total Debit', 'Status'];
+          rows = data.map((d) => [
+            d.partnerCode,
+            d.businessName,
+            d.partnerTier,
+            d.availableBalance,
+            d.pendingBalance,
+            d.reservedBalance,
+            d.totalCredited,
+            d.totalDebited,
+            d.status,
+          ]);
+        } else if (type === 'settlements') {
+          const data = await db
+            .select({
+              batchNumber: settlementBatches.batchNumber,
+              partnerCode: partnerProfiles.partnerCode,
+              businessName: partnerProfiles.businessName,
+              totalAmount: settlementBatches.totalAmount,
+              status: settlementBatches.status,
+              externalReference: settlementBatches.externalReference,
+              createdAt: settlementBatches.createdAt,
+            })
+            .from(settlementBatches)
+            .innerJoin(partnerProfiles, eq(settlementBatches.partnerId, partnerProfiles.id))
+            .orderBy(desc(settlementBatches.createdAt));
+
+          headers = ['No. Batch', 'Kode Mitra', 'Mitra', 'Nominal (IDR)', 'Status', 'Referensi Eksternal', 'Dibuat'];
+          rows = data.map((d) => [
+            d.batchNumber,
+            d.partnerCode,
+            d.businessName,
+            d.totalAmount,
+            d.status,
+            d.externalReference ?? '-',
+            d.createdAt,
+          ]);
+        } else {
+          // commission_by_partner
+          const data = await db
+            .select({
+              commissionNumber: commissionRecords.commissionNumber,
+              sourceOrderNumber: commissionRecords.sourceOrderNumber,
+              partnerCode: partnerProfiles.partnerCode,
+              businessName: partnerProfiles.businessName,
+              partnerTier: commissionRecords.partnerTier,
+              eligibleBaseAmount: commissionRecords.eligibleBaseAmount,
+              commissionAmount: commissionRecords.commissionAmount,
+              status: commissionRecords.status,
+              calculatedAt: commissionRecords.calculatedAt,
+            })
+            .from(commissionRecords)
+            .innerJoin(partnerProfiles, eq(commissionRecords.partnerId, partnerProfiles.id))
+            .orderBy(desc(commissionRecords.calculatedAt));
+
+          headers = ['No. Komisi', 'No. Pesanan', 'Kode Mitra', 'Mitra', 'Kategori', 'Dasar (IDR)', 'Komisi (IDR)', 'Status', 'Tanggal'];
+          rows = data.map((d) => [
+            d.commissionNumber,
+            d.sourceOrderNumber,
+            d.partnerCode,
+            d.businessName,
+            d.partnerTier,
+            d.eligibleBaseAmount,
+            d.commissionAmount,
+            d.status,
+            d.calculatedAt,
+          ]);
+        }
+
+        if (format === 'csv') {
+          const csvBody = buildSafeCsvContent(headers, rows);
+          await writeFinancialAuditLog(db, {
+            actorUserId: actor.id,
+            actorRole: actor.roleCode,
+            eventType: 'report',
+            action: 'financial_report_exported',
+            targetTable: 'reports',
+            targetId: type,
+            details: { rowCount: rows.length },
+          });
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="dgoinks-finance-${type}.csv"`);
+          return res.send(csvBody);
+        }
+
+        return res.json({ ok: true, reportType: type, headers, rows, total: rows.length });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal membuat laporan keuangan.',
+        });
+      }
+    }
+  );
+}

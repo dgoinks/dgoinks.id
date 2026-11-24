@@ -1,0 +1,966 @@
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CreditCard,
+  MapPin,
+  Plus,
+  ShoppingBag,
+  Store,
+  Truck,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  canLocationFulfillCart,
+  formatOrderStatusLabel,
+  getLocalizedPaymentMethodOptions,
+  orderStatusTone,
+  type CartItem,
+  type DeliveryMode,
+  type FulfillmentLocationOption,
+  type OrderRecord,
+  type PaymentMethod,
+} from '../shared/commerce';
+import {
+  formatCurrencyAmount,
+  validateAddressInput,
+  type AddressRecord,
+  type AppRoute,
+  type AuthenticatedUser,
+} from '../shared/ecosystem';
+import { OrderInvoiceContent } from '../components/commerce/OrderInvoiceSection';
+import { Button } from '../components/ui/Button';
+import { Card } from '../components/ui/Card';
+import { TextAreaField, TextField } from '../components/ui/FormFields';
+import { EmptyState, LoadingState } from '../components/ui/StateViews';
+import { StatusBadge } from '../components/ui/StatusBadge';
+import { useLocalizedCopy } from '../utils/languageContext';
+import { apiFetch } from '../utils/sessionClient';
+
+interface CheckoutPageProps {
+  items: CartItem[];
+  authUser: AuthenticatedUser | null;
+  onNavigate: (route: AppRoute) => void;
+  onRequireAuth: (route: 'login' | 'register') => void;
+  onClearCart: () => void;
+  onOrderCompleted: () => Promise<void>;
+}
+
+export function CheckoutPage({
+  items,
+  authUser,
+  onNavigate,
+  onRequireAuth,
+  onClearCart,
+  onOrderCompleted,
+}: CheckoutPageProps) {
+  const { language, bi } = useLocalizedCopy();
+  const paymentOptions = useMemo(() => getLocalizedPaymentMethodOptions(language), [language]);
+  const [loading, setLoading] = useState(true);
+  const [fulfillmentOptions, setFulfillmentOptions] = useState<FulfillmentLocationOption[]>([]);
+  const [addresses, setAddresses] = useState<AddressRecord[]>([]);
+
+  const [selectedPartnerId, setSelectedPartnerId] = useState<string>('central');
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('delivery');
+  const [selectedAddressId, setSelectedAddressId] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bank_transfer');
+  const [notes, setNotes] = useState('');
+
+  // Quick inline address creator
+  const [showAddrForm, setShowAddrForm] = useState(false);
+  const [addrLabel, setAddrLabel] = useState('');
+  const [recipientName, setRecipientName] = useState(authUser?.fullName ?? '');
+  const [addrPhone, setAddrPhone] = useState(authUser?.phoneWhatsapp ?? '');
+  const [streetLine, setStreetLine] = useState('');
+  const [district, setDistrict] = useState('');
+  const [city, setCity] = useState('');
+  const [province, setProvince] = useState('');
+  const [postalCode, setPostalCode] = useState('');
+  const [addrErrors, setAddrErrors] = useState<Record<string, string>>({});
+  const [savingAddr, setSavingAddr] = useState(false);
+
+  // Guest Customer Checkout contact & address state
+  const [guestName, setGuestName] = useState('');
+  const [guestPhone, setGuestPhone] = useState('');
+  const [guestEmail, setGuestEmail] = useState('');
+  const [guestStreet, setGuestStreet] = useState('');
+  const [guestDistrict, setGuestDistrict] = useState('');
+  const [guestCity, setGuestCity] = useState('');
+  const [guestProvince, setGuestProvince] = useState('');
+  const [guestPostalCode, setGuestPostalCode] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => `chk-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+  );
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [placedOrder, setPlacedOrder] = useState<OrderRecord | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const fulfillmentPromise = fetch('/api/commerce/fulfillment-options').then((r) => r.json());
+        const overviewPromise = authUser
+          ? apiFetch('/api/portal/overview', { credentials: 'same-origin' }).then((r) => r.json())
+          : Promise.resolve(null);
+
+        const [fulData, ovData] = await Promise.all([fulfillmentPromise, overviewPromise]);
+        if (cancelled) return;
+
+        const opts: FulfillmentLocationOption[] = Array.isArray(fulData?.items)
+          ? fulData.items
+          : [];
+        setFulfillmentOptions(opts);
+
+        // Auto-select first eligible location
+        const firstEligible = opts.find((o) => canLocationFulfillCart(o, items).eligible);
+        if (firstEligible) {
+          setSelectedPartnerId(firstEligible.partnerProfileId ?? 'central');
+        }
+
+        if (ovData && Array.isArray(ovData.addresses)) {
+          setAddresses(ovData.addresses);
+          const def = ovData.addresses.find((a: AddressRecord) => a.isDefault) ?? ovData.addresses[0];
+          if (def) setSelectedAddressId(def.id);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (placedOrder) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  }, [placedOrder]);
+
+  const subtotal = useMemo(
+    () => items.reduce((sum, item) => sum + item.priceAmount * item.quantity, 0),
+    [items]
+  );
+
+  const selectedLocation = useMemo(
+    () =>
+      fulfillmentOptions.find((o) => (o.partnerProfileId ?? 'central') === selectedPartnerId) ??
+      null,
+    [fulfillmentOptions, selectedPartnerId]
+  );
+
+  const selectedLocationCheck = useMemo(() => {
+    if (!selectedLocation) return { eligible: false, missingProducts: [] as string[] };
+    return canLocationFulfillCart(selectedLocation, items);
+  }, [selectedLocation, items]);
+
+  const handleSaveInlineAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddrErrors({});
+    const payload = {
+      label: addrLabel,
+      recipientName,
+      phoneWhatsapp: addrPhone,
+      streetLine,
+      district,
+      city,
+      province,
+      postalCode,
+    };
+    const check = validateAddressInput(payload);
+    if (!check.valid) {
+      setAddrErrors(check.errors as Record<string, string>);
+      return;
+    }
+
+    setSavingAddr(true);
+    try {
+      const res = await apiFetch('/api/portal/addresses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.id) {
+        const ovRes = await apiFetch('/api/portal/overview', { credentials: 'same-origin' });
+        const ovData = await ovRes.json();
+        if (Array.isArray(ovData.addresses)) {
+          setAddresses(ovData.addresses);
+        }
+        setSelectedAddressId(data.id);
+        setShowAddrForm(false);
+        setAddrLabel('');
+        setStreetLine('');
+        setDistrict('');
+        setCity('');
+        setProvince('');
+        setPostalCode('');
+      } else if (data.errors) {
+        setAddrErrors(data.errors);
+      }
+    } finally {
+      setSavingAddr(false);
+    }
+  };
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitError(null);
+
+    if (!selectedLocationCheck.eligible) {
+      setSubmitError(
+        bi(
+          'Silakan pilih gudang pusat atau DGOINKS Hub yang memiliki stok untuk semua produk di keranjang.',
+          'Please select a fulfillment warehouse or Hub that holds stock for all items.'
+        )
+      );
+      return;
+    }
+
+    if (authUser) {
+      if (deliveryMode === 'delivery' && !selectedAddressId) {
+        setSubmitError(
+          bi('Silakan pilih atau tambahkan alamat pengiriman.', 'Please select or add a delivery address.')
+        );
+        return;
+      }
+    } else {
+      if (guestName.trim().length < 2 || guestPhone.replace(/[^0-9]/g, '').length < 8) {
+        setSubmitError(
+          bi(
+            'Silakan isi nama lengkap dan nomor HP / WhatsApp yang valid.',
+            'Please provide your full name and valid phone/WhatsApp number.'
+          )
+        );
+        return;
+      }
+      if (
+        deliveryMode === 'delivery' &&
+        (guestStreet.trim().length < 5 ||
+          guestCity.trim().length < 2 ||
+          guestProvince.trim().length < 2)
+      ) {
+        setSubmitError(
+          bi(
+            'Silakan lengkapi alamat jalan, kota, dan provinsi untuk pengiriman.',
+            'Please fill in complete street address, city, and province for delivery.'
+          )
+        );
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await apiFetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          items: items.map((i) => ({
+            productId: i.productId,
+            variantId: i.variantId ?? null,
+            quantity: i.quantity,
+          })),
+          fulfillmentPartnerId: selectedPartnerId === 'central' ? null : selectedPartnerId,
+          deliveryMode,
+          shippingAddressId: authUser && deliveryMode === 'delivery' ? selectedAddressId : null,
+          guestShipping: !authUser
+            ? {
+                recipientName: guestName.trim(),
+                phoneWhatsapp: guestPhone.trim(),
+                email: guestEmail.trim() || undefined,
+                streetLine: guestStreet.trim(),
+                district: guestDistrict.trim() || undefined,
+                city: guestCity.trim(),
+                province: guestProvince.trim(),
+                postalCode: guestPostalCode.trim() || undefined,
+              }
+            : null,
+          paymentMethod,
+          notes,
+          idempotencyKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSubmitError(data.message ?? bi('Checkout belum dapat diproses.', 'Unable to complete checkout.'));
+        return;
+      }
+
+      setPlacedOrder(data.order);
+      setIdempotencyKey(`chk-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
+      onClearCart();
+      await onOrderCompleted();
+    } catch {
+      setSubmitError(
+        bi(
+          'Terjadi gangguan jaringan saat menghubungi server pemesanan.',
+          'Network error communicating with ordering server.'
+        )
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Post-Order Confirmation Receipt
+  if (placedOrder) {
+    const paymentOpt = paymentOptions.find(
+      (p) => p.code === placedOrder.payment?.paymentMethod
+    );
+    const paymentInstructionText =
+      placedOrder.payment?.paymentMethod === 'bank_transfer'
+        ? bi(
+            'Cantumkan Nomor Pesanan pada keterangan transfer, lalu kirim nomor referensi transfer di menu Lacak Pesanan untuk verifikasi.',
+            'Include your Order Number in the transfer remark, then submit your bank transfer reference in Order Tracking for verification.'
+          )
+        : placedOrder.payment?.paymentMethod === 'qris_manual'
+          ? bi(
+              'Pindai QRIS resmi PT AINK JAYA SEJAHTERA dan masukkan kode referensi pembayaran pada Portal untuk verifikasi.',
+              'Scan the official PT AINK JAYA SEJAHTERA merchant QRIS issued at order confirmation and upload or enter the payment reference.'
+            )
+          : bi(
+              'Siapkan pembayaran tunai sesuai nominal saat kurir tiba atau saat verifikasi pengambilan di DGOINKS Hub.',
+              'Have exact payment ready when your DGOINKS Hub courier arrives or during Hub pickup verification.'
+            );
+
+    return (
+      <div className="bg-[#FAFFF4] min-h-[75vh] py-10 sm:py-14">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 space-y-6">
+          <Card padding="lg" className="no-print">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#DCE8D0] pb-5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-[#DDF2C5] text-[#28643B]">
+                  <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-[#28643B]">
+                    {bi('Pesanan Berhasil Dicatat', 'Order Confirmed')}
+                  </p>
+                  <h1 className="mt-0.5 font-display text-2xl font-bold text-[#17211B] tabular-nums">
+                    {placedOrder.orderNumber}
+                  </h1>
+                  <p className="mt-1 text-xs text-[#5A695E]">
+                    {bi('Pemenuhan:', 'Fulfillment:')} {placedOrder.fulfillmentLocationLabel}
+                  </p>
+                </div>
+              </div>
+              <StatusBadge
+                tone={orderStatusTone(placedOrder.orderStatus)}
+                label={formatOrderStatusLabel(placedOrder.orderStatus, language)}
+              />
+            </div>
+
+            {paymentOpt ? (
+              <div className="mt-5 rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5] p-4 text-xs text-[#28643B]">
+                <p className="font-semibold">
+                  {bi('Metode Pembayaran:', 'Payment Method:')} {paymentOpt.label}
+                </p>
+                <p className="mt-1 leading-relaxed">{paymentInstructionText}</p>
+              </div>
+            ) : null}
+
+            <div className="mt-6 flex flex-wrap gap-3">
+              {authUser ? (
+                <Button variant="primary" onClick={() => onNavigate('portal')}>
+                  {bi('Lacak Pesanan & Pembayaran di Portal', 'Track Order & Payment in Portal')}
+                </Button>
+              ) : (
+                <Button variant="primary" onClick={() => onNavigate('track')}>
+                  {bi('Buka Halaman Cek Pesanan', 'Open Track Order Page')}
+                </Button>
+              )}
+              {!authUser ? (
+                <Button variant="outline" onClick={() => onRequireAuth('register')}>
+                  {bi('Daftar Akun Member', 'Register Member Account')}
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => onNavigate('track')}>
+                  {bi('Buka Halaman Cek Pesanan', 'Open Track Order Page')}
+                </Button>
+              )}
+              <Button variant="outline" onClick={() => onNavigate('products')}>
+                {bi('Lanjut Lihat Katalog', 'Continue Browsing Catalog')}
+              </Button>
+            </div>
+          </Card>
+
+          <div className="space-y-2">
+            <p className="no-print font-display text-base font-bold text-[#17211B]">
+              {bi('Struk & Invoice Lengkap Pesanan Anda', 'Your Full Receipt & Official Invoice')}
+            </p>
+            <OrderInvoiceContent order={placedOrder} defaultMode="receipt" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="bg-[#FAFFF4] min-h-[70vh] py-12">
+        <div className="mx-auto max-w-2xl px-4">
+          <EmptyState
+            title={bi('Tas Belanja Anda Kosong', 'Your Shopping Bag is Empty')}
+            description={bi(
+              'Tambahkan produk DGOINKS berharga resmi dari katalog sebelum melanjutkan checkout.',
+              'Add priced DGOINKS products from the catalog before proceeding to checkout.'
+            )}
+            action={
+              <Button variant="primary" onClick={() => onNavigate('products')}>
+                <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+                <span>{bi('Jelajahi Produk', 'Explore Products')}</span>
+              </Button>
+            }
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-[#FAFFF4] min-h-[78vh] py-10 sm:py-12">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+        <button
+          type="button"
+          onClick={() => onNavigate('products')}
+          className="inline-flex items-center gap-2 text-sm font-medium text-[#28643B] hover:underline cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          <span>{bi('Kembali ke Katalog', 'Back to Catalog')}</span>
+        </button>
+
+        <div className="mt-4">
+          <p className="text-xs font-semibold text-[#28643B]">
+            {bi('Pemesanan Resmi DGOINKS', 'DGOINKS Digital Commerce')}
+          </p>
+          <h1 className="mt-1 font-display text-2xl font-bold text-[#17211B] sm:text-3xl">
+            {bi('Checkout & Pengiriman', 'Checkout & Fulfillment')}
+          </h1>
+        </div>
+
+        {!authUser ? (
+          <Card padding="sm" className="mt-5 border-[#B9DBA0] bg-[#DDF2C5]/55">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-semibold text-[#28643B]">
+                  {bi(
+                    'Checkout Tamu Tersedia (Masuk Member Opsional)',
+                    'Guest Customer Checkout Ready (Optional Member Sign-In)'
+                  )}
+                </p>
+                <p className="mt-0.5 text-xs text-[#5A695E]">
+                  {bi(
+                    'Selesaikan pesanan langsung di bawah tanpa mendaftar, atau masuk untuk menikmati harga jenjang member, alamat tersimpan, dan pelacakan di portal.',
+                    'Complete your order directly below without registering, or sign in to access member tier pricing, saved addresses, and portal tracking.'
+                  )}
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => onRequireAuth('login')}>
+                  {bi('Masuk Member', 'Member Sign In')}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => onRequireAuth('register')}>
+                  {bi('Daftar', 'Register')}
+                </Button>
+              </div>
+            </div>
+          </Card>
+        ) : null}
+
+        {loading ? (
+          <div className="mt-6">
+            <LoadingState rows={3} />
+          </div>
+        ) : (
+          <form onSubmit={handlePlaceOrder} className="mt-6 grid gap-6 lg:grid-cols-12">
+            {/* Left Checkout Steps */}
+            <div className="lg:col-span-7 space-y-6">
+              {/* Step 1: Fulfillment Source */}
+              <Card padding="lg">
+                <div className="flex items-start gap-3">
+                  <Store className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#17211B]">
+                      {bi('1. Pilih Sumber Pengiriman', '1. Select Fulfillment Source')}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#5A695E]">
+                      {bi(
+                        'Pilih Gudang Pusat atau DGOINKS Hub terverifikasi yang memiliki stok tersedia.',
+                        'Choose Central Warehouse or a verified DGOINKS Partner Hub holding available stock.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-2.5">
+                  {fulfillmentOptions.map((loc) => {
+                    const key = loc.partnerProfileId ?? 'central';
+                    const check = canLocationFulfillCart(loc, items);
+                    const isSelected = selectedPartnerId === key;
+                    return (
+                      <label
+                        key={key}
+                        className={`flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 rounded-[12px] border p-3.5 text-xs transition-colors ${
+                          !check.eligible
+                            ? 'border-[#DCE8D0] bg-[#FAFFF4] opacity-60 cursor-not-allowed'
+                            : isSelected
+                              ? 'border-[#28643B] bg-[#DDF2C5]/55 cursor-pointer'
+                              : 'border-[#DCE8D0] bg-[#FFFFFF] hover:border-[#C5D8BE] cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <input
+                            type="radio"
+                            name="fulfillmentLocation"
+                            value={key}
+                            checked={isSelected}
+                            disabled={!check.eligible}
+                            onChange={() => setSelectedPartnerId(key)}
+                            className="mt-0.5 h-4 w-4 accent-[#28643B] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#17211B]">{loc.locationLabel}</p>
+                            <p className="mt-0.5 text-[#5A695E]">
+                              {loc.cityProvince}
+                              {loc.operatingHours ? ` · ${loc.operatingHours}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <StatusBadge
+                          tone={check.eligible ? 'success' : 'neutral'}
+                          label={
+                            check.eligible
+                              ? bi('Stok Tersedia', 'In Stock')
+                              : bi('Stok Tidak Cukup', 'Insufficient Stock')
+                          }
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              {/* Step 2: Delivery Mode & Address */}
+              <Card padding="lg">
+                <div className="flex items-start gap-3">
+                  <Truck className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#17211B]">
+                      {bi('2. Metode Penerimaan', '2. Delivery Method')}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#5A695E]">
+                      {bi(
+                        'Kirim ke alamat Anda atau ambil langsung di Hub yang dipilih.',
+                        'Deliver to your saved address or pick up directly at the selected fulfillment hub.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-2 rounded-[12px] bg-[#F1F3F2] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryMode('delivery')}
+                    className={`min-h-[40px] rounded-[9px] px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      deliveryMode === 'delivery'
+                        ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs'
+                        : 'text-[#5A695E] hover:text-[#17211B]'
+                    }`}
+                  >
+                    {bi('Kirim ke Alamat', 'Home Delivery')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryMode('pickup')}
+                    className={`min-h-[40px] rounded-[9px] px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      deliveryMode === 'pickup'
+                        ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs'
+                        : 'text-[#5A695E] hover:text-[#17211B]'
+                    }`}
+                  >
+                    {bi('Ambil di Hub', 'Pickup at Hub')}
+                  </button>
+                </div>
+
+                {!authUser ? (
+                  <div className="mt-4 space-y-3">
+                    <div className="grid gap-3 rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 sm:grid-cols-2">
+                      <TextField
+                        id="chk-guest-name"
+                        label={bi('Nama Lengkap / Penerima', 'Full Name / Recipient')}
+                        required
+                        placeholder={bi('Contoh: Budi Santoso', 'e.g. Budi Santoso')}
+                        value={guestName}
+                        onChange={(e) => setGuestName(e.target.value)}
+                      />
+                      <TextField
+                        id="chk-guest-phone"
+                        label={bi('Nomor HP / WhatsApp', 'Phone / WhatsApp Number')}
+                        required
+                        placeholder="0812..."
+                        value={guestPhone}
+                        onChange={(e) => setGuestPhone(e.target.value)}
+                      />
+                      <div className="sm:col-span-2">
+                        <TextField
+                          id="chk-guest-email"
+                          label={bi('Email (Opsional untuk Pembaruan Status)', 'Email (Optional for Order Updates)')}
+                          type="email"
+                          placeholder="nama@domain.com"
+                          value={guestEmail}
+                          onChange={(e) => setGuestEmail(e.target.value)}
+                        />
+                      </div>
+
+                      {deliveryMode === 'delivery' ? (
+                        <>
+                          <div className="sm:col-span-2">
+                            <TextField
+                              id="chk-guest-street"
+                              label={bi('Alamat Lengkap', 'Street Address')}
+                              required
+                              placeholder={bi('Nama jalan, nomor rumah, RT/RW', 'Street name, house number, RT/RW')}
+                              value={guestStreet}
+                              onChange={(e) => setGuestStreet(e.target.value)}
+                            />
+                          </div>
+                          <TextField
+                            id="chk-guest-district"
+                            label={bi('Kecamatan', 'District / Kecamatan')}
+                            value={guestDistrict}
+                            onChange={(e) => setGuestDistrict(e.target.value)}
+                          />
+                          <TextField
+                            id="chk-guest-city"
+                            label={bi('Kota / Kabupaten', 'City')}
+                            required
+                            value={guestCity}
+                            onChange={(e) => setGuestCity(e.target.value)}
+                          />
+                          <TextField
+                            id="chk-guest-province"
+                            label={bi('Provinsi', 'Province')}
+                            required
+                            value={guestProvince}
+                            onChange={(e) => setGuestProvince(e.target.value)}
+                          />
+                          <TextField
+                            id="chk-guest-postal"
+                            label={bi('Kode Pos', 'Postal Code')}
+                            value={guestPostalCode}
+                            onChange={(e) => setGuestPostalCode(e.target.value)}
+                          />
+                        </>
+                      ) : (
+                        <div className="sm:col-span-2 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 text-xs text-[#5A695E]">
+                          <div className="flex items-center gap-2 font-semibold text-[#17211B]">
+                            <MapPin className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                            <span>{selectedLocation?.locationLabel ?? bi('Hub Terpilih', 'Selected Hub')}</span>
+                          </div>
+                          <p className="mt-1">
+                            {selectedLocation?.publicAddress ??
+                              bi(
+                                'Tunjukkan Nomor Pesanan Anda saat mengambil pesanan di gudang atau titik DGOINKS Hub terpilih.',
+                                'Bring your Order Number to the selected warehouse or hub pickup desk.'
+                              )}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : deliveryMode === 'delivery' ? (
+                  <div className="mt-4 space-y-3">
+                    {addresses.length > 0 ? (
+                      <div className="space-y-2">
+                        {addresses.map((addr) => (
+                          <label
+                            key={addr.id}
+                            className={`flex items-start gap-2.5 rounded-[12px] border p-3.5 text-xs cursor-pointer ${
+                              selectedAddressId === addr.id
+                                ? 'border-[#28643B] bg-[#DDF2C5]/50'
+                                : 'border-[#DCE8D0] bg-[#FFFFFF]'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="shippingAddress"
+                              value={addr.id}
+                              checked={selectedAddressId === addr.id}
+                              onChange={() => setSelectedAddressId(addr.id)}
+                              className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                            />
+                            <div>
+                              <p className="font-semibold text-[#17211B]">
+                                {addr.label} · {addr.recipientName} ({addr.phoneWhatsapp})
+                              </p>
+                              <p className="mt-0.5 text-[#5A695E]">
+                                {addr.streetLine}
+                                {addr.district ? `, ${addr.district}` : ''}, {addr.city},{' '}
+                                {addr.province} {addr.postalCode ?? ''}
+                              </p>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#5A695E]">
+                        {bi(
+                          'Belum ada alamat pengiriman tersimpan. Tambahkan alamat baru di bawah:',
+                          'No saved delivery addresses yet. Add one below:'
+                        )}
+                      </p>
+                    )}
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowAddrForm((prev) => !prev)}
+                    >
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {showAddrForm
+                          ? bi('Tutup Formulir Alamat', 'Close Address Form')
+                          : bi('Tambah Alamat Pengiriman', 'Add Delivery Address')}
+                      </span>
+                    </Button>
+
+                    {showAddrForm ? (
+                      <div className="grid gap-3 rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 sm:grid-cols-2">
+                        <TextField
+                          id="chk-addr-label"
+                          label={bi('Label Alamat', 'Address Label')}
+                          placeholder={bi('Rumah / Kantor', 'Home / Office')}
+                          value={addrLabel}
+                          error={addrErrors.label}
+                          onChange={(e) => setAddrLabel(e.target.value)}
+                        />
+                        <TextField
+                          id="chk-addr-recipient"
+                          label={bi('Nama Penerima', 'Recipient Name')}
+                          value={recipientName}
+                          error={addrErrors.recipientName}
+                          onChange={(e) => setRecipientName(e.target.value)}
+                        />
+                        <TextField
+                          id="chk-addr-phone"
+                          label={bi('HP / WhatsApp', 'Phone / WhatsApp')}
+                          value={addrPhone}
+                          error={addrErrors.phoneWhatsapp}
+                          onChange={(e) => setAddrPhone(e.target.value)}
+                        />
+                        <TextField
+                          id="chk-addr-district"
+                          label={bi('Kecamatan', 'District')}
+                          value={district}
+                          onChange={(e) => setDistrict(e.target.value)}
+                        />
+                        <div className="sm:col-span-2">
+                          <TextField
+                            id="chk-addr-street"
+                            label={bi('Alamat Jalan', 'Street Address')}
+                            value={streetLine}
+                            error={addrErrors.streetLine}
+                            onChange={(e) => setStreetLine(e.target.value)}
+                          />
+                        </div>
+                        <TextField
+                          id="chk-addr-city"
+                          label={bi('Kota / Kabupaten', 'City')}
+                          value={city}
+                          error={addrErrors.city}
+                          onChange={(e) => setCity(e.target.value)}
+                        />
+                        <TextField
+                          id="chk-addr-province"
+                          label={bi('Provinsi', 'Province')}
+                          value={province}
+                          error={addrErrors.province}
+                          onChange={(e) => setProvince(e.target.value)}
+                        />
+                        <TextField
+                          id="chk-addr-postal"
+                          label={bi('Kode Pos', 'Postal Code')}
+                          value={postalCode}
+                          onChange={(e) => setPostalCode(e.target.value)}
+                        />
+                        <div className="flex items-end justify-end">
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={savingAddr}
+                            onClick={handleSaveInlineAddress}
+                          >
+                            {savingAddr
+                              ? bi('Menyimpan...', 'Saving...')
+                              : bi('Simpan & Gunakan Alamat', 'Save & Use Address')}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="mt-4 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 text-xs text-[#5A695E]">
+                    <div className="flex items-center gap-2 font-semibold text-[#17211B]">
+                      <MapPin className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                      <span>{selectedLocation?.locationLabel ?? bi('Hub Terpilih', 'Selected Hub')}</span>
+                    </div>
+                    <p className="mt-1">
+                      {selectedLocation?.publicAddress ??
+                        bi(
+                          'Koordinasikan jadwal pengambilan setelah pesanan dikonfirmasi di Portal Member.',
+                          'Coordinate pickup schedule after order confirmation inside Member Portal.'
+                        )}
+                    </p>
+                  </div>
+                )}
+              </Card>
+
+              {/* Step 3: Payment Method */}
+              <Card padding="lg">
+                <div className="flex items-start gap-3">
+                  <CreditCard className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#17211B]">
+                      {bi('3. Metode Pembayaran & Catatan', '3. Payment Method & Notes')}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#5A695E]">
+                      {bi(
+                        'Seluruh transaksi tercatat langsung secara aman di bawah PT AINK JAYA SEJAHTERA.',
+                        'All transactions are recorded directly in Turso under PT AINK JAYA SEJAHTERA.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-2.5">
+                  {paymentOptions.map((opt) => (
+                    <label
+                      key={opt.code}
+                      className={`flex items-start gap-2.5 rounded-[12px] border p-3.5 text-xs cursor-pointer ${
+                        paymentMethod === opt.code
+                          ? 'border-[#28643B] bg-[#DDF2C5]/50'
+                          : 'border-[#DCE8D0] bg-[#FFFFFF]'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value={opt.code}
+                        checked={paymentMethod === opt.code}
+                        onChange={() => setPaymentMethod(opt.code)}
+                        className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                      />
+                      <div>
+                        <p className="font-semibold text-[#17211B]">{opt.label}</p>
+                        <p className="mt-0.5 text-[#5A695E]">{opt.description}</p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="mt-4">
+                  <TextAreaField
+                    id="checkout-notes"
+                    label={bi('Catatan Pengiriman atau Pesanan (Opsional)', 'Delivery or Order Notes (Optional)')}
+                    rows={2}
+                    placeholder={bi(
+                      'Catatan pengemasan, jadwal ambil, atau pesan untuk kurir...',
+                      'Packaging note, pickup schedule, or courier instruction...'
+                    )}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </div>
+              </Card>
+            </div>
+
+            {/* Right Sticky Order Summary */}
+            <div className="lg:col-span-5">
+              <Card padding="lg" className="lg:sticky lg:top-24">
+                <h2 className="font-display text-lg font-bold text-[#17211B]">
+                  {bi('Ringkasan Pesanan', 'Order Summary')}
+                </h2>
+                <p className="mt-0.5 text-xs text-[#5A695E]">
+                  {items.reduce((s, i) => s + i.quantity, 0)} {bi('total unit', 'total units')}
+                </p>
+
+                <div className="mt-4 divide-y divide-[#DCE8D0] border-y border-[#DCE8D0]">
+                  {items.map((item) => (
+                    <div
+                      key={`${item.productId}::${item.variantId ?? 'base'}`}
+                      className="flex items-center justify-between gap-3 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#17211B]">
+                          {item.name}
+                          {item.variantName ? ` · ${item.variantName}` : ''}
+                        </p>
+                        <p className="text-[#5A695E] tabular-nums">
+                          {item.quantity} × {formatCurrencyAmount(item.priceAmount, item.currency)}
+                        </p>
+                      </div>
+                      <span className="font-semibold tabular-nums text-[#17211B] shrink-0">
+                        {formatCurrencyAmount(item.priceAmount * item.quantity, item.currency)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-4 space-y-2 text-xs">
+                  <div className="flex justify-between gap-3 text-[#5A695E]">
+                    <span>{bi('Lokasi Pemenuhan', 'Fulfillment')}</span>
+                    <span className="font-medium text-[#17211B] text-right">
+                      {selectedLocation?.locationLabel ?? '-'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-[#5A695E]">
+                    <span>Subtotal</span>
+                    <span className="tabular-nums text-[#17211B]">
+                      {formatCurrencyAmount(subtotal, 'IDR')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t border-[#DCE8D0] pt-3 text-base font-bold text-[#17211B]">
+                    <span>{bi('Total Tagihan', 'Total Amount')}</span>
+                    <span className="font-display tabular-nums text-[#28643B]">
+                      {formatCurrencyAmount(subtotal, 'IDR')}
+                    </span>
+                  </div>
+                </div>
+
+                {submitError ? (
+                  <div
+                    role="alert"
+                    className="mt-4 rounded-[12px] border border-[#F4CCD1] bg-[#FCEEEF] px-3.5 py-2.5 text-xs text-[#9F303F]"
+                  >
+                    {submitError}
+                  </div>
+                ) : null}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  className="mt-5"
+                  disabled={submitting || !selectedLocationCheck.eligible}
+                >
+                  {submitting
+                    ? bi('Mengonfirmasi Pesanan...', 'Confirming Order...')
+                    : bi('Buat Pesanan Sekarang', 'Place Order')}
+                </Button>
+              </Card>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,480 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROLE_ARCHITECTURE } from '../shared/ecosystem';
+import { BASELINE_ROLE_GRANTS, DEFAULT_SYSTEM_SETTINGS } from '../shared/enterpriseAdmin';
+import { formatMemberId, generateMemberVerificationToken, parseMemberIdSequence } from '../server/auth';
+import {
+  getTursoClient,
+  getTursoConfigStatus,
+  inspectExistingDatabase,
+} from './client';
+
+export interface BootstrapResult {
+  configured: boolean;
+  connected: boolean;
+  synced: boolean;
+  statementsExecuted: number;
+  rolesSeeded: boolean;
+  existingTables: string[];
+  missingTablesAfterSync: string[];
+  message: string;
+}
+
+export const BASELINE_PERMISSIONS: Array<{ code: string; description: string }> = [
+  { code: 'portal.profile.read', description: 'View own member profile and digital member card' },
+  { code: 'portal.profile.write', description: 'Update permitted own member profile fields' },
+  { code: 'partner.application.submit', description: 'Submit and track partner applications' },
+  { code: 'partner.directory.manage', description: 'Manage own approved partner directory visibility' },
+  { code: 'partner.inventory.manage', description: 'Update own approved partner stock counts' },
+  { code: 'orders.place', description: 'Submit product orders through platform checkout' },
+  { code: 'orders.fulfill', description: 'Process assigned partner or hub fulfillment orders' },
+  { code: 'admin.applications.review', description: 'Review, approve, or reject partner applications' },
+  { code: 'admin.catalog.manage', description: 'Manage categories, products, FAQs, and warehouse stock' },
+  { code: 'admin.users.manage', description: 'Manage user account status and standard roles' },
+  { code: 'super_admin.rbac.manage', description: 'Assign Admin/Super Admin roles and suspend accounts' },
+  { code: 'operations.dashboard.read', description: 'View operational analytics and stock dashboards' },
+  { code: 'catalog.manage', description: 'Create, edit, activate, and archive products, variants, and images' },
+  { code: 'pricing.manage', description: 'Configure multi-tier product pricing rules' },
+  { code: 'suppliers.manage', description: 'Manage verified suppliers and vendor contacts' },
+  { code: 'warehouses.manage', description: 'Manage multi-location warehouses and operator assignments' },
+  { code: 'inventory.adjust', description: 'Record traceable inventory adjustments and ledger movements' },
+  { code: 'transfers.manage', description: 'Request, approve, dispatch, and receive inter-warehouse stock transfers' },
+  { code: 'purchase_orders.manage', description: 'Create, approve, order, and receive purchase orders' },
+  { code: 'orders.manage', description: 'Manage customer orders and status transitions' },
+  { code: 'payments.verify', description: 'Verify manual customer payment references' },
+  { code: 'fulfillments.manage', description: 'Manage warehouse picking, packing, shipping, and delivery' },
+  { code: 'returns.manage', description: 'Process customer return requests and quality inspections' },
+  { code: 'commissions.manage', description: 'Create, review, approve, and reconcile direct partner commissions' },
+  { code: 'wallet.manage', description: 'Inspect partner wallets, ledger history, and adjustment approvals' },
+  { code: 'settlements.prepare', description: 'Prepare, approve, and reconcile manual partner settlement batches' },
+];
+
+/**
+ * Converts Drizzle-generated SQL statements into idempotent, non-destructive
+ * `CREATE TABLE IF NOT EXISTS` and `CREATE UNIQUE INDEX IF NOT EXISTS` statements.
+ */
+export function makeSqlIdempotent(rawSql: string): string[] {
+  const withoutComments = rawSql
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+
+  return withoutComments
+    .split(/--> statement-breakpoint|;\s*(?:\r?\n|$)/)
+    .map((stmt) => stmt.trim())
+    .filter((stmt) => stmt.length > 0)
+    .map((stmt) => {
+      let safe = stmt.replace(/^CREATE TABLE\s+(?!IF NOT EXISTS\s)/i, 'CREATE TABLE IF NOT EXISTS ');
+      safe = safe.replace(
+        /^CREATE UNIQUE INDEX\s+(?!IF NOT EXISTS\s)/i,
+        'CREATE UNIQUE INDEX IF NOT EXISTS '
+      );
+      safe = safe.replace(/^CREATE INDEX\s+(?!IF NOT EXISTS\s)/i, 'CREATE INDEX IF NOT EXISTS ');
+      return safe;
+    });
+}
+
+export function loadGeneratedEcosystemSqlStatements(): string[] {
+  const drizzleDir = path.resolve(process.cwd(), 'drizzle');
+  if (!fs.existsSync(drizzleDir)) {
+    return [];
+  }
+
+  const sqlFiles = fs
+    .readdirSync(drizzleDir)
+    .filter((file) => file.endsWith('.sql'))
+    .sort();
+
+  const statements: string[] = [];
+  for (const file of sqlFiles) {
+    const content = fs.readFileSync(path.join(drizzleDir, file), 'utf8');
+    statements.push(...makeSqlIdempotent(content));
+  }
+  return statements;
+}
+
+/**
+ * Automatically connects to Turso when credentials are configured, inspects existing tables,
+ * creates missing DGOINKS tables non-destructively (preserving all existing data),
+ * seeds roles & permissions idempotently, and safely backfills Member IDs for legacy rows
+ * without ever modifying existing Member IDs or overwriting data.
+ */
+export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
+  const config = getTursoConfigStatus();
+  if (!config.configured) {
+    return {
+      configured: false,
+      connected: false,
+      synced: false,
+      statementsExecuted: 0,
+      rolesSeeded: false,
+      existingTables: [],
+      missingTablesAfterSync: [],
+      message: config.message,
+    };
+  }
+
+  const client = getTursoClient();
+  if (!client) {
+    return {
+      configured: false,
+      connected: false,
+      synced: false,
+      statementsExecuted: 0,
+      rolesSeeded: false,
+      existingTables: [],
+      missingTablesAfterSync: [],
+      message: 'Failed to create @libsql/client instance.',
+    };
+  }
+
+  try {
+    const beforeReport = await inspectExistingDatabase();
+    if (!beforeReport.connected) {
+      return {
+        configured: true,
+        connected: false,
+        synced: false,
+        statementsExecuted: 0,
+        rolesSeeded: false,
+        existingTables: [],
+        missingTablesAfterSync: beforeReport.missingStage1Tables,
+        message: beforeReport.error ?? 'Unable to connect to Turso database.',
+      };
+    }
+
+    // Enforce SQLite foreign key constraints
+    await client.execute('PRAGMA foreign_keys = ON');
+
+    const ddlStatements = loadGeneratedEcosystemSqlStatements();
+    let executed = 0;
+
+    // Order table creation so parent tables exist before dependent foreign keys,
+    // ALTER TABLE statements run after parent CREATE TABLEs and before child CREATE TABLEs that reference altered tables,
+    // and INDEXES run last.
+    const orderedStatements = [...ddlStatements].sort((a, b) => {
+      const rank = (s: string): number => {
+        if (/^CREATE TABLE IF NOT EXISTS `roles`/i.test(s)) return 1;
+        if (/^CREATE TABLE IF NOT EXISTS `users`/i.test(s)) return 2;
+        if (/^CREATE TABLE IF NOT EXISTS `product_categories`/i.test(s)) return 3;
+        if (/^CREATE TABLE IF NOT EXISTS `products`/i.test(s)) return 4;
+        if (/^CREATE TABLE IF NOT EXISTS `product_variants`/i.test(s)) return 5;
+        if (/^CREATE TABLE IF NOT EXISTS `suppliers`/i.test(s)) return 5;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_profiles`/i.test(s)) return 5;
+        if (/^CREATE TABLE IF NOT EXISTS `commission_policies`/i.test(s)) return 5;
+        if (/^CREATE TABLE IF NOT EXISTS `warehouses`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_applications`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_wallets`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `referral_relationships`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `addresses`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `purchase_orders`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `stock_transfers`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `orders`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `commission_records`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `settlement_batches`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `order_items`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `purchase_order_items`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `goods_receipts`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `returns`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
+        if (/^ALTER TABLE\s+/i.test(s)) return 11;
+        return 12; // indexes after tables & alter statements
+      };
+      return rank(a) - rank(b);
+    });
+
+    const existingColumnsCache = new Map<string, Set<string>>();
+
+    for (const stmt of orderedStatements) {
+      const alterMatch = stmt.match(
+        /^ALTER TABLE\s+`?([a-zA-Z0-9_]+)`?\s+ADD(?:\s+COLUMN)?\s+`?([a-zA-Z0-9_]+)`?/i
+      );
+      if (alterMatch) {
+        const [, tableName, columnName] = alterMatch;
+        let cols = existingColumnsCache.get(tableName);
+        if (!cols) {
+          const info = await client.execute(`PRAGMA table_info("${tableName.replace(/"/g, '""')}")`);
+          cols = new Set(info.rows.map((r) => String(r.name ?? '').toLowerCase()));
+          existingColumnsCache.set(tableName, cols);
+        }
+        if (cols.has(columnName.toLowerCase())) {
+          continue;
+        }
+        await client.execute(stmt);
+        cols.add(columnName.toLowerCase());
+        executed += 1;
+        continue;
+      }
+
+      await client.execute(stmt);
+      executed += 1;
+    }
+
+    // Seed official DGOINKS roles idempotently without overwriting existing rows
+    for (const role of ROLE_ARCHITECTURE) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO roles (id, code, display_name, description, requires_admin_approval, is_public_registrable)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [
+          `role_${role.code}`,
+          role.code,
+          role.label,
+          role.summary,
+          role.requiresAdminApproval ? 1 : 0,
+          role.publiclyRegistrable ? 1 : 0,
+        ],
+      });
+    }
+
+    // Seed baseline permissions idempotently
+    for (const perm of BASELINE_PERMISSIONS) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO permissions (id, code, description) VALUES (?, ?, ?)`,
+        args: [`perm_${perm.code.replace(/\./g, '_')}`, perm.code, perm.description],
+      });
+    }
+
+    // Backfill user_roles for any existing user rows missing a user_roles record
+    await client.execute(
+      `INSERT OR IGNORE INTO user_roles (id, user_id, role_id)
+       SELECT lower(hex(randomblob(16))), id, role_id FROM users`
+    );
+
+    // Safely backfill sequential member_id values ONLY for existing users where member_id IS NULL,
+    // and initialize/advance member_sequences ('member_id') without ever decreasing or altering existing IDs.
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO member_sequences (name, last_value) VALUES (?, ?)`,
+      args: ['member_id', 0],
+    });
+
+    const seqRow = await client.execute({
+      sql: `SELECT last_value FROM member_sequences WHERE name = ? LIMIT 1`,
+      args: ['member_id'],
+    });
+    let highestSeq = Number(seqRow.rows[0]?.last_value ?? 0);
+
+    const existingUsersRes = await client.execute(
+      `SELECT id, member_id FROM users ORDER BY created_at ASC, id ASC`
+    );
+
+    for (const row of existingUsersRes.rows) {
+      const existingSeq = parseMemberIdSequence(
+        row.member_id != null ? String(row.member_id) : null
+      );
+      if (existingSeq > highestSeq) {
+        highestSeq = existingSeq;
+      }
+    }
+
+    for (const row of existingUsersRes.rows) {
+      const uid = String(row.id);
+      if (!row.member_id) {
+        highestSeq += 1;
+        const assignedMemberId = formatMemberId(highestSeq);
+        await client.execute({
+          sql: `UPDATE users SET member_id = ? WHERE id = ? AND member_id IS NULL`,
+          args: [assignedMemberId, uid],
+        });
+      }
+    }
+
+    await client.execute({
+      sql: `UPDATE member_sequences
+            SET last_value = MAX(last_value, ?), updated_at = datetime('now')
+            WHERE name = ?`,
+      args: [highestSeq, 'member_id'],
+    });
+
+    // Ensure every user has a member_verification_tokens entry without replacing existing tokens
+    const usersWithoutToken = await client.execute(
+      `SELECT u.id
+       FROM users u
+       LEFT JOIN member_verification_tokens mvt ON mvt.user_id = u.id
+       WHERE mvt.id IS NULL`
+    );
+    for (const row of usersWithoutToken.rows) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO member_verification_tokens (id, user_id, verification_token, is_active)
+              VALUES (?, ?, ?, 1)`,
+        args: [crypto.randomUUID(), String(row.id), generateMemberVerificationToken()],
+      });
+    }
+
+    // Ensure Main Central Warehouse exists idempotently without overwriting edits
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO warehouses (id, code, name, warehouse_type, partner_profile_id, address, city_province, status)
+            VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
+      args: [
+        'wh-main-central',
+        'WH-MAIN',
+        'Central Warehouse (PT AINK JAYA SEJAHTERA)',
+        'main',
+        'PT AINK JAYA SEJAHTERA Central Distribution Center',
+        'Headquarters',
+        'active',
+      ],
+    });
+
+    // Non-destructively link existing inventory_stocks central rows into inventory_balances if missing
+    await client.execute(
+      `INSERT OR IGNORE INTO inventory_balances (id, product_id, variant_id, variant_key, warehouse_id, quantity_available, quantity_reserved)
+       SELECT lower(hex(randomblob(16))), product_id, NULL, '__BASE__', 'wh-main-central', quantity_available, quantity_reserved
+       FROM inventory_stocks
+       WHERE partner_profile_id IS NULL`
+    );
+
+    // Seed default HQ organization scope
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO organization_scopes (id, code, name, scope_type, parent_scope_id, description, status)
+            VALUES (?, ?, ?, 'hq', NULL, ?, 'active')`,
+      args: [
+        'scope_hq',
+        'PT-AINK-HQ',
+        'PT AINK JAYA SEJAHTERA HQ',
+        'Central enterprise governance scope for DGOINKS.',
+      ],
+    });
+
+    // Seed default system settings non-destructively
+    for (const s of DEFAULT_SYSTEM_SETTINGS) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, ?, ?, ?, ?)`,
+        args: [
+          `set_${s.key.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+          s.group,
+          s.key,
+          JSON.stringify(s.value),
+          s.isSensitive ? 1 : 0,
+        ],
+      });
+    }
+
+    // Seed baseline role_permissions once so Super Admin edits are preserved across restarts
+    const rbacInitRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.baseline_seeded'],
+    });
+    if (rbacInitRow.rows.length === 0) {
+      for (const spec of BASELINE_ROLE_GRANTS) {
+        for (const grant of spec.grants) {
+          await client.execute({
+            sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                  VALUES (?, ?, ?, ?, ?, ?)`,
+            args: [
+              crypto.randomUUID(),
+              `role_${spec.roleCode}`,
+              grant.moduleKey,
+              grant.actionKey,
+              grant.dataScope ?? 'all',
+              grant.dataScope === 'org' ? 'scope_hq' : null,
+            ],
+          });
+        }
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.baseline_seeded', 'true', 1)`,
+        args: ['set_rbac_baseline_seeded'],
+      });
+    }
+
+    // One-time Prompt 6 RBAC upgrade seed for existing DBs where rbac.baseline_seeded already ran
+    const p6RbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.prompt6_seeded'],
+    });
+    if (p6RbacRow.rows.length === 0) {
+      const prompt6Grants: Array<[string, string, string]> = [
+        ['role_admin', 'commissions', 'create'],
+        ['role_admin', 'commissions', 'update'],
+        ['role_admin', 'commissions', 'approve'],
+        ['role_admin', 'commissions', 'reject'],
+        ['role_admin', 'commissions', 'export'],
+        ['role_admin', 'finance', 'create'],
+        ['role_admin', 'finance', 'update'],
+        ['role_admin', 'finance', 'approve'],
+        ['role_admin', 'finance', 'reject'],
+        ['role_admin', 'finance', 'export'],
+        ['role_finance_officer', 'commissions', 'create'],
+        ['role_finance_officer', 'commissions', 'update'],
+        ['role_finance_officer', 'commissions', 'approve'],
+        ['role_finance_officer', 'commissions', 'reject'],
+        ['role_finance_officer', 'commissions', 'export'],
+        ['role_finance_officer', 'finance', 'create'],
+        ['role_finance_officer', 'finance', 'update'],
+        ['role_finance_officer', 'finance', 'approve'],
+        ['role_finance_officer', 'finance', 'reject'],
+        ['role_finance_officer', 'finance', 'export'],
+        ['role_finance_officer', 'audit_logs', 'view'],
+      ];
+      for (const [roleId, mod, act] of prompt6Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt6_seeded', 'true', 1)`,
+        args: ['set_rbac_prompt6_seeded'],
+      });
+    }
+
+    // Seed Commission Policy baseline STRICTLY in disabled/pending state with zero invented rates
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO commission_policies (id, code, name, description, policy_status, mlm_prohibited, rules_json)
+            VALUES (?, ?, ?, ?, 'disabled_pending_approval', 1, ?)`,
+      args: [
+        'comm_policy_direct_partner',
+        'DIRECT_PARTNER_PREPARATION',
+        'Direct Ecosystem Partner Policy (Preparation)',
+        'Arsitektur kebijakan transaksi langsung terverifikasi. Nonaktif sampai persetujuan resmi manajemen. Tidak ada tier MLM atau komisi rekrutmen.',
+        JSON.stringify({ activeRates: null, payoutEnabled: false, note: 'Pending approved policy rules' }),
+      ],
+    });
+
+    const financePrepModules: Array<[string, string, string, string, string]> = [
+      ['financial_overview', 'Ringkasan Keuangan', 'operational', 'manual_review', 'Melacak pendapatan kotor vs terverifikasi dan kesehatan dompet ledger dari transaksi nyata.'],
+      ['partner_wallet', 'Dompet Mitra', 'operational', 'ledger_verified', 'Aktif berbasis ledger immutabel. Saldo hanya berubah melalui entri kredit/debit terotorisasi.'],
+      ['commission_ledger', 'Buku Besar Komisi', 'operational', 'approved_policy_only', 'Menghitung komisi hanya bila terdapat kebijakan aktif yang telah disetujui manajemen.'],
+      ['settlements', 'Persiapan Settlement & Pencairan', 'manual_preparation_only', 'manual_preparation_only', 'Persiapan batch & persetujuan berjenjang aktif; transfer bank otomatis tetap dinonaktifkan.'],
+    ];
+    for (const [mKey, dName, status, mode, notes] of financePrepModules) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO finance_module_settings (id, module_key, display_name, status, settlement_mode, notes)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [`fin_${mKey}`, mKey, dName, status, mode, notes],
+      });
+    }
+
+    const afterReport = await inspectExistingDatabase();
+
+    return {
+      configured: true,
+      connected: true,
+      synced: afterReport.missingStage1Tables.length === 0,
+      statementsExecuted: executed,
+      rolesSeeded: true,
+      existingTables: afterReport.tables.map((t) => t.name),
+      missingTablesAfterSync: afterReport.missingStage1Tables,
+      message:
+        afterReport.missingStage1Tables.length === 0
+          ? `Connected to Turso and synchronized ${afterReport.tables.length} tables non-destructively.`
+          : `Connected to Turso; remaining missing tables: ${afterReport.missingStage1Tables.join(', ')}`,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      connected: false,
+      synced: false,
+      statementsExecuted: 0,
+      rolesSeeded: false,
+      existingTables: [],
+      missingTablesAfterSync: [],
+      message: err instanceof Error ? err.message : 'Turso auto-bootstrap failed.',
+    };
+  }
+}

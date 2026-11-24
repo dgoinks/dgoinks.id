@@ -1,0 +1,6 @@
+{
+  "name": "DGOINKS — Natural Products Business Ecosystem",
+  "description": "Foundational digital platform for DGOINKS (PT AINK JAYA SEJAHTERA), connecting suppliers, distributors, DGOINKS Hubs, resellers, and customers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

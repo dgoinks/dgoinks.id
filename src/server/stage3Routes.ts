@@ -1,0 +1,1288 @@
+import crypto from 'node:crypto';
+import type { Express, Response } from 'express';
+import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { getDb, getTursoConfigStatus } from '../db/client';
+import {
+  addresses,
+  fulfillments,
+  inventoryBalances,
+  inventoryStocks,
+  orderItems,
+  orders,
+  orderStatusHistory,
+  partnerProfiles,
+  payments,
+  productPrices,
+  products,
+  productVariants,
+  stockReservations,
+  users,
+  warehouses,
+} from '../db/schema';
+import {
+  calculateOrderTotals,
+  canBuyerCancelOrder,
+  canManageOrderFulfillment,
+  generateOrderNumber,
+  getAllowedNextOrderStatuses,
+  isStockCommittedStatus,
+  isStockReservedStatus,
+  normalizeOrderLookupInput,
+  validateCheckoutRequest,
+  type FulfillmentLocationOption,
+  type FulfillmentRecord,
+  type OrderItemRecord,
+  type OrderRecord,
+  type OrderStatus,
+  type OrderStatusHistoryRecord,
+  type PaymentMethod,
+  type PaymentRecord,
+  type PaymentStatus,
+  type ShippingSnapshot,
+} from '../shared/commerce';
+import type { PartnershipTierCode } from '../shared/ecosystem';
+import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
+import { resolveEffectiveUnitPrice } from '../shared/operations';
+import { isAdminRole } from './auth';
+import {
+  type AuthedRequest,
+  requireAuth,
+  resolveSessionUser,
+  writeAuditLog,
+} from './stage2Routes';
+import { emitAdminNotification } from './enterpriseNotifications';
+import {
+  cancelOrReverseOrderCommissions,
+  evaluateAndRecordOrderCommissions,
+} from './prompt6FinanceRoutes';
+
+type DbInstance = NonNullable<ReturnType<typeof getDb>>;
+
+function safeParseShippingSnapshot(raw: string | null): ShippingSnapshot | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as ShippingSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+async function hydrateOrders(
+  db: DbInstance,
+  orderRows: Array<{
+    id: string;
+    orderNumber: string;
+    buyerUserId: string | null;
+    buyerName?: string | null;
+    buyerEmail?: string | null;
+    buyerMemberId?: string | null;
+    guestName?: string | null;
+    guestEmail?: string | null;
+    guestPhone?: string | null;
+    warehouseId?: string | null;
+    fulfillmentPartnerId: string | null;
+    fulfillmentLocationLabel: string | null;
+    fulfillmentStatus?: string;
+    shippingAddressId: string | null;
+    shippingSnapshotJson: string | null;
+    orderChannel: string;
+    orderStatus: string;
+    priceTierSnapshot?: string | null;
+    subtotalAmount: number;
+    shippingCostAmount?: number;
+    discountAmount?: number;
+    totalAmount: number;
+    currency: string;
+    notes: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }>
+): Promise<OrderRecord[]> {
+  if (orderRows.length === 0) return [];
+  const orderIds = orderRows.map((o) => o.id);
+
+  const [itemRows, paymentRows, historyRows, fulfillmentRows, warehouseRows] = await Promise.all([
+    db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
+    db.select().from(payments).where(inArray(payments.orderId, orderIds)),
+    db
+      .select()
+      .from(orderStatusHistory)
+      .where(inArray(orderStatusHistory.orderId, orderIds))
+      .orderBy(asc(orderStatusHistory.createdAt)),
+    db
+      .select()
+      .from(fulfillments)
+      .where(inArray(fulfillments.orderId, orderIds))
+      .orderBy(desc(fulfillments.createdAt)),
+    db.select({ id: warehouses.id, name: warehouses.name }).from(warehouses),
+  ]);
+
+  const warehouseNameMap = new Map(warehouseRows.map((w) => [w.id, w.name]));
+
+  const itemsByOrder = new Map<string, OrderItemRecord[]>();
+  for (const item of itemRows) {
+    const arr = itemsByOrder.get(item.orderId) ?? [];
+    arr.push(item);
+    itemsByOrder.set(item.orderId, arr);
+  }
+
+  const paymentByOrder = new Map<string, PaymentRecord>();
+  for (const pay of paymentRows) {
+    paymentByOrder.set(pay.orderId, {
+      ...pay,
+      paymentMethod: pay.paymentMethod as PaymentMethod,
+      paymentStatus: pay.paymentStatus as PaymentStatus,
+    });
+  }
+
+  const historyByOrder = new Map<string, OrderStatusHistoryRecord[]>();
+  for (const entry of historyRows) {
+    const arr = historyByOrder.get(entry.orderId) ?? [];
+    arr.push(entry);
+    historyByOrder.set(entry.orderId, arr);
+  }
+
+  const fulfillmentsByOrder = new Map<string, FulfillmentRecord[]>();
+  for (const ful of fulfillmentRows) {
+    const arr = fulfillmentsByOrder.get(ful.orderId) ?? [];
+    arr.push({
+      ...ful,
+      warehouseName: warehouseNameMap.get(ful.warehouseId) ?? null,
+    });
+    fulfillmentsByOrder.set(ful.orderId, arr);
+  }
+
+  return orderRows.map((row) => ({
+    id: row.id,
+    orderNumber: row.orderNumber,
+    buyerUserId: row.buyerUserId,
+    buyerName: row.buyerName ?? row.guestName ?? null,
+    buyerEmail: row.buyerEmail ?? row.guestEmail ?? null,
+    buyerMemberId: row.buyerMemberId ?? null,
+    guestName: row.guestName ?? null,
+    guestEmail: row.guestEmail ?? null,
+    guestPhone: row.guestPhone ?? null,
+    warehouseId: row.warehouseId ?? null,
+    fulfillmentPartnerId: row.fulfillmentPartnerId,
+    fulfillmentLocationLabel:
+      row.fulfillmentLocationLabel ?? 'Central Warehouse (PT AINK JAYA SEJAHTERA)',
+    fulfillmentStatus: row.fulfillmentStatus ?? 'pending',
+    shippingAddressId: row.shippingAddressId,
+    shippingSnapshot: safeParseShippingSnapshot(row.shippingSnapshotJson),
+    orderChannel: row.orderChannel,
+    orderStatus: row.orderStatus as OrderStatus,
+    priceTierSnapshot: row.priceTierSnapshot ?? null,
+    subtotalAmount: row.subtotalAmount,
+    shippingCostAmount: row.shippingCostAmount ?? 0,
+    discountAmount: row.discountAmount ?? 0,
+    totalAmount: row.totalAmount,
+    currency: row.currency,
+    notes: row.notes,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    items: itemsByOrder.get(row.id) ?? [],
+    payment: paymentByOrder.get(row.id) ?? null,
+    statusHistory: historyByOrder.get(row.id) ?? [],
+    fulfillments: fulfillmentsByOrder.get(row.id) ?? [],
+  }));
+}
+
+export function registerStage3Routes(app: Express) {
+  // ---------------------------------------------------------------------------
+  // 1. Public Commerce Fulfillment Locations & Stock Availability
+  // ---------------------------------------------------------------------------
+  app.get('/api/commerce/fulfillment-options', async (_req, res: Response) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.json({ configured: false, items: [] });
+    }
+
+    try {
+      const [stockRows, approvedPartners] = await Promise.all([
+        db
+          .select({
+            productId: inventoryStocks.productId,
+            partnerProfileId: inventoryStocks.partnerProfileId,
+            locationLabel: inventoryStocks.locationLabel,
+            quantityAvailable: inventoryStocks.quantityAvailable,
+          })
+          .from(inventoryStocks),
+        db
+          .select({
+            id: partnerProfiles.id,
+            partnerCode: partnerProfiles.partnerCode,
+            partnerTier: partnerProfiles.partnerTier,
+            businessName: partnerProfiles.businessName,
+            cityProvince: partnerProfiles.cityProvince,
+            publicAddress: partnerProfiles.publicAddress,
+            operatingHours: partnerProfiles.operatingHours,
+          })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.verificationStatus, 'approved'))
+          .orderBy(asc(partnerProfiles.cityProvince), asc(partnerProfiles.businessName)),
+      ]);
+
+      const centralStockByProduct: Record<string, number> = {};
+      const partnerStockMap = new Map<string, Record<string, number>>();
+
+      for (const s of stockRows) {
+        if (!s.partnerProfileId) {
+          centralStockByProduct[s.productId] =
+            (centralStockByProduct[s.productId] ?? 0) + Number(s.quantityAvailable ?? 0);
+        } else {
+          const current = partnerStockMap.get(s.partnerProfileId) ?? {};
+          current[s.productId] = (current[s.productId] ?? 0) + Number(s.quantityAvailable ?? 0);
+          partnerStockMap.set(s.partnerProfileId, current);
+        }
+      }
+
+      const options: FulfillmentLocationOption[] = [
+        {
+          partnerProfileId: null,
+          locationLabel: 'Central Warehouse (PT AINK JAYA SEJAHTERA)',
+          cityProvince: 'Headquarters Fulfillment',
+          partnerTier: null,
+          publicAddress: 'PT AINK JAYA SEJAHTERA Central Distribution Center',
+          operatingHours: 'Mon–Sat 08:30–17:00 WIB',
+          stockByProductId: centralStockByProduct,
+        },
+        ...approvedPartners.map((p) => ({
+          partnerProfileId: p.id,
+          locationLabel: `${p.businessName} (${p.partnerCode})`,
+          cityProvince: p.cityProvince,
+          partnerTier: p.partnerTier as PartnershipTierCode,
+          publicAddress: p.publicAddress,
+          operatingHours: p.operatingHours,
+          stockByProductId: partnerStockMap.get(p.id) ?? {},
+        })),
+      ];
+
+      return res.json({ configured: true, items: options });
+    } catch (err) {
+      return res.status(500).json({
+        configured: true,
+        items: [],
+        message: err instanceof Error ? err.message : 'Unable to load fulfillment locations.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Guest & Authenticated Buyer Ordering Endpoints
+  // ---------------------------------------------------------------------------
+  app.post('/api/orders', async (req: AuthedRequest, res: Response) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.status(503).json({ ok: false, message: config.message });
+    }
+
+    const user = await resolveSessionUser(req);
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim()
+        ? req.body.idempotencyKey.trim()
+        : null;
+
+    if (idempotencyKey) {
+      const existingOrd = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existingOrd.length > 0) {
+        const hydratedExisting = await hydrateOrders(db, existingOrd);
+        return res.status(200).json({
+          ok: true,
+          idempotentReplay: true,
+          order: hydratedExisting[0],
+          message: `Order ${hydratedExisting[0].orderNumber} already recorded.`,
+        });
+      }
+    }
+
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const normalizedItems: { productId: string; variantId: string | null; quantity: number }[] =
+      rawItems.map((i: any) => ({
+        productId: String(i?.productId ?? '').trim(),
+        variantId: i?.variantId ? String(i.variantId).trim() : null,
+        quantity: Math.floor(Number(i?.quantity ?? 0)),
+      }));
+
+    const deliveryMode = String(req.body?.deliveryMode ?? 'delivery');
+    const shippingAddressId =
+      req.body?.shippingAddressId && String(req.body.shippingAddressId).trim()
+        ? String(req.body.shippingAddressId).trim()
+        : null;
+    const guestShippingRaw = req.body?.guestShipping ?? null;
+    const guestShipping =
+      guestShippingRaw && typeof guestShippingRaw === 'object'
+        ? {
+            recipientName: String(guestShippingRaw.recipientName ?? '').trim(),
+            phoneWhatsapp: String(guestShippingRaw.phoneWhatsapp ?? '').trim(),
+            streetLine: String(guestShippingRaw.streetLine ?? '').trim(),
+            district: String(guestShippingRaw.district ?? '').trim() || null,
+            city: String(guestShippingRaw.city ?? '').trim(),
+            province: String(guestShippingRaw.province ?? '').trim(),
+            postalCode: String(guestShippingRaw.postalCode ?? '').trim() || null,
+            email: String(guestShippingRaw.email ?? '').trim() || undefined,
+          }
+        : null;
+
+    const paymentMethod = String(req.body?.paymentMethod ?? 'bank_transfer') as PaymentMethod;
+    const fulfillmentPartnerId =
+      req.body?.fulfillmentPartnerId && String(req.body.fulfillmentPartnerId).trim()
+        ? String(req.body.fulfillmentPartnerId).trim()
+        : null;
+    const requestedWarehouseId =
+      req.body?.warehouseId && String(req.body.warehouseId).trim()
+        ? String(req.body.warehouseId).trim()
+        : null;
+    const notes = String(req.body?.notes ?? '').trim() || null;
+
+    // Guests placing pickup orders still must provide guest contact info
+    if (!user && deliveryMode === 'pickup') {
+      if (
+        !guestShipping ||
+        guestShipping.recipientName.length < 2 ||
+        guestShipping.phoneWhatsapp.replace(/[^0-9]/g, '').length < 8
+      ) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Please provide your full name and phone/WhatsApp number for guest pickup.',
+        });
+      }
+    }
+
+    const validation = validateCheckoutRequest({
+      items: normalizedItems,
+      deliveryMode,
+      shippingAddressId: user ? shippingAddressId : null,
+      guestShipping: !user || !shippingAddressId ? guestShipping : null,
+      paymentMethod,
+      notes: notes ?? undefined,
+    });
+    if (!validation.valid) {
+      return res.status(400).json({ ok: false, message: validation.message });
+    }
+
+    try {
+      const productIds = [...new Set(normalizedItems.map((i) => i.productId))];
+      const [dbProducts, dbPrices, dbVariants] = await Promise.all([
+        db.select().from(products).where(inArray(products.id, productIds)),
+        db.select().from(productPrices).where(inArray(productPrices.productId, productIds)),
+        db.select().from(productVariants).where(inArray(productVariants.productId, productIds)),
+      ]);
+
+      const productMap = new Map(dbProducts.map((p) => [p.id, p]));
+      const variantMap = new Map(dbVariants.map((v) => [v.id, v]));
+      const isApprovedPartner = user?.partnerProfile?.verificationStatus === 'approved';
+      let resolvedTierUsed = 'retail';
+
+      const pricedLines: {
+        productId: string;
+        variantId: string | null;
+        variantNameSnapshot: string | null;
+        skuSnapshot: string | null;
+        name: string;
+        unitPriceAmount: number;
+        quantity: number;
+        lineTotalAmount: number;
+      }[] = [];
+
+      for (const reqItem of normalizedItems) {
+        const prod = productMap.get(reqItem.productId);
+        if (!prod || prod.status !== 'active') {
+          return res.status(400).json({
+            ok: false,
+            message: 'One or more selected products are no longer active in the catalog.',
+          });
+        }
+        const prodTiers = dbPrices.filter((p) => p.productId === prod.id);
+        const resolved = resolveEffectiveUnitPrice({
+          fallbackBasePrice: prod.priceAmount,
+          fallbackCurrency: prod.currency,
+          tierPrices: prodTiers,
+          variantId: reqItem.variantId,
+          buyerRoleCode: user?.roleCode ?? 'guest_customer',
+          isApprovedPartner,
+          quantity: reqItem.quantity,
+        });
+        if (resolved.priceAmount == null || resolved.priceAmount <= 0) {
+          return res.status(400).json({
+            ok: false,
+            message: `"${prod.name}" does not have an active retail price configured yet.`,
+          });
+        }
+        resolvedTierUsed = resolved.resolvedTier;
+        const variantRec = reqItem.variantId ? variantMap.get(reqItem.variantId) : undefined;
+        pricedLines.push({
+          productId: prod.id,
+          variantId: variantRec?.id ?? null,
+          variantNameSnapshot: variantRec?.variantName ?? null,
+          skuSnapshot: variantRec?.sku ?? prod.sku ?? null,
+          name: prod.name,
+          unitPriceAmount: resolved.priceAmount,
+          quantity: reqItem.quantity,
+          lineTotalAmount: resolved.priceAmount * reqItem.quantity,
+        });
+      }
+
+      const totals = calculateOrderTotals(pricedLines, 0, 0);
+      if (!totals.valid) {
+        return res.status(400).json({ ok: false, message: totals.error });
+      }
+
+      // Resolve fulfillment source & warehouse ID
+      let fulfillmentLocationLabel = 'Central Warehouse (PT AINK JAYA SEJAHTERA)';
+      let partnerRecord: {
+        id: string;
+        businessName: string;
+        partnerCode: string;
+        cityProvince: string;
+        publicAddress: string | null;
+      } | null = null;
+      let resolvedWarehouseId = requestedWarehouseId || 'wh-main-central';
+
+      if (fulfillmentPartnerId) {
+        const partnerRows = await db
+          .select({
+            id: partnerProfiles.id,
+            businessName: partnerProfiles.businessName,
+            partnerCode: partnerProfiles.partnerCode,
+            cityProvince: partnerProfiles.cityProvince,
+            publicAddress: partnerProfiles.publicAddress,
+            verificationStatus: partnerProfiles.verificationStatus,
+          })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, fulfillmentPartnerId))
+          .limit(1);
+
+        if (partnerRows.length === 0 || partnerRows[0].verificationStatus !== 'approved') {
+          return res.status(400).json({
+            ok: false,
+            message: 'Selected DGOINKS Hub or fulfillment partner is not currently active.',
+          });
+        }
+        partnerRecord = partnerRows[0];
+        fulfillmentLocationLabel = `${partnerRecord.businessName} (${partnerRecord.partnerCode})`;
+
+        if (!requestedWarehouseId) {
+          const whPartner = await db
+            .select({ id: warehouses.id })
+            .from(warehouses)
+            .where(eq(warehouses.partnerProfileId, fulfillmentPartnerId))
+            .limit(1);
+          if (whPartner.length > 0) resolvedWarehouseId = whPartner[0].id;
+        }
+      }
+
+      // Resolve delivery or pickup snapshot
+      let shippingSnapshot: ShippingSnapshot;
+      let resolvedAddressId: string | null = null;
+
+      if (deliveryMode === 'delivery') {
+        if (user && shippingAddressId) {
+          const addrRows = await db
+            .select()
+            .from(addresses)
+            .where(and(eq(addresses.id, shippingAddressId), eq(addresses.userId, user.id)))
+            .limit(1);
+          if (addrRows.length === 0) {
+            return res.status(400).json({
+              ok: false,
+              message: 'Selected delivery address was not found in your account.',
+            });
+          }
+          const addr = addrRows[0];
+          resolvedAddressId = addr.id;
+          shippingSnapshot = {
+            deliveryMode: 'delivery',
+            recipientName: addr.recipientName,
+            phoneWhatsapp: addr.phoneWhatsapp,
+            streetLine: addr.streetLine,
+            district: addr.district,
+            city: addr.city,
+            province: addr.province,
+            postalCode: addr.postalCode,
+          };
+        } else if (guestShipping) {
+          shippingSnapshot = {
+            deliveryMode: 'delivery',
+            recipientName: guestShipping.recipientName,
+            phoneWhatsapp: guestShipping.phoneWhatsapp,
+            streetLine: guestShipping.streetLine,
+            district: guestShipping.district,
+            city: guestShipping.city,
+            province: guestShipping.province,
+            postalCode: guestShipping.postalCode,
+          };
+        } else {
+          return res.status(400).json({ ok: false, message: 'Complete delivery address is required.' });
+        }
+      } else {
+        shippingSnapshot = {
+          deliveryMode: 'pickup',
+          recipientName: user?.fullName ?? guestShipping?.recipientName ?? 'Guest Pickup',
+          phoneWhatsapp: user?.phoneWhatsapp ?? guestShipping?.phoneWhatsapp ?? '-',
+          streetLine:
+            partnerRecord?.publicAddress ??
+            'PT AINK JAYA SEJAHTERA Central Distribution Pickup Desk',
+          district: null,
+          city: partnerRecord?.cityProvince ?? 'Headquarters',
+          province: 'Hub Self-Pickup',
+          postalCode: null,
+        };
+      }
+
+      const orderId = crypto.randomUUID();
+      const orderNumber = generateOrderNumber(new Date(), crypto.randomBytes(3).toString('hex'));
+      const initialOrderStatus: OrderStatus =
+        paymentMethod === 'cod' ? 'confirmed' : 'pending_payment';
+      const orderChannel =
+        deliveryMode === 'pickup'
+          ? 'hub_pickup'
+          : user?.partnerProfile
+            ? 'partner_reseller'
+            : user
+              ? 'member_direct'
+              : 'guest_direct';
+
+      await db.transaction(async (tx) => {
+        await tx.insert(orders).values({
+          id: orderId,
+          orderNumber,
+          buyerUserId: user?.id ?? null,
+          guestName: user ? null : guestShipping?.recipientName ?? null,
+          guestEmail: user ? null : guestShipping?.email ?? null,
+          guestPhone: user ? null : guestShipping?.phoneWhatsapp ?? null,
+          warehouseId: resolvedWarehouseId,
+          fulfillmentPartnerId,
+          fulfillmentLocationLabel,
+          fulfillmentStatus: 'pending',
+          shippingAddressId: resolvedAddressId,
+          shippingSnapshotJson: JSON.stringify(shippingSnapshot),
+          orderChannel,
+          orderStatus: initialOrderStatus,
+          priceTierSnapshot: resolvedTierUsed,
+          subtotalAmount: totals.subtotalAmount,
+          shippingCostAmount: totals.shippingCostAmount,
+          discountAmount: totals.discountAmount,
+          totalAmount: totals.totalAmount,
+          currency: 'IDR',
+          idempotencyKey,
+          notes,
+        });
+
+        for (const line of pricedLines) {
+          // Deduct from legacy inventoryStocks for full storefront backward compatibility
+          const stockWhere = fulfillmentPartnerId
+            ? and(
+                eq(inventoryStocks.productId, line.productId),
+                eq(inventoryStocks.partnerProfileId, fulfillmentPartnerId),
+                gte(inventoryStocks.quantityAvailable, line.quantity)
+              )
+            : and(
+                eq(inventoryStocks.productId, line.productId),
+                isNull(inventoryStocks.partnerProfileId),
+                gte(inventoryStocks.quantityAvailable, line.quantity)
+              );
+
+          const updateResult = await tx
+            .update(inventoryStocks)
+            .set({
+              quantityAvailable: sql`${inventoryStocks.quantityAvailable} - ${line.quantity}`,
+              quantityReserved: sql`${inventoryStocks.quantityReserved} + ${line.quantity}`,
+              updatedAt: new Date().toISOString(),
+            })
+            .where(stockWhere);
+
+          // Also reserve cleanly in inventory_balances + stock_reservations
+          const variantKey = line.variantId || '__BASE__';
+          const existingBalRows = await tx
+            .select({ id: inventoryBalances.id })
+            .from(inventoryBalances)
+            .where(
+              and(
+                eq(inventoryBalances.productId, line.productId),
+                eq(inventoryBalances.variantKey, variantKey),
+                eq(inventoryBalances.warehouseId, resolvedWarehouseId)
+              )
+            )
+            .limit(1);
+
+          const balWhere = and(
+            eq(inventoryBalances.productId, line.productId),
+            eq(inventoryBalances.variantKey, variantKey),
+            eq(inventoryBalances.warehouseId, resolvedWarehouseId),
+            gte(inventoryBalances.quantityAvailable, line.quantity)
+          );
+          const balRes = await tx
+            .update(inventoryBalances)
+            .set({
+              quantityAvailable: sql`${inventoryBalances.quantityAvailable} - ${line.quantity}`,
+              quantityReserved: sql`${inventoryBalances.quantityReserved} + ${line.quantity}`,
+              updatedAt: new Date().toISOString(),
+            })
+            .where(balWhere);
+
+          if ((existingBalRows.length > 0 && balRes.rowsAffected === 0) || (updateResult.rowsAffected === 0 && balRes.rowsAffected === 0)) {
+            throw new Error(
+              `Insufficient available stock at ${fulfillmentLocationLabel} for "${line.name}".`
+            );
+          }
+
+          await tx.insert(stockReservations).values({
+            id: crypto.randomUUID(),
+            orderId,
+            warehouseId: resolvedWarehouseId,
+            productId: line.productId,
+            variantId: line.variantId,
+            quantityReserved: line.quantity,
+            status: 'active',
+          });
+        }
+
+        await tx.insert(orderStatusHistory).values({
+          id: crypto.randomUUID(),
+          orderId,
+          fromStatus: null,
+          toStatus: initialOrderStatus,
+          changedByUserId: user?.id ?? null,
+          reason: user ? 'Order submitted via portal checkout' : 'Guest order submitted via checkout',
+        });
+
+        for (const line of pricedLines) {
+          await tx.insert(orderItems).values({
+            id: crypto.randomUUID(),
+            orderId,
+            productId: line.productId,
+            variantId: line.variantId,
+            skuSnapshot: line.skuSnapshot,
+            variantNameSnapshot: line.variantNameSnapshot,
+            productNameSnapshot: line.name,
+            unitPriceAmount: line.unitPriceAmount,
+            quantity: line.quantity,
+            lineTotalAmount: line.lineTotalAmount,
+          });
+        }
+
+        await tx.insert(payments).values({
+          id: crypto.randomUUID(),
+          orderId,
+          paymentMethod,
+          paymentReference: null,
+          amountPaid: 0,
+          currency: 'IDR',
+          paymentStatus: 'unpaid',
+          paidAt: null,
+        });
+      });
+
+      await writeAuditLog(db, user?.id ?? null, 'order_created', 'orders', orderId, {
+        orderNumber,
+        guestOrder: !user,
+        totalAmount: totals.totalAmount,
+        paymentMethod,
+        fulfillmentLocationLabel,
+      });
+
+      await emitAdminNotification(db, {
+        category: 'order',
+        title: `New Order Placed (${orderNumber})`,
+        message: `${user ? user.fullName : guestShipping?.recipientName ?? 'Guest Customer'} placed order ${orderNumber} (${fulfillmentLocationLabel}).`,
+        severity: 'info',
+        targetEntity: 'orders',
+        targetId: orderId,
+        createdByUserId: user?.id ?? null,
+      });
+
+      const createdRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      const hydrated = await hydrateOrders(db, createdRows);
+
+      return res.status(201).json({
+        ok: true,
+        order: hydrated[0],
+        message: `Order ${orderNumber} placed and inventory reserved in Turso.`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to place order.';
+      const statusCode = /Insufficient available stock/i.test(msg) ? 409 : 500;
+      return res.status(statusCode).json({ ok: false, message: msg });
+    }
+  });
+
+  app.post('/api/orders/track', async (req: AuthedRequest, res: Response) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.status(503).json({ ok: false, message: config.message });
+    }
+
+    const { orderNumber, contact, normalizedEmail, normalizedDigits } = normalizeOrderLookupInput(
+      typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : '',
+      typeof req.body?.contact === 'string' ? req.body.contact : ''
+    );
+
+    if (orderNumber.length < 6) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Mohon masukkan Nomor Pesanan yang valid (contoh: DGO-20261124-ABC123).',
+      });
+    }
+
+    try {
+      const sessionUser = await resolveSessionUser(req);
+      const foundRows = await db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          buyerUserId: orders.buyerUserId,
+          buyerName: users.fullName,
+          buyerEmail: users.email,
+          buyerMemberId: users.memberId,
+          userPhone: users.phoneWhatsapp,
+          guestName: orders.guestName,
+          guestEmail: orders.guestEmail,
+          guestPhone: orders.guestPhone,
+          warehouseId: orders.warehouseId,
+          fulfillmentPartnerId: orders.fulfillmentPartnerId,
+          fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
+          fulfillmentStatus: orders.fulfillmentStatus,
+          shippingAddressId: orders.shippingAddressId,
+          shippingSnapshotJson: orders.shippingSnapshotJson,
+          orderChannel: orders.orderChannel,
+          orderStatus: orders.orderStatus,
+          priceTierSnapshot: orders.priceTierSnapshot,
+          subtotalAmount: orders.subtotalAmount,
+          shippingCostAmount: orders.shippingCostAmount,
+          discountAmount: orders.discountAmount,
+          totalAmount: orders.totalAmount,
+          currency: orders.currency,
+          notes: orders.notes,
+          createdAt: orders.createdAt,
+          updatedAt: orders.updatedAt,
+        })
+        .from(orders)
+        .leftJoin(users, eq(orders.buyerUserId, users.id))
+        .where(sql`upper(${orders.orderNumber}) = ${orderNumber}`)
+        .limit(1);
+
+      if (foundRows.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          message: 'Pesanan tidak ditemukan atau nomor HP / email verifikasi tidak sesuai.',
+        });
+      }
+
+      const row = foundRows[0];
+      const isPrivilegedSession = Boolean(
+        sessionUser &&
+          (sessionUser.id === row.buyerUserId ||
+            isEnterpriseConsoleRole(sessionUser.roleCode, sessionUser.secondaryRoles))
+      );
+
+      if (!isPrivilegedSession) {
+        if (contact.length < 4) {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Masukkan No. HP / WhatsApp atau Email yang digunakan saat pemesanan untuk verifikasi.',
+          });
+        }
+        const snap = safeParseShippingSnapshot(row.shippingSnapshotJson);
+        const candidateEmails = [row.guestEmail, row.buyerEmail]
+          .filter((v): v is string => Boolean(v && v.trim()))
+          .map((v) => v.trim().toLowerCase());
+        const candidatePhones = [row.guestPhone, snap?.phoneWhatsapp, row.userPhone]
+          .filter((v): v is string => Boolean(v && v.trim()))
+          .map((v) => normalizeOrderLookupInput('', v).normalizedDigits)
+          .filter((d) => d.length >= 8);
+
+        const emailMatches =
+          normalizedEmail.includes('@') && candidateEmails.includes(normalizedEmail);
+        const phoneMatches =
+          normalizedDigits.length >= 8 && candidatePhones.includes(normalizedDigits);
+
+        if (!emailMatches && !phoneMatches) {
+          return res.status(404).json({
+            ok: false,
+            message: 'Pesanan tidak ditemukan atau nomor HP / email verifikasi tidak sesuai.',
+          });
+        }
+      }
+
+      const hydrated = await hydrateOrders(db, [row]);
+      return res.json({ ok: true, order: hydrated[0] });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memeriksa status pesanan.',
+      });
+    }
+  });
+
+  app.get('/api/orders/mine', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+
+    try {
+      const orderRows = await db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          buyerUserId: orders.buyerUserId,
+          buyerName: users.fullName,
+          buyerEmail: users.email,
+          buyerMemberId: users.memberId,
+          guestName: orders.guestName,
+          guestEmail: orders.guestEmail,
+          guestPhone: orders.guestPhone,
+          warehouseId: orders.warehouseId,
+          fulfillmentPartnerId: orders.fulfillmentPartnerId,
+          fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
+          fulfillmentStatus: orders.fulfillmentStatus,
+          shippingAddressId: orders.shippingAddressId,
+          shippingSnapshotJson: orders.shippingSnapshotJson,
+          orderChannel: orders.orderChannel,
+          orderStatus: orders.orderStatus,
+          priceTierSnapshot: orders.priceTierSnapshot,
+          subtotalAmount: orders.subtotalAmount,
+          shippingCostAmount: orders.shippingCostAmount,
+          discountAmount: orders.discountAmount,
+          totalAmount: orders.totalAmount,
+          currency: orders.currency,
+          notes: orders.notes,
+          createdAt: orders.createdAt,
+          updatedAt: orders.updatedAt,
+        })
+        .from(orders)
+        .leftJoin(users, eq(orders.buyerUserId, users.id))
+        .where(eq(orders.buyerUserId, user.id))
+        .orderBy(desc(orders.createdAt));
+
+      const hydrated = await hydrateOrders(db, orderRows);
+      return res.json({ items: hydrated });
+    } catch (err) {
+      return res.status(500).json({
+        items: [],
+        message: err instanceof Error ? err.message : 'Unable to load your orders.',
+      });
+    }
+  });
+
+  app.get('/api/orders/mine/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const orderId = String(req.params.id ?? '');
+
+    try {
+      const orderRows = await db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          buyerUserId: orders.buyerUserId,
+          buyerName: users.fullName,
+          buyerEmail: users.email,
+          buyerMemberId: users.memberId,
+          guestName: orders.guestName,
+          guestEmail: orders.guestEmail,
+          guestPhone: orders.guestPhone,
+          warehouseId: orders.warehouseId,
+          fulfillmentPartnerId: orders.fulfillmentPartnerId,
+          fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
+          fulfillmentStatus: orders.fulfillmentStatus,
+          shippingAddressId: orders.shippingAddressId,
+          shippingSnapshotJson: orders.shippingSnapshotJson,
+          orderChannel: orders.orderChannel,
+          orderStatus: orders.orderStatus,
+          priceTierSnapshot: orders.priceTierSnapshot,
+          subtotalAmount: orders.subtotalAmount,
+          shippingCostAmount: orders.shippingCostAmount,
+          discountAmount: orders.discountAmount,
+          totalAmount: orders.totalAmount,
+          currency: orders.currency,
+          notes: orders.notes,
+          createdAt: orders.createdAt,
+          updatedAt: orders.updatedAt,
+        })
+        .from(orders)
+        .leftJoin(users, eq(orders.buyerUserId, users.id))
+        .where(and(eq(orders.id, orderId), eq(orders.buyerUserId, user.id)))
+        .limit(1);
+
+      if (orderRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Order not found.' });
+      }
+
+      const hydrated = await hydrateOrders(db, orderRows);
+      return res.json({ ok: true, order: hydrated[0] });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to load order tracking details.',
+      });
+    }
+  });
+
+  app.patch('/api/orders/:id/payment-reference', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const orderId = String(req.params.id ?? '');
+    const paymentReference = String(req.body?.paymentReference ?? '').trim();
+
+    if (paymentReference.length < 3 || paymentReference.length > 120) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Please provide a valid transfer / payment reference (3–120 characters).',
+      });
+    }
+
+    try {
+      const orderRows = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.buyerUserId, user.id)))
+        .limit(1);
+
+      if (orderRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Order not found.' });
+      }
+      const order = orderRows[0];
+      if (order.orderStatus === 'cancelled') {
+        return res.status(400).json({
+          ok: false,
+          message: 'Cannot submit payment confirmation for a cancelled order.',
+        });
+      }
+
+      await db
+        .update(payments)
+        .set({
+          paymentReference,
+          paymentStatus: 'pending_verification',
+        })
+        .where(eq(payments.orderId, orderId));
+
+      await writeAuditLog(db, user.id, 'payment_reference_submitted', 'payments', orderId, {
+        orderNumber: order.orderNumber,
+        paymentReference,
+      });
+
+      return res.json({
+        ok: true,
+        message: 'Payment reference saved. Administration or your fulfillment hub will verify it shortly.',
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to save payment reference.',
+      });
+    }
+  });
+
+  app.post('/api/orders/:id/cancel', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const orderId = String(req.params.id ?? '');
+
+    try {
+      const orderRows = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.buyerUserId, user.id)))
+        .limit(1);
+
+      if (orderRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Order not found.' });
+      }
+      const order = orderRows[0];
+
+      if (!canBuyerCancelOrder(order.orderStatus as OrderStatus)) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Orders already confirmed or in processing can no longer be self-cancelled.',
+        });
+      }
+
+      const items = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(orders)
+          .set({ orderStatus: 'cancelled', updatedAt: new Date().toISOString() })
+          .where(eq(orders.id, orderId));
+
+        await tx.insert(orderStatusHistory).values({
+          id: crypto.randomUUID(),
+          orderId,
+          fromStatus: order.orderStatus,
+          toStatus: 'cancelled',
+          changedByUserId: user.id,
+          reason: 'Cancelled by buyer via Order Tracking',
+        });
+
+        if (isStockReservedStatus(order.orderStatus as OrderStatus)) {
+          for (const item of items) {
+            const stockWhere = order.fulfillmentPartnerId
+              ? and(
+                  eq(inventoryStocks.productId, item.productId),
+                  eq(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
+                )
+              : and(
+                  eq(inventoryStocks.productId, item.productId),
+                  isNull(inventoryStocks.partnerProfileId)
+                );
+
+            await tx
+              .update(inventoryStocks)
+              .set({
+                quantityAvailable: sql`${inventoryStocks.quantityAvailable} + ${item.quantity}`,
+                quantityReserved: sql`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
+                updatedAt: new Date().toISOString(),
+              })
+              .where(stockWhere);
+          }
+        }
+      });
+
+      await writeAuditLog(db, user.id, 'order_cancelled_by_buyer', 'orders', orderId, {
+        orderNumber: order.orderNumber,
+      });
+
+      await cancelOrReverseOrderCommissions(
+        db,
+        orderId,
+        user.id,
+        'Pesanan dibatalkan oleh pembeli melalui Pelacakan Pesanan'
+      ).catch(() => undefined);
+
+      return res.json({
+        ok: true,
+        message: `Order ${order.orderNumber} cancelled and reserved stock returned to inventory.`,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to cancel order.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Partner Hub & Admin Order Fulfillment Management
+  // ---------------------------------------------------------------------------
+  app.get('/api/fulfillment/orders', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const isAdmin = isAdminRole(user.roleCode);
+    const partnerId =
+      user.partnerProfile && user.partnerProfile.verificationStatus === 'approved'
+        ? user.partnerProfile.id
+        : null;
+
+    if (!isAdmin && !partnerId) {
+      return res.status(403).json({
+        ok: false,
+        message: 'Only verified fulfillment partners or administrators can access fulfillment orders.',
+      });
+    }
+
+    try {
+      const baseQuery = db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          buyerUserId: orders.buyerUserId,
+          buyerName: users.fullName,
+          buyerEmail: users.email,
+          fulfillmentPartnerId: orders.fulfillmentPartnerId,
+          fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
+          shippingAddressId: orders.shippingAddressId,
+          shippingSnapshotJson: orders.shippingSnapshotJson,
+          orderChannel: orders.orderChannel,
+          orderStatus: orders.orderStatus,
+          subtotalAmount: orders.subtotalAmount,
+          totalAmount: orders.totalAmount,
+          currency: orders.currency,
+          notes: orders.notes,
+          createdAt: orders.createdAt,
+          updatedAt: orders.updatedAt,
+        })
+        .from(orders)
+        .leftJoin(users, eq(orders.buyerUserId, users.id));
+
+      const orderRows = isAdmin
+        ? await baseQuery.orderBy(desc(orders.createdAt))
+        : await baseQuery
+            .where(eq(orders.fulfillmentPartnerId, partnerId!))
+            .orderBy(desc(orders.createdAt));
+
+      const hydrated = await hydrateOrders(db, orderRows);
+      return res.json({ items: hydrated });
+    } catch (err) {
+      return res.status(500).json({
+        items: [],
+        message: err instanceof Error ? err.message : 'Unable to load fulfillment queue.',
+      });
+    }
+  });
+
+  app.patch('/api/fulfillment/orders/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const orderId = String(req.params.id ?? '');
+
+    const nextOrderStatus =
+      typeof req.body?.orderStatus === 'string' && req.body.orderStatus.trim()
+        ? (req.body.orderStatus.trim() as OrderStatus)
+        : null;
+    const nextPaymentStatus =
+      typeof req.body?.paymentStatus === 'string' && req.body.paymentStatus.trim()
+        ? (req.body.paymentStatus.trim() as PaymentStatus)
+        : null;
+
+    if (!nextOrderStatus && !nextPaymentStatus) {
+      return res.status(400).json({ ok: false, message: 'No status update supplied.' });
+    }
+
+    const isAdmin = isAdminRole(user.roleCode);
+    const partnerId =
+      user.partnerProfile && user.partnerProfile.verificationStatus === 'approved'
+        ? user.partnerProfile.id
+        : null;
+
+    try {
+      const orderRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (orderRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Order not found.' });
+      }
+      const order = orderRows[0];
+
+      if (!canManageOrderFulfillment(user.roleCode, partnerId, order.fulfillmentPartnerId)) {
+        return res.status(403).json({
+          ok: false,
+          message: 'You are not authorized to manage fulfillment for this order.',
+        });
+      }
+
+      const currentStatus = order.orderStatus as OrderStatus;
+      if (nextOrderStatus && nextOrderStatus !== currentStatus) {
+        const allowed = getAllowedNextOrderStatuses(
+          currentStatus,
+          isAdmin ? 'admin' : 'partner'
+        );
+        if (!allowed.includes(nextOrderStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Invalid status transition from "${currentStatus}" to "${nextOrderStatus}".`,
+          });
+        }
+      }
+
+      if (
+        nextPaymentStatus &&
+        !['unpaid', 'pending_verification', 'paid', 'failed', 'refunded'].includes(nextPaymentStatus)
+      ) {
+        return res.status(400).json({ ok: false, message: 'Invalid payment status.' });
+      }
+
+      const items = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+
+      await db.transaction(async (tx) => {
+        if (nextOrderStatus && nextOrderStatus !== currentStatus) {
+          await tx
+            .update(orders)
+            .set({
+              orderStatus: nextOrderStatus,
+              updatedAt: new Date().toISOString(),
+            })
+            .where(eq(orders.id, orderId));
+
+          const wasReserved = isStockReservedStatus(currentStatus);
+
+          if (wasReserved && nextOrderStatus === 'cancelled') {
+            for (const item of items) {
+              const stockWhere = order.fulfillmentPartnerId
+                ? and(
+                    eq(inventoryStocks.productId, item.productId),
+                    eq(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
+                  )
+                : and(
+                    eq(inventoryStocks.productId, item.productId),
+                    isNull(inventoryStocks.partnerProfileId)
+                  );
+
+              await tx
+                .update(inventoryStocks)
+                .set({
+                  quantityAvailable: sql`${inventoryStocks.quantityAvailable} + ${item.quantity}`,
+                  quantityReserved: sql`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
+                  updatedAt: new Date().toISOString(),
+                })
+                .where(stockWhere);
+            }
+          } else if (wasReserved && isStockCommittedStatus(nextOrderStatus)) {
+            for (const item of items) {
+              const stockWhere = order.fulfillmentPartnerId
+                ? and(
+                    eq(inventoryStocks.productId, item.productId),
+                    eq(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
+                  )
+                : and(
+                    eq(inventoryStocks.productId, item.productId),
+                    isNull(inventoryStocks.partnerProfileId)
+                  );
+
+              await tx
+                .update(inventoryStocks)
+                .set({
+                  quantityReserved: sql`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
+                  updatedAt: new Date().toISOString(),
+                })
+                .where(stockWhere);
+            }
+          }
+        }
+
+        if (nextPaymentStatus) {
+          const paymentUpdates: Record<string, unknown> = {
+            paymentStatus: nextPaymentStatus,
+          };
+          if (nextPaymentStatus === 'paid') {
+            paymentUpdates.paidAt = new Date().toISOString();
+            paymentUpdates.amountPaid = order.totalAmount;
+          }
+          await tx.update(payments).set(paymentUpdates).where(eq(payments.orderId, orderId));
+        }
+      });
+
+      await writeAuditLog(db, user.id, 'order_fulfillment_updated', 'orders', orderId, {
+        orderNumber: order.orderNumber,
+        nextOrderStatus,
+        nextPaymentStatus,
+      });
+
+      if (nextOrderStatus === 'cancelled' || nextOrderStatus === 'returned' || nextPaymentStatus === 'refunded' || nextPaymentStatus === 'failed') {
+        await cancelOrReverseOrderCommissions(
+          db,
+          orderId,
+          user.id,
+          `Status fulfillment diperbarui ke ${nextOrderStatus ?? nextPaymentStatus}`
+        ).catch(() => undefined);
+      } else if (nextPaymentStatus === 'paid') {
+        await evaluateAndRecordOrderCommissions(db, orderId, user.id).catch(() => undefined);
+      }
+
+      return res.json({
+        ok: true,
+        message: `Order ${order.orderNumber} updated in Turso.`,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to update order.',
+      });
+    }
+  });
+}
