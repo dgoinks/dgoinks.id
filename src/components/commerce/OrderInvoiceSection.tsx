@@ -469,10 +469,10 @@ export function OrderInvoiceContent({
         ) : (
           /* Transaction Receipt (Struk) Layout */
           <div className="mx-auto w-full max-w-md rounded-[16px] border border-[#DCE8D0] bg-[#FFFFFF] p-4 sm:p-6 text-xs text-[#17211B] space-y-4 overflow-hidden">
-            <div className="text-center border-b border-dashed border-[#B9DBA0] pb-4 space-y-1">
-              <p className="font-display text-lg font-bold tracking-tight text-[#28643B]">
-                DGOINKS
-              </p>
+            <div className="text-center border-b border-dashed border-[#B9DBA0] pb-4 space-y-1.5">
+              <div className="flex justify-center">
+                <BrandMark />
+              </div>
               <p className="font-semibold text-[#17211B]">PT AINK JAYA SEJAHTERA</p>
               <p className="text-[11px] text-[#5A695E]">{order.fulfillmentLocationLabel}</p>
               <p className="pt-1 font-mono text-[11px] font-bold text-[#28643B]">

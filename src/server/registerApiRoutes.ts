@@ -41,13 +41,18 @@ import { registerStage3Routes } from './stage3Routes';
 import { registerWishlistRoutes } from './wishlistRoutes';
 import { registerEnterpriseAdminRoutes } from './enterpriseAdminRoutes';
 import { registerPrompt6FinanceRoutes } from './prompt6FinanceRoutes';
+import { registerPrompt7BiRoutes } from './prompt7BiRoutes';
+import { registerPrompt8CommRoutes, type Prompt8CommRouteOptions } from './prompt8CommRoutes';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return /no such table/i.test(message);
 }
 
-export function registerApiRoutes(app: Express) {
+export function registerApiRoutes(
+  app: Express,
+  options?: { comm?: Prompt8CommRouteOptions }
+) {
   // 1. Health & Turso connectivity status
   app.get('/api/health', async (_req: Request, res: Response) => {
     const config = getTursoConfigStatus();
@@ -666,4 +671,10 @@ export function registerApiRoutes(app: Express) {
 
   // 14. Prompt 6 Commission Engine, Direct Referral & Partner Wallet APIs
   registerPrompt6FinanceRoutes(app);
+
+  // 15. Prompt 7 Executive Dashboard, Business Intelligence, Advanced Reporting & Financial Reconciliation
+  registerPrompt7BiRoutes(app);
+
+  // 16. Prompt 8 Notification Center, Email/WhatsApp Integration, Activity Monitoring & Cloudinary Media
+  registerPrompt8CommRoutes(app, options?.comm);
 }

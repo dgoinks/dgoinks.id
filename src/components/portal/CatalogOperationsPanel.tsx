@@ -3,6 +3,8 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  FileText,
+  Film,
   ImagePlus,
   Layers,
   Package,
@@ -137,6 +139,13 @@ export function CatalogOperationsPanel({
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [editorTab, setEditorTab] = useState<'details' | 'variants' | 'images' | 'pricing'>('details');
   const [savingProduct, setSavingProduct] = useState(false);
+  const [mediaStorageStatus, setMediaStorageStatus] = useState<{
+    configured: boolean;
+    message: string;
+  } | null>(null);
+  const [uploadedExtraAssets, setUploadedExtraAssets] = useState<
+    Array<{ id: string; resourceType: string; storageProvider: string; secureUrl: string; mimeType: string }>
+  >([]);
 
   // Details form
   const [pName, setPName] = useState('');
@@ -204,6 +213,12 @@ export function CatalogOperationsPanel({
 
   useEffect(() => {
     loadCatalog();
+    apiFetch('/api/media/status', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j) setMediaStorageStatus({ configured: Boolean(j.configured), message: String(j.message ?? '') });
+      })
+      .catch(() => {});
   }, [loadCatalog]);
 
   const activeEditingProduct = products.find((p) => p.id === editingProductId) ?? null;
@@ -405,44 +420,77 @@ export function CatalogOperationsPanel({
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error(bi('Gagal membaca file gambar.', 'Unable to read image file.')));
+        reader.onerror = () => reject(new Error(bi('Gagal membaca berkas media.', 'Unable to read media file.')));
         reader.readAsDataURL(file);
       });
 
-      const uploadRes = await apiFetch('/api/operations/uploads/product-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ dataUrl }),
-      });
-      const uploadData = await uploadRes.json();
-      if (!uploadRes.ok) {
-        setFeedback({ tone: 'err', text: uploadData.message ?? bi('Unggahan gambar ditolak.', 'Image upload rejected.') });
-        return;
-      }
-
-      const attachRes = await apiFetch(`/api/operations/products/${editingProductId}/images`, {
+      const uploadRes = await apiFetch('/api/media/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({
-          imageUrl: uploadData.imageUrl,
-          storagePath: uploadData.storagePath,
-          mimeType: uploadData.mimeType,
-          fileSizeBytes: uploadData.fileSizeBytes,
-          altText: imgAltText || pName,
-          isPrimary: imgPrimary,
+          dataUrl,
+          originalFilename: file.name,
+          mimeType: file.type,
+          entityType: 'product',
+          entityId: editingProductId,
+          allowLocalFallback: true,
         }),
       });
-      const attachData = await attachRes.json();
-      if (!attachRes.ok) {
-        setFeedback({ tone: 'err', text: attachData.message ?? bi('Gagal menautkan foto produk.', 'Unable to attach image.') });
+      const uploadData = await uploadRes.json();
+      if (!uploadRes.ok || !uploadData.secureUrl) {
+        setFeedback({ tone: 'err', text: uploadData.message ?? bi('Unggahan media ditolak.', 'Media upload rejected.') });
         return;
       }
-      setImgAltText('');
-      setFeedback({ tone: 'ok', text: bi('Foto produk berhasil diunggah dan ditautkan.', 'Product image uploaded and linked cleanly.') });
-      await loadCatalog();
-      await onPublicDataChanged();
+
+      if (uploadData.resourceType === 'image') {
+        const attachRes = await apiFetch(`/api/operations/products/${editingProductId}/images`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            imageUrl: uploadData.secureUrl,
+            storagePath: uploadData.publicId || uploadData.secureUrl,
+            mimeType: uploadData.mimeType,
+            fileSizeBytes: uploadData.fileSizeBytes,
+            altText: imgAltText || pName,
+            isPrimary: imgPrimary,
+          }),
+        });
+        const attachData = await attachRes.json();
+        if (!attachRes.ok) {
+          setFeedback({ tone: 'err', text: attachData.message ?? bi('Gagal menautkan foto produk.', 'Unable to attach image.') });
+          return;
+        }
+        setImgAltText('');
+        setFeedback({
+          tone: 'ok',
+          text:
+            uploadData.storageProvider === 'cloudinary'
+              ? bi('Foto produk berhasil diunggah ke Cloudinary & ditautkan.', 'Product image uploaded to Cloudinary & linked.')
+              : bi('Foto produk berhasil disimpan (fallback lokal /uploads/products/) & ditautkan.', 'Product image saved (local /uploads/products/ fallback) & linked.'),
+        });
+        await loadCatalog();
+        await onPublicDataChanged();
+      } else {
+        setUploadedExtraAssets((prev) => [
+          {
+            id: uploadData.assetId ?? `${Date.now()}`,
+            resourceType: uploadData.resourceType ?? 'raw',
+            storageProvider: uploadData.storageProvider ?? 'local',
+            secureUrl: uploadData.secureUrl,
+            mimeType: uploadData.mimeType ?? file.type,
+          },
+          ...prev,
+        ]);
+        setFeedback({
+          tone: 'ok',
+          text:
+            uploadData.storageProvider === 'cloudinary'
+              ? bi('Berkas video/dokumen produk diunggah ke Cloudinary.', 'Product video/document uploaded to Cloudinary.')
+              : bi('Berkas video/dokumen produk disimpan di fallback lokal.', 'Product video/document saved in local fallback storage.'),
+        });
+      }
     } finally {
       setUploadingImage(false);
       e.target.value = '';
@@ -1378,23 +1426,51 @@ export function CatalogOperationsPanel({
 
               {editorTab === 'images' && activeEditingProduct ? (
                 <div className="space-y-5">
+                  <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#17211B]">
+                      {bi('Penyimpanan Media Produk', 'Product Media Storage')}:{' '}
+                      <span className={mediaStorageStatus?.configured ? 'text-[#28643B]' : 'text-[#8F5810]'}>
+                        {mediaStorageStatus?.configured
+                          ? bi('Cloudinary Aktif (Signed Upload)', 'Cloudinary Active (Signed Upload)')
+                          : bi('Cloudinary Belum Terkonfigurasi · Fallback Lokal (/uploads/products/)', 'Cloudinary Not Configured · Local Fallback (/uploads/products/)')}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const r = await apiFetch('/api/media/status', { credentials: 'same-origin' });
+                          if (r.ok) {
+                            const j = await r.json();
+                            setMediaStorageStatus({ configured: Boolean(j.configured), message: String(j.message ?? '') });
+                          }
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-[#28643B] underline cursor-pointer"
+                    >
+                      {bi('Periksa Status Storage', 'Check Storage Status')}
+                    </button>
+                  </div>
+
                   <div className="grid gap-4 rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 sm:grid-cols-2">
                     <div className="space-y-2">
                       <label htmlFor="prod-img-file" className="block text-sm font-medium text-[#17211B]">
-                        {bi('Unggah Foto Produk (PNG, JPEG, WEBP · Maks 5 MB)', 'Upload Product Photo (PNG, JPEG, WEBP · Max 5 MB)')}
+                        {bi('Unggah Foto / Video / PDF Produk', 'Upload Product Photo / Video / PDF')}
                       </label>
                       <input
                         id="prod-img-file"
                         type="file"
-                        accept="image/png,image/jpeg,image/webp"
+                        accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,application/pdf"
                         disabled={uploadingImage}
                         onChange={handleFileUpload}
                         className="block w-full text-xs text-[#5A695E] file:mr-3 file:rounded-[10px] file:border file:border-[#DCE8D0] file:bg-[#FFFFFF] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#28643B] cursor-pointer"
                       />
                       <p className="text-[11px] text-[#5A695E]">
                         {bi(
-                          'File diverifikasi formatnya di server dan disimpan di /uploads/products/.',
-                          'Files are verified on the server and saved under /uploads/products/.'
+                          'Foto (PNG/JPEG/WEBP), Video (MP4/WEBM/MOV), atau Sertifikat PDF diverifikasi di server via /api/media/upload.',
+                          'Photos (PNG/JPEG/WEBP), Videos (MP4/WEBM/MOV), or PDF certificates verified on server via /api/media/upload.'
                         )}
                       </p>
                     </div>
@@ -1423,16 +1499,49 @@ export function CatalogOperationsPanel({
                         type="text"
                         value={manualImgUrl}
                         onChange={(e) => setManualImgUrl(e.target.value)}
-                        placeholder={bi('Atau tautkan path/URL gambar yang sudah ada (/uploads/products/...)', 'Or link existing image path/URL (/uploads/products/...)')}
+                        placeholder={bi('Atau tautkan URL Cloudinary / path lokal (/uploads/products/...)', 'Or link Cloudinary URL / local path (/uploads/products/...)')}
                         aria-label={bi('URL Gambar', 'Image URL')}
                         className="h-9 flex-1 min-w-[200px] rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs text-[#17211B]"
                       />
                       <Button type="submit" variant="outline" size="sm">
                         <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{bi('Tautkan Path', 'Attach Path')}</span>
+                        <span>{bi('Tautkan URL/Path', 'Attach URL/Path')}</span>
                       </Button>
                     </form>
                   </div>
+
+                  {uploadedExtraAssets.length > 0 ? (
+                    <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3 space-y-2">
+                      <p className="text-xs font-semibold text-[#17211B]">
+                        {bi('Video & Dokumen Produk Baru Diunggah', 'Recently Uploaded Videos & Documents')}
+                      </p>
+                      <div className="space-y-1.5">
+                        {uploadedExtraAssets.map((a) => (
+                          <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-[#17211B]">
+                              {a.resourceType === 'video' ? (
+                                <Film className="h-3.5 w-3.5 text-[#28643B]" aria-hidden="true" />
+                              ) : (
+                                <FileText className="h-3.5 w-3.5 text-[#28643B]" aria-hidden="true" />
+                              )}
+                              <span>{a.mimeType}</span>
+                              <span className="rounded bg-[#F1F3F2] px-1.5 py-0.5 text-[10px] font-mono text-[#5A695E]">
+                                {a.storageProvider}
+                              </span>
+                            </span>
+                            <a
+                              href={a.secureUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-mono text-[11px] text-[#28643B] underline truncate max-w-[320px]"
+                            >
+                              {a.secureUrl}
+                            </a>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
 
                   {activeEditingProduct.images.length === 0 ? (
                     <EmptyState

@@ -68,7 +68,13 @@ import {
 } from './auth';
 import { createAuthRateLimiters } from './rateLimit';
 import { emitAdminNotification } from './enterpriseNotifications';
+import {
+  createAndQueueBusinessNotification,
+  notifyAdminsDirectInAppOnly,
+  recordActivityEvent,
+} from './notificationEngine';
 import { recordDirectReferralRelationshipInTx } from './prompt6FinanceRoutes';
+import { sanitizeActivityMetadata } from '../shared/communications';
 
 export type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -178,6 +184,7 @@ export async function writeAuditLog(
               ? 'commerce'
               : 'operations');
 
+    const safeDetails = details ? sanitizeActivityMetadata(details) : null;
     await db.insert(auditLogs).values({
       id: crypto.randomUUID(),
       actorUserId,
@@ -187,7 +194,26 @@ export async function writeAuditLog(
       targetTable,
       targetId,
       orgScopeId: meta?.orgScopeId ?? null,
-      detailsJson: details ? JSON.stringify(details) : null,
+      detailsJson: safeDetails ? JSON.stringify(safeDetails) : null,
+    });
+
+    await recordActivityEvent(db, {
+      userId: actorUserId,
+      actorRole: resolvedActorRole,
+      activityType: action,
+      category:
+        derivedEventType === 'security'
+          ? 'security'
+          : derivedEventType === 'governance'
+            ? 'rbac'
+            : derivedEventType === 'partnership'
+              ? 'partner'
+              : derivedEventType === 'commerce'
+                ? 'commerce'
+                : 'operations',
+      entityType: targetTable,
+      entityId: targetId,
+      metadata: safeDetails,
     });
   } catch {
     // Non-fatal audit insert failure should not crash primary transaction
@@ -754,6 +780,23 @@ export function registerStage2Routes(app: Express) {
         createdByUserId: userId,
       });
 
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: userId,
+        category: 'transactional',
+        messageGroup: 'transactional',
+        notificationType: 'welcome_member',
+        title: `Selamat Datang di DGOINKS (${memberId})`,
+        message: `Akun member ${memberId} atas nama ${payload.fullName.trim()} telah aktif di ekosistem PT AINK JAYA SEJAHTERA.`,
+        relatedEntityType: 'users',
+        relatedRecordId: userId,
+        emailTemplateKey: 'welcome_member',
+        templateVariables: {
+          memberId,
+          fullName: payload.fullName.trim(),
+        },
+        dispatchImmediately: true,
+      });
+
       const user = await loadAuthenticatedUserById(db, userId);
       const emailDeliveryConfigured = isEmailDeliveryConfigured();
       return res.status(201).json({
@@ -833,6 +876,61 @@ export function registerStage2Routes(app: Express) {
         await writeAuditLog(db, matched?.id ?? null, 'login_failed', 'users', matched?.id ?? null, {
           identifierType: parsedId.type,
         });
+        await recordActivityEvent(db, {
+          userId: matched?.id ?? null,
+          activityType: 'login_failed',
+          category: 'security',
+          entityType: 'users',
+          entityId: matched?.id ?? null,
+          result: 'failure',
+          ipAddress: clientKey,
+          userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+          metadata: { identifierType: parsedId.type },
+        });
+        // Check consecutive recent failures for suspicious security alert
+        if (matched?.id) {
+          const sinceIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+          const failRows = await db
+            .select({ id: auditLogs.id })
+            .from(auditLogs)
+            .where(
+              and(
+                eq(auditLogs.actorUserId, matched.id),
+                eq(auditLogs.action, 'login_failed'),
+                sql`${auditLogs.createdAt} >= ${sinceIso}`
+              )
+            )
+            .limit(6);
+          if (failRows.length >= 3) {
+            await createAndQueueBusinessNotification(db, {
+              recipientUserId: matched.id,
+              category: 'security',
+              messageGroup: 'security',
+              notificationType: 'suspicious_login_attempt',
+              title: 'Peringatan Keamanan: Percobaan Masuk Gagal Berulang',
+              message: `Terdeteksi ${failRows.length} percobaan masuk gagal dalam 15 menit terakhir pada akun ${matched.memberId}.`,
+              relatedEntityType: 'users',
+              relatedRecordId: matched.id,
+              priority: 'critical',
+              emailTemplateKey: 'security_alert',
+              whatsappTemplateKey: 'wa_security_alert',
+              templateVariables: {
+                eventTitle: 'Percobaan Masuk Gagal Berulang',
+                eventTime: new Date().toISOString(),
+              },
+              dispatchImmediately: true,
+            });
+            await notifyAdminsDirectInAppOnly(db, {
+              category: 'security',
+              notificationType: 'suspicious_login_activity',
+              title: `Aktivitas Masuk Mencurigakan (${matched.memberId})`,
+              message: `Terdeteksi ${failRows.length} kegagalan login berturut-turut untuk ${matched.memberId}.`,
+              relatedEntityType: 'users',
+              relatedRecordId: matched.id,
+              priority: 'critical',
+            });
+          }
+        }
         return res.status(401).json({
           ok: false,
           message: 'Invalid Email / Member ID or password.',
@@ -841,6 +939,16 @@ export function registerStage2Routes(app: Express) {
 
       if (matched.accountStatus === 'suspended') {
         await writeAuditLog(db, matched.id, 'login_blocked_suspended', 'users', matched.id);
+        await recordActivityEvent(db, {
+          userId: matched.id,
+          activityType: 'login_blocked_suspended',
+          category: 'security',
+          entityType: 'users',
+          entityId: matched.id,
+          result: 'blocked',
+          ipAddress: clientKey,
+          userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+        });
         return res.status(403).json({
           ok: false,
           message:
@@ -891,6 +999,7 @@ export function registerStage2Routes(app: Express) {
         )
       )
     );
+    const activeUser = db ? await resolveSessionUser(req).catch(() => null) : null;
     if (db && tokensToRevoke.length > 0) {
       try {
         await db.delete(userSessions).where(
@@ -899,6 +1008,19 @@ export function registerStage2Routes(app: Express) {
             tokensToRevoke.map((t) => hashSessionToken(t))
           )
         );
+        if (activeUser) {
+          await recordActivityEvent(db, {
+            userId: activeUser.id,
+            actorEmail: activeUser.email,
+            actorRole: activeUser.roleCode,
+            activityType: 'user_logout',
+            category: 'auth',
+            entityType: 'users',
+            entityId: activeUser.id,
+            ipAddress: getRequestClientKey(req),
+            userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+          });
+        }
       } catch {
         // Ignore cleanup failure
       }
@@ -961,6 +1083,24 @@ export function registerStage2Routes(app: Express) {
         // Issue a fresh rotated session for the active user
         const sessionToken = await createSessionForUser(db, req, res, user.id);
         await writeAuditLog(db, user.id, 'password_changed', 'users', user.id);
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: user.id,
+          category: 'security',
+          messageGroup: 'security',
+          notificationType: 'password_changed',
+          title: 'Kata Sandi Akun Diperbarui',
+          message: 'Kata sandi akun DGOINKS Anda baru saja diubah dan seluruh sesi perangkat lain telah dihentikan.',
+          relatedEntityType: 'users',
+          relatedRecordId: user.id,
+          priority: 'high',
+          emailTemplateKey: 'security_alert',
+          whatsappTemplateKey: 'wa_security_alert',
+          templateVariables: {
+            eventTitle: 'Perubahan Kata Sandi Akun',
+            eventTime: new Date().toISOString(),
+          },
+          dispatchImmediately: true,
+        });
 
         return res.json({
           ok: true,
@@ -1025,6 +1165,23 @@ export function registerStage2Routes(app: Express) {
         });
 
         await writeAuditLog(db, userRows[0].id, 'password_reset_requested', 'users', userRows[0].id);
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: userRows[0].id,
+          category: 'security',
+          messageGroup: 'security',
+          notificationType: 'password_reset_requested',
+          title: 'Permintaan Reset Kata Sandi',
+          message: `Permintaan reset kata sandi telah diajukan. Gunakan token satu kali pakai sebelum ${PASSWORD_RESET_TTL_MINUTES} menit.`,
+          relatedEntityType: 'users',
+          relatedRecordId: userRows[0].id,
+          priority: 'high',
+          emailTemplateKey: 'password_reset',
+          templateVariables: {
+            resetUrl: `${process.env.APP_URL || ''}/#login?resetToken=${encodeURIComponent(rawResetToken)}`,
+            expiresMinutes: PASSWORD_RESET_TTL_MINUTES,
+          },
+          dispatchImmediately: true,
+        });
       }
 
       return res.json({
@@ -1115,6 +1272,24 @@ export function registerStage2Routes(app: Express) {
       }
 
       await writeAuditLog(db, tokenRecord.userId, 'password_reset_completed', 'users', tokenRecord.userId);
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: tokenRecord.userId,
+        category: 'security',
+        messageGroup: 'security',
+        notificationType: 'password_reset_completed',
+        title: 'Reset Kata Sandi Selesai',
+        message: 'Kata sandi akun DGOINKS Anda berhasil direset dan seluruh sesi lama telah dicabut.',
+        relatedEntityType: 'users',
+        relatedRecordId: tokenRecord.userId,
+        priority: 'high',
+        emailTemplateKey: 'security_alert',
+        whatsappTemplateKey: 'wa_security_alert',
+        templateVariables: {
+          eventTitle: 'Reset Kata Sandi Selesai',
+          eventTime: nowIso,
+        },
+        dispatchImmediately: true,
+      });
       return res.json({
         ok: true,
         message: 'Your password has been reset and previous sessions invalidated. Please sign in.',
@@ -1283,11 +1458,22 @@ export function registerStage2Routes(app: Express) {
       const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? '').trim();
       const preferredCity = String(req.body?.preferredCity ?? '').trim();
       const notes = String(req.body?.notes ?? '').trim();
+      const profilePhotoUrl =
+        req.body?.profilePhotoUrl !== undefined
+          ? String(req.body.profilePhotoUrl ?? '').trim() || null
+          : undefined;
 
       if (fullName.length < 2) {
         return res
           .status(400)
           .json({ ok: false, message: 'Full name must be at least 2 characters.' });
+      }
+
+      if (profilePhotoUrl && !/^(https?:\/\/|\/)/i.test(profilePhotoUrl)) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Profile photo URL must start with https://, http://, or /.',
+        });
       }
 
       if (phoneWhatsapp) {
@@ -1308,13 +1494,17 @@ export function registerStage2Routes(app: Express) {
       }
 
       try {
+        const userUpdates: Record<string, unknown> = {
+          fullName,
+          phoneWhatsapp: phoneWhatsapp || null,
+          updatedAt: new Date().toISOString(),
+        };
+        if (profilePhotoUrl !== undefined) {
+          userUpdates.profilePhotoUrl = profilePhotoUrl;
+        }
         await db
           .update(users)
-          .set({
-            fullName,
-            phoneWhatsapp: phoneWhatsapp || null,
-            updatedAt: new Date().toISOString(),
-          })
+          .set(userUpdates)
           .where(eq(users.id, user.id));
 
         const existingCust = await db
@@ -1814,6 +2004,41 @@ export function registerStage2Routes(app: Express) {
           targetId: appId,
           createdByUserId: actor.id,
         });
+
+        const applicantUserId =
+          application.userId ??
+          (
+            await db
+              .select({ id: users.id })
+              .from(users)
+              .where(eq(users.email, application.email.toLowerCase()))
+              .limit(1)
+          )[0]?.id ??
+          null;
+
+        if (applicantUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: applicantUserId,
+            category: 'partner',
+            messageGroup: 'transactional',
+            notificationType: `partner_application_${reviewStatus}`,
+            title: `Status Pengajuan Mitra: ${reviewStatus.replace(/_/g, ' ').toUpperCase()}`,
+            message: reviewNotes
+              ? `Pengajuan kemitraan ${application.companyOrStoreName} (${application.partnershipTier}) berstatus ${reviewStatus}. Catatan: ${reviewNotes}`
+              : `Pengajuan kemitraan ${application.companyOrStoreName} (${application.partnershipTier}) diperbarui ke status ${reviewStatus}.`,
+            relatedEntityType: 'partner_applications',
+            relatedRecordId: appId,
+            priority: reviewStatus === 'approved' || reviewStatus === 'rejected' ? 'high' : 'normal',
+            emailTemplateKey: 'partner_application_status',
+            whatsappTemplateKey: 'wa_partner_app_status',
+            templateVariables: {
+              businessName: application.companyOrStoreName,
+              partnerTier: application.partnershipTier,
+              reviewStatus,
+              reviewNotes: reviewNotes ?? '-',
+            },
+          });
+        }
 
         return res.json({
           ok: true,

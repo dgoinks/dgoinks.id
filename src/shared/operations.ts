@@ -104,6 +104,8 @@ export type OperationalCapability =
   | 'returns.manage';
 
 const ROLE_CAPABILITIES: Record<RoleCode, Set<OperationalCapability>> = {
+  ceo: new Set<OperationalCapability>(['operations.dashboard.read']),
+  director: new Set<OperationalCapability>(['operations.dashboard.read']),
   super_admin: new Set<OperationalCapability>([
     'operations.dashboard.read',
     'catalog.manage',

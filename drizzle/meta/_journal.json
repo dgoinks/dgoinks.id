@@ -64,6 +64,20 @@
       "when": 1794920000000,
       "tag": "0008_prompt6_commission_wallet",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1794960000000,
+      "tag": "0009_prompt7_bi_reconciliation",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795000000000,
+      "tag": "0010_prompt8_comm_cloudinary",
+      "breakpoints": true
     }
   ]
 }

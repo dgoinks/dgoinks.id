@@ -122,6 +122,8 @@ export default function App() {
   const [language, setLanguage] = useState<LanguageCode>(loadStoredLanguage);
   const [wishlistItems, setWishlistItems] = useState<WishlistItemRecord[]>([]);
   const [wishlistLoading, setWishlistLoading] = useState(false);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [portalInitialTab, setPortalInitialTab] = useState<string | undefined>(undefined);
 
   const handleChangeLanguage = useCallback((nextLang: LanguageCode) => {
     setLanguage(nextLang);
@@ -412,6 +414,26 @@ export default function App() {
     loadWishlist();
   }, [loadWishlist]);
 
+  const loadUnreadNotifications = useCallback(async () => {
+    if (!authUser) {
+      setUnreadNotifCount(0);
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/notifications/unread-count', { credentials: 'same-origin' });
+      const data = await res.json();
+      if (res.ok && typeof data.unreadCount === 'number') {
+        setUnreadNotifCount(data.unreadCount);
+      }
+    } catch {
+      // Non-fatal unread count refresh
+    }
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    loadUnreadNotifications();
+  }, [loadUnreadNotifications]);
+
   const isWishlisted = useCallback(
     (productId: string, variantId?: string | null) =>
       wishlistItems.some(
@@ -538,11 +560,18 @@ export default function App() {
       clearClientSessionToken();
       setAuthUser(null);
       setWishlistItems([]);
+      setUnreadNotifCount(0);
+      setPortalInitialTab(undefined);
       if (activeRoute === 'portal' || activeRoute === 'admin') {
         navigateTo('home');
       }
     }
   }, [activeRoute, navigateTo]);
+
+  const handleOpenNotifications = useCallback(() => {
+    setPortalInitialTab('notifications');
+    navigateTo('portal');
+  }, [navigateTo]);
 
   if (activeRoute === 'admin') {
     return (
@@ -564,9 +593,16 @@ export default function App() {
         activeRoute={activeRoute}
         authUser={authUser}
         cartCount={cartCount}
+        unreadNotifCount={unreadNotifCount}
         language={language}
         onChangeLanguage={handleChangeLanguage}
-        onNavigate={navigateTo}
+        onNavigate={(nextRoute) => {
+          if (nextRoute === 'portal') {
+            setPortalInitialTab(undefined);
+          }
+          navigateTo(nextRoute);
+        }}
+        onOpenNotifications={handleOpenNotifications}
         onOpenCart={() => setCartDrawerOpen(true)}
         onLogout={handleLogout}
         mobileMenuOpen={mobileMenuOpen}
@@ -678,6 +714,9 @@ export default function App() {
         {activeRoute === 'portal' ? (
           <PortalPage
             user={authUser}
+            initialTab={portalInitialTab}
+            unreadNotifCount={unreadNotifCount}
+            onUnreadNotifCountChange={setUnreadNotifCount}
             products={products}
             wishlistItems={wishlistItems}
             wishlistLoading={wishlistLoading}

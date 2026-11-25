@@ -1,4 +1,4 @@
-import { Globe } from 'lucide-react';
+import { Bell, Globe } from 'lucide-react';
 import type { AppRoute, AuthenticatedUser } from '../../shared/ecosystem';
 import { isEnterpriseConsoleRole } from '../../shared/enterpriseAdmin';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
@@ -8,9 +8,11 @@ interface MobileMenuProps {
   activeRoute: AppRoute;
   authUser: AuthenticatedUser | null;
   cartCount: number;
+  unreadNotifCount?: number;
   language: LanguageCode;
   onChangeLanguage: (lang: LanguageCode) => void;
   onSelect: (route: AppRoute) => void;
+  onOpenNotifications?: () => void;
   onOpenCart: () => void;
   onLogout: () => void;
 }
@@ -19,9 +21,11 @@ export function MobileMenu({
   activeRoute,
   authUser,
   cartCount,
+  unreadNotifCount = 0,
   language,
   onChangeLanguage,
   onSelect,
+  onOpenNotifications,
   onOpenCart,
   onLogout,
 }: MobileMenuProps) {
@@ -134,6 +138,15 @@ export function MobileMenu({
       <div className="mt-3 grid grid-cols-2 gap-3">
         {authUser ? (
           <>
+            <div className="col-span-2">
+              <Button variant="outline" fullWidth onClick={onOpenNotifications}>
+                <Bell className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                <span>
+                  {language === 'id' ? 'Pusat Notifikasi' : 'Notifications'}
+                  {unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
+                </span>
+              </Button>
+            </div>
             {isEnterpriseConsoleRole(authUser.roleCode, authUser.secondaryRoles) ? (
               <div className="col-span-2">
                 <Button variant="secondary" fullWidth onClick={() => onSelect('admin')}>

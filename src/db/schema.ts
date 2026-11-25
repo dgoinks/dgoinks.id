@@ -1352,3 +1352,323 @@ export const wishlistItems = sqliteTable(
     index('wishlist_user_idx').on(table.userId),
   ]
 );
+
+export const reconciliationFindings = sqliteTable(
+  'reconciliation_findings',
+  {
+    id: text('id').primaryKey(),
+    findingNumber: text('finding_number').notNull().unique(),
+    reconciliationId: text('reconciliation_id').references(() => financialReconciliation.id, {
+      onDelete: 'set null',
+    }),
+    referenceType: text('reference_type').notNull(), // order | payment | commission | wallet_ledger | settlement_batch | settlement_item | system
+    referenceId: text('reference_id'),
+    referenceNumber: text('reference_number').notNull(),
+    discrepancyType: text('discrepancy_type').notNull(), // order_without_payment | orphan_payment | payment_amount_mismatch | unverified_payment | commission_policy_mismatch | commission_missing_source | commission_wallet_mismatch | unreconciled_settlement | duplicate_transaction | settlement_amount_mismatch | matched_verification
+    discrepancyLabel: text('discrepancy_label').notNull(),
+    severity: text('severity').notNull().default('warning'), // info | warning | critical
+    nominalAmount: integer('nominal_amount'),
+    currency: text('currency').notNull().default('IDR'),
+    transactionDate: text('transaction_date'),
+    inspectionStatus: text('inspection_status').notNull().default('DISCREPANCY'), // MATCHED | UNMATCHED | DISCREPANCY | UNDER_REVIEW | RESOLVED
+    dataSource: text('data_source').notNull(),
+    relatedOrderId: text('related_order_id'),
+    relatedPaymentId: text('related_payment_id'),
+    relatedCommissionId: text('related_commission_id'),
+    relatedWalletId: text('related_wallet_id'),
+    relatedBatchId: text('related_batch_id'),
+    inspectedByUserId: text('inspected_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    inspectedAt: text('inspected_at'),
+    followUpNotes: text('follow_up_notes'),
+    detailsJson: text('details_json'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('recon_findings_status_idx').on(table.inspectionStatus, table.discrepancyType),
+    index('recon_findings_ref_idx').on(table.referenceNumber),
+  ]
+);
+
+export const reconciliationFindingHistory = sqliteTable(
+  'reconciliation_finding_history',
+  {
+    id: text('id').primaryKey(),
+    findingId: text('finding_id')
+      .notNull()
+      .references(() => reconciliationFindings.id, { onDelete: 'cascade' }),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status').notNull(),
+    actorUserId: text('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('recon_finding_history_fid_idx').on(table.findingId)]
+);
+
+// ---------------------------------------------------------------------------
+// Prompt 8: Notification Center, Communication Engine, Integrations,
+// Activity Monitoring & Cloudinary Media Asset Registry
+// ---------------------------------------------------------------------------
+
+export const notifications = sqliteTable(
+  'notifications',
+  {
+    id: text('id').primaryKey(),
+    recipientUserId: text('recipient_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    category: text('category').notNull(), // transactional | order | payment | partner | inventory | commission | wallet | settlement | security | system | marketing
+    notificationType: text('notification_type').notNull(),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    relatedEntityType: text('related_entity_type'),
+    relatedRecordId: text('related_record_id'),
+    channel: text('channel').notNull().default('in_app'), // in_app | email | whatsapp
+    priority: text('priority').notNull().default('normal'), // low | normal | high | critical
+    deliveryStatus: text('delivery_status').notNull().default('DELIVERED'), // QUEUED | PROCESSING | SENT | DELIVERED | READ | FAILED | CANCELLED
+    isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
+    readAt: text('read_at'),
+    idempotencyKey: text('idempotency_key').unique(),
+    metadataJson: text('metadata_json'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('notifications_recipient_created_idx').on(table.recipientUserId, table.createdAt),
+    index('notifications_recipient_read_idx').on(table.recipientUserId, table.isRead),
+    index('notifications_category_idx').on(table.category),
+  ]
+);
+
+export const notificationPreferences = sqliteTable('notification_preferences', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  inAppEnabled: integer('in_app_enabled', { mode: 'boolean' }).notNull().default(true),
+  emailEnabled: integer('email_enabled', { mode: 'boolean' }).notNull().default(true),
+  whatsappEnabled: integer('whatsapp_enabled', { mode: 'boolean' }).notNull().default(false),
+  transactionalEnabled: integer('transactional_enabled', { mode: 'boolean' }).notNull().default(true),
+  securityEnabled: integer('security_enabled', { mode: 'boolean' }).notNull().default(true),
+  marketingEnabled: integer('marketing_enabled', { mode: 'boolean' }).notNull().default(false),
+  quietHoursJson: text('quiet_hours_json'),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const notificationTemplates = sqliteTable(
+  'notification_templates',
+  {
+    id: text('id').primaryKey(),
+    templateKey: text('template_key').notNull(),
+    channel: text('channel').notNull(), // email | whatsapp
+    category: text('category').notNull(), // transactional | security | operational | marketing
+    name: text('name').notNull(),
+    subject: text('subject'),
+    bodyText: text('body_text').notNull(),
+    bodyHtml: text('body_html'),
+    providerTemplateId: text('provider_template_id'),
+    providerTemplateName: text('provider_template_name'),
+    languageCode: text('language_code').notNull().default('id'),
+    approvalStatus: text('approval_status').notNull().default('NOT_CONFIGURED'), // APPROVED | PENDING_APPROVAL | NOT_CONFIGURED | DRAFT
+    variablesJson: text('variables_json'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    updatedByUserId: text('updated_by_user_id'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [uniqueIndex('notification_templates_key_chan_uidx').on(table.templateKey, table.channel)]
+);
+
+export const notificationQueue = sqliteTable(
+  'notification_queue',
+  {
+    id: text('id').primaryKey(),
+    notificationId: text('notification_id').references(() => notifications.id, { onDelete: 'set null' }),
+    recipientUserId: text('recipient_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channel: text('channel').notNull(), // email | whatsapp
+    category: text('category').notNull(),
+    templateKey: text('template_key').notNull(),
+    recipientAddress: text('recipient_address').notNull(),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    payloadJson: text('payload_json').notNull(),
+    status: text('status').notNull().default('QUEUED'), // QUEUED | PROCESSING | SENT | DELIVERED | READ | FAILED | CANCELLED
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxRetries: integer('max_retries').notNull().default(3),
+    nextAttemptAt: text('next_attempt_at'),
+    lastAttemptAt: text('last_attempt_at'),
+    failureReason: text('failure_reason'),
+    providerName: text('provider_name'),
+    providerMessageId: text('provider_message_id'),
+    deliveredAt: text('delivered_at'),
+    readAt: text('read_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('notification_queue_status_next_idx').on(table.status, table.nextAttemptAt),
+    index('notification_queue_recipient_idx').on(table.recipientUserId, table.createdAt),
+    index('notification_queue_provider_msg_idx').on(table.providerMessageId),
+  ]
+);
+
+export const notificationDeliveryLogs = sqliteTable(
+  'notification_delivery_logs',
+  {
+    id: text('id').primaryKey(),
+    queueId: text('queue_id')
+      .notNull()
+      .references(() => notificationQueue.id, { onDelete: 'cascade' }),
+    notificationId: text('notification_id'),
+    recipientUserId: text('recipient_user_id').notNull(),
+    channel: text('channel').notNull(),
+    provider: text('provider').notNull(),
+    attemptNumber: integer('attempt_number').notNull().default(1),
+    status: text('status').notNull(),
+    providerMessageId: text('provider_message_id'),
+    httpStatus: integer('http_status'),
+    errorMessage: text('error_message'),
+    responseSummary: text('response_summary'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('delivery_logs_queue_idx').on(table.queueId),
+    index('delivery_logs_created_idx').on(table.createdAt),
+  ]
+);
+
+export const communicationConsents = sqliteTable(
+  'communication_consents',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channel: text('channel').notNull(), // email | whatsapp
+    consentType: text('consent_type').notNull(), // transactional | marketing
+    status: text('status').notNull(), // opted_in | opted_out
+    source: text('source').notNull().default('user_settings'), // user_settings | registration | webhook | admin
+    ipAddress: text('ip_address'),
+    notes: text('notes'),
+    recordedAt: text('recorded_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('comm_consents_user_chan_idx').on(table.userId, table.channel, table.consentType)]
+);
+
+export const communicationIntegrations = sqliteTable('communication_integrations', {
+  id: text('id').primaryKey(),
+  providerKey: text('provider_key').notNull().unique(), // email | whatsapp | cloudinary
+  providerName: text('provider_name').notNull(),
+  isEnabled: integer('is_enabled', { mode: 'boolean' }).notNull().default(false),
+  configJson: text('config_json').notNull().default('{}'),
+  verificationStatus: text('verification_status').notNull().default('NOT_CONFIGURED'), // NOT_CONFIGURED | CONFIGURED | FAILED
+  lastHealthCheckAt: text('last_health_check_at'),
+  lastError: text('last_error'),
+  updatedByUserId: text('updated_by_user_id'),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const activityLogs = sqliteTable(
+  'activity_logs',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorEmail: text('actor_email'),
+    actorRole: text('actor_role'),
+    activityType: text('activity_type').notNull(),
+    category: text('category').notNull().default('operations'), // auth | profile | rbac | partner | catalog | inventory | commerce | finance | communication | media | reporting | security
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id'),
+    result: text('result').notNull().default('success'), // success | failure | blocked
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    metadataJson: text('metadata_json'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('activity_logs_created_idx').on(table.createdAt),
+    index('activity_logs_user_idx').on(table.userId, table.createdAt),
+    index('activity_logs_type_idx').on(table.activityType),
+  ]
+);
+
+export const webhookEvents = sqliteTable(
+  'webhook_events',
+  {
+    id: text('id').primaryKey(),
+    provider: text('provider').notNull(), // whatsapp | email
+    externalEventId: text('external_event_id').notNull(),
+    signatureVerified: integer('signature_verified', { mode: 'boolean' }).notNull().default(false),
+    payloadHash: text('payload_hash').notNull(),
+    eventTimestamp: text('event_timestamp'),
+    processingStatus: text('processing_status').notNull().default('processed'), // processed | ignored_duplicate | rejected_signature | rejected_replay
+    relatedMessageId: text('related_message_id'),
+    rawSummaryJson: text('raw_summary_json'),
+    receivedAt: text('received_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [uniqueIndex('webhook_events_prov_eid_uidx').on(table.provider, table.externalEventId)]
+);
+
+export const mediaAssets = sqliteTable(
+  'media_assets',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id').references(() => users.id, { onDelete: 'set null' }),
+    entityType: text('entity_type').notNull().default('general'), // product | category | profile | partner | general
+    entityId: text('entity_id'),
+    resourceType: text('resource_type').notNull().default('image'), // image | video | raw
+    storageProvider: text('storage_provider').notNull().default('cloudinary'), // cloudinary | local
+    publicId: text('public_id'),
+    secureUrl: text('secure_url').notNull(),
+    originalFilename: text('original_filename'),
+    mimeType: text('mime_type'),
+    bytes: integer('bytes'),
+    width: integer('width'),
+    height: integer('height'),
+    durationSeconds: integer('duration_seconds'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('media_assets_entity_idx').on(table.entityType, table.entityId),
+    index('media_assets_owner_idx').on(table.ownerUserId),
+  ]
+);
+
+

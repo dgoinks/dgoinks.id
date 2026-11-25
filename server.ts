@@ -53,7 +53,18 @@ export class ErrorOverlay extends HTMLElement {}
 async function createAppServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  });
+  app.use((req, res, next) => {
+    if (req.path === '/api/media/upload' || req.path === '/api/operations/uploads/product-image') {
+      return next();
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads');
   const productUploadsDir = path.join(uploadsDir, 'products');

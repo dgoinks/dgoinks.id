@@ -34,6 +34,8 @@ export type RoleCode =
   | 'order_manager'
   | 'finance_officer'
   | 'reporting_officer'
+  | 'director'
+  | 'ceo'
   | 'admin'
   | 'super_admin';
 
@@ -444,6 +446,22 @@ export const ROLE_ARCHITECTURE: RoleArchitectureItem[] = [
     publiclyRegistrable: false,
     requiresAdminApproval: true,
     summary: 'Accesses enterprise reports, CSV exports, and read-only operational performance analytics.',
+  },
+  {
+    code: 'director',
+    label: 'Director / Management',
+    tierGroup: 'Internal Governance',
+    publiclyRegistrable: false,
+    requiresAdminApproval: true,
+    summary: 'Executive management role with enterprise-wide Business Intelligence, reporting, and financial oversight.',
+  },
+  {
+    code: 'ceo',
+    label: 'CEO / Direktur Utama',
+    tierGroup: 'Internal Governance',
+    publiclyRegistrable: false,
+    requiresAdminApproval: true,
+    summary: 'Chief Executive Officer / Direktur Utama with full executive dashboard, BI analytics, reporting, and reconciliation visibility.',
   },
   {
     code: 'admin',
@@ -1018,6 +1036,10 @@ export function formatRoleLabel(
       return 'Petugas Keuangan';
     case 'reporting_officer':
       return 'Petugas Pelaporan';
+    case 'director':
+      return 'Direktur / Manajemen';
+    case 'ceo':
+      return 'CEO / Direktur Utama';
     case 'admin':
       return 'Admin Operasional';
     case 'super_admin':
@@ -1042,6 +1064,8 @@ export function getLocalizedRoleArchitecture(lang: 'id' | 'en' = 'id'): RoleArch
     order_manager: 'Mengelola pemrosesan pesanan, pelacakan pengiriman, dan pemeriksaan retur.',
     finance_officer: 'Memverifikasi pembayaran pelanggan, ringkasan keuangan, serta laporan rekonsiliasi.',
     reporting_officer: 'Mengakses laporan perusahaan, ekspor CSV, dan analitik performa baca-saja.',
+    director: 'Pimpinan manajemen dengan visibilitas penuh Business Intelligence, pelaporan lanjutan, dan rekonsiliasi.',
+    ceo: 'CEO / Direktur Utama dengan akses dasbor eksekutif, analitik BI, laporan terpadu, dan pengawasan keuangan.',
     admin: 'Tim operasional internal yang mengelola katalog dan meninjau pengajuan mitra.',
     super_admin: 'Peran tata kelola tertinggi untuk kebijakan RBAC server, audit, dan pengaturan sistem.',
   };

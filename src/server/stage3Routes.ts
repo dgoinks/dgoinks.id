@@ -45,6 +45,10 @@ import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
 import { resolveEffectiveUnitPrice } from '../shared/operations';
 import { isAdminRole } from './auth';
 import {
+  createAndQueueBusinessNotification,
+  notifyAdminsDirectInAppOnly,
+} from './notificationEngine';
+import {
   type AuthedRequest,
   requireAuth,
   resolveSessionUser,
@@ -697,6 +701,59 @@ export function registerStage3Routes(app: Express) {
         createdByUserId: user?.id ?? null,
       });
 
+      if (user) {
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: user.id,
+          category: 'order',
+          messageGroup: 'transactional',
+          notificationType: 'order_created',
+          title: `Pesanan ${orderNumber} Berhasil Dibuat`,
+          message: `Pesanan Anda (${orderNumber}) senilai ${totals.totalAmount.toLocaleString('id-ID')} IDR berhasil dibuat melalui ${fulfillmentLocationLabel}.`,
+          relatedEntityType: 'orders',
+          relatedRecordId: orderId,
+          priority: 'normal',
+          idempotencyKey: `order_created:${orderId}:${user.id}`,
+          emailTemplateKey: 'order_confirmation',
+          whatsappTemplateKey: 'wa_order_created',
+          templateVariables: {
+            orderNumber,
+            totalAmount: `Rp ${totals.totalAmount.toLocaleString('id-ID')}`,
+            fulfillmentLocation: fulfillmentLocationLabel,
+            status: initialOrderStatus,
+          },
+        });
+      }
+
+      if (fulfillmentPartnerId) {
+        const partnerOwners = await db
+          .select({ userId: partnerProfiles.userId })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, fulfillmentPartnerId))
+          .limit(1);
+        const partnerUserId = partnerOwners[0]?.userId;
+        if (partnerUserId && partnerUserId !== user?.id) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: partnerUserId,
+            category: 'partner',
+            messageGroup: 'operational',
+            notificationType: 'new_partner_order',
+            title: `Pesanan Baru Masuk (${orderNumber})`,
+            message: `Pesanan ${orderNumber} dialokasikan ke lokasi fulfillment Anda (${fulfillmentLocationLabel}).`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `new_partner_order:${orderId}:${partnerUserId}`,
+            emailTemplateKey: 'order_status_update',
+            whatsappTemplateKey: 'wa_order_created',
+            templateVariables: {
+              orderNumber,
+              totalAmount: `Rp ${totals.totalAmount.toLocaleString('id-ID')}`,
+              status: initialOrderStatus,
+            },
+          });
+        }
+      }
+
       const createdRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
       const hydrated = await hydrateOrders(db, createdRows);
 
@@ -969,6 +1026,30 @@ export function registerStage3Routes(app: Express) {
         paymentReference,
       });
 
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: user.id,
+        category: 'payment',
+        messageGroup: 'transactional',
+        notificationType: 'payment_reference_submitted',
+        title: `Bukti Pembayaran ${order.orderNumber} Diterima`,
+        message: `Referensi pembayaran "${paymentReference}" telah dicatat dan menunggu verifikasi admin/finance.`,
+        relatedEntityType: 'orders',
+        relatedRecordId: orderId,
+        priority: 'normal',
+        idempotencyKey: `payref:${orderId}:${paymentReference}`,
+      });
+
+      await notifyAdminsDirectInAppOnly(db, {
+        category: 'payment',
+        notificationType: 'payment_verification_needed',
+        title: `Verifikasi Pembayaran Diperlukan (${order.orderNumber})`,
+        message: `${user.fullName} mengunggah referensi pembayaran "${paymentReference}" untuk ${order.orderNumber}.`,
+        relatedEntityType: 'orders',
+        relatedRecordId: orderId,
+        priority: 'high',
+        roleCodes: ['super_admin', 'admin', 'finance_controller', 'operations_manager'],
+      });
+
       return res.json({
         ok: true,
         message: 'Payment reference saved. Administration or your fulfillment hub will verify it shortly.',
@@ -1056,6 +1137,47 @@ export function registerStage3Routes(app: Express) {
         user.id,
         'Pesanan dibatalkan oleh pembeli melalui Pelacakan Pesanan'
       ).catch(() => undefined);
+
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: user.id,
+        category: 'order',
+        messageGroup: 'transactional',
+        notificationType: 'order_cancelled',
+        title: `Pesanan ${order.orderNumber} Dibatalkan`,
+        message: `Pesanan ${order.orderNumber} berhasil dibatalkan dan stok yang dicadangkan telah dikembalikan.`,
+        relatedEntityType: 'orders',
+        relatedRecordId: orderId,
+        priority: 'normal',
+        idempotencyKey: `order_cancelled_buyer:${orderId}`,
+        emailTemplateKey: 'order_status_update',
+        templateVariables: {
+          orderNumber: order.orderNumber,
+          status: 'cancelled',
+        },
+      });
+
+      if (order.fulfillmentPartnerId) {
+        const partnerOwners = await db
+          .select({ userId: partnerProfiles.userId })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, order.fulfillmentPartnerId))
+          .limit(1);
+        const partnerUserId = partnerOwners[0]?.userId;
+        if (partnerUserId && partnerUserId !== user.id) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: partnerUserId,
+            category: 'partner',
+            messageGroup: 'operational',
+            notificationType: 'partner_order_cancelled',
+            title: `Pesanan Mitra ${order.orderNumber} Dibatalkan`,
+            message: `Pembeli membatalkan pesanan ${order.orderNumber}. Stok reservasi telah dikembalikan.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'normal',
+            idempotencyKey: `partner_order_cancelled:${orderId}:${partnerUserId}`,
+          });
+        }
+      }
 
       return res.json({
         ok: true,
@@ -1272,6 +1394,71 @@ export function registerStage3Routes(app: Express) {
         ).catch(() => undefined);
       } else if (nextPaymentStatus === 'paid') {
         await evaluateAndRecordOrderCommissions(db, orderId, user.id).catch(() => undefined);
+      }
+
+      if (order.buyerUserId) {
+        if (nextPaymentStatus === 'paid') {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'payment_verified',
+            title: `Pembayaran Pesanan ${order.orderNumber} Terverifikasi`,
+            message: `Pembayaran sebesar ${order.totalAmount.toLocaleString('id-ID')} ${order.currency} untuk pesanan ${order.orderNumber} telah diverifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `pay_verified:${orderId}`,
+            emailTemplateKey: 'payment_confirmation',
+            whatsappTemplateKey: 'wa_payment_verified',
+            templateVariables: {
+              orderNumber: order.orderNumber,
+              amount: `Rp ${order.totalAmount.toLocaleString('id-ID')}`,
+              currency: order.currency,
+            },
+          });
+        } else if (nextPaymentStatus === 'refunded') {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'refund_completed',
+            title: `Pengembalian Dana ${order.orderNumber} Selesai`,
+            message: `Status pembayaran pesanan ${order.orderNumber} telah diperbarui menjadi refunded setelah verifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `refund_done:${orderId}`,
+            emailTemplateKey: 'order_status_update',
+            templateVariables: { orderNumber: order.orderNumber, status: 'refunded' },
+          });
+        }
+
+        if (nextOrderStatus && nextOrderStatus !== currentStatus) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'order',
+            messageGroup: 'transactional',
+            notificationType: `order_status_${nextOrderStatus}`,
+            title: `Status Pesanan ${order.orderNumber}: ${nextOrderStatus.toUpperCase()}`,
+            message: `Status pesanan ${order.orderNumber} diperbarui dari ${currentStatus} menjadi ${nextOrderStatus}.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: nextOrderStatus === 'shipped' || nextOrderStatus === 'completed' ? 'high' : 'normal',
+            idempotencyKey: `order_status:${orderId}:${nextOrderStatus}`,
+            emailTemplateKey: 'order_status_update',
+            whatsappTemplateKey:
+              nextOrderStatus === 'shipped'
+                ? 'wa_order_shipped'
+                : nextOrderStatus === 'completed'
+                  ? 'wa_order_completed'
+                  : null,
+            templateVariables: {
+              orderNumber: order.orderNumber,
+              status: nextOrderStatus,
+            },
+          });
+        }
       }
 
       return res.json({

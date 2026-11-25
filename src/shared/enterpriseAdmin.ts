@@ -20,10 +20,14 @@ export const ENTERPRISE_MODULES = [
   'returns',
   'commissions',
   'finance',
+  'reconciliation',
+  'bi_analytics',
   'reports',
   'roles',
   'audit_logs',
+  'activity_logs',
   'notifications',
+  'communications',
   'settings',
 ] as const;
 export type EnterpriseModuleKey = (typeof ENTERPRISE_MODULES)[number];
@@ -73,6 +77,13 @@ export const ENTERPRISE_MODULE_DEFINITIONS: ModuleDefinition[] = [
     group: 'DASHBOARD',
     description: 'Real-time enterprise KPIs, verified sales analytics, and priority alerts.',
     actions: ['view'],
+  },
+  {
+    key: 'bi_analytics',
+    label: 'Business Intelligence',
+    group: 'DASHBOARD',
+    description: 'Customer, Partner, Sales, Product, Inventory, and Commission & Wallet intelligence backed by Turso.',
+    actions: ['view', 'export'],
   },
   {
     key: 'users',
@@ -201,10 +212,17 @@ export const ENTERPRISE_MODULE_DEFINITIONS: ModuleDefinition[] = [
     actions: ['view', 'create', 'update', 'approve', 'reject', 'export', 'manage'],
   },
   {
+    key: 'reconciliation',
+    label: 'Pusat Rekonsiliasi Keuangan',
+    group: 'FINANCE & PERFORMANCE',
+    description: 'Pemeriksaan otomatis keterkaitan pesanan, pembayaran, komisi, dompet ledger, dan settlement.',
+    actions: ['view', 'create', 'update', 'approve', 'export'],
+  },
+  {
     key: 'reports',
     label: 'Reports & Analytics',
     group: 'FINANCE & PERFORMANCE',
-    description: 'Database-backed operational & sales reports with CSV export and print view.',
+    description: 'Database-backed operational & sales reports with CSV and PDF export.',
     actions: ['view', 'export'],
   },
   {
@@ -222,11 +240,25 @@ export const ENTERPRISE_MODULE_DEFINITIONS: ModuleDefinition[] = [
     actions: ['view', 'export'],
   },
   {
+    key: 'activity_logs',
+    label: 'Activity Monitoring',
+    group: 'SYSTEM MANAGEMENT',
+    description: 'Security & business activity log tracking logins, edits, exports, and integration actions.',
+    actions: ['view', 'export'],
+  },
+  {
     key: 'notifications',
     label: 'Notifications',
     group: 'SYSTEM MANAGEMENT',
-    description: 'Operational alerts for registrations, partner applications, orders, and low stock.',
+    description: 'Operational alerts and unified user notification center inbox.',
     actions: ['view', 'update'],
+  },
+  {
+    key: 'communications',
+    label: 'Communication Center',
+    group: 'SYSTEM MANAGEMENT',
+    description: 'Email/WhatsApp Business settings, templates, delivery logs, retry queue, consents, and Cloudinary media health.',
+    actions: ['view', 'create', 'update', 'manage'],
   },
   {
     key: 'settings',
@@ -247,6 +279,7 @@ export interface EnterpriseNavItem {
 
 export const ENTERPRISE_SIDEBAR_ITEMS: EnterpriseNavItem[] = [
   { id: 'overview', label: 'Overview', group: 'DASHBOARD', moduleKey: 'dashboard' },
+  { id: 'bi_analytics', label: 'Business Intelligence', group: 'DASHBOARD', moduleKey: 'bi_analytics' },
   { id: 'users', label: 'Users', group: 'GENERAL MANAGEMENT', moduleKey: 'users' },
   { id: 'customers', label: 'Customers', group: 'GENERAL MANAGEMENT', moduleKey: 'customers' },
   { id: 'partners', label: 'Partners', group: 'GENERAL MANAGEMENT', moduleKey: 'partners' },
@@ -267,10 +300,13 @@ export const ENTERPRISE_SIDEBAR_ITEMS: EnterpriseNavItem[] = [
   { id: 'partner_wallet', label: 'Dompet Mitra', group: 'FINANCE & PERFORMANCE', moduleKey: 'finance' },
   { id: 'finance', label: 'Ringkasan Keuangan', group: 'FINANCE & PERFORMANCE', moduleKey: 'finance' },
   { id: 'settlements', label: 'Settlement & Rekonsiliasi', group: 'FINANCE & PERFORMANCE', moduleKey: 'finance' },
+  { id: 'reconciliation', label: 'Pusat Rekonsiliasi', group: 'FINANCE & PERFORMANCE', moduleKey: 'reconciliation' },
   { id: 'reports', label: 'Reports & Analytics', group: 'FINANCE & PERFORMANCE', moduleKey: 'reports' },
   { id: 'roles', label: 'Roles & Permissions', group: 'SYSTEM MANAGEMENT', moduleKey: 'roles' },
   { id: 'audit_logs', label: 'Audit Trail', group: 'SYSTEM MANAGEMENT', moduleKey: 'audit_logs' },
+  { id: 'activity_logs', label: 'Activity Monitoring', group: 'SYSTEM MANAGEMENT', moduleKey: 'activity_logs' },
   { id: 'notifications', label: 'Notifications', group: 'SYSTEM MANAGEMENT', moduleKey: 'notifications' },
+  { id: 'communications', label: 'Communication Center', group: 'SYSTEM MANAGEMENT', moduleKey: 'communications' },
   { id: 'settings', label: 'System Settings', group: 'SYSTEM MANAGEMENT', moduleKey: 'settings' },
 ];
 
@@ -310,6 +346,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
     roleCode: 'inventory_manager',
     grants: [
       { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
       { moduleKey: 'products', actionKey: 'view' },
       { moduleKey: 'products', actionKey: 'create' },
       { moduleKey: 'products', actionKey: 'update' },
@@ -337,6 +374,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
     roleCode: 'warehouse_manager',
     grants: [
       { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
       { moduleKey: 'inventory', actionKey: 'view' },
       { moduleKey: 'inventory', actionKey: 'update' },
       { moduleKey: 'warehouses', actionKey: 'view', dataScope: 'org' },
@@ -349,6 +387,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'returns', actionKey: 'view' },
       { moduleKey: 'returns', actionKey: 'approve' },
       { moduleKey: 'returns', actionKey: 'reject' },
+      { moduleKey: 'reports', actionKey: 'view' },
       { moduleKey: 'notifications', actionKey: 'view' },
       { moduleKey: 'notifications', actionKey: 'update' },
     ],
@@ -357,6 +396,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
     roleCode: 'procurement_officer',
     grants: [
       { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
       { moduleKey: 'suppliers', actionKey: 'view' },
       { moduleKey: 'suppliers', actionKey: 'create' },
       { moduleKey: 'suppliers', actionKey: 'update' },
@@ -367,6 +407,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'purchase_orders', actionKey: 'manage' },
       { moduleKey: 'products', actionKey: 'view' },
       { moduleKey: 'warehouses', actionKey: 'view' },
+      { moduleKey: 'reports', actionKey: 'view' },
       { moduleKey: 'notifications', actionKey: 'view' },
       { moduleKey: 'notifications', actionKey: 'update' },
     ],
@@ -375,6 +416,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
     roleCode: 'order_manager',
     grants: [
       { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
       { moduleKey: 'orders', actionKey: 'view' },
       { moduleKey: 'orders', actionKey: 'update' },
       { moduleKey: 'orders', actionKey: 'manage' },
@@ -395,6 +437,8 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
     roleCode: 'finance_officer',
     grants: [
       { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'export' },
       { moduleKey: 'orders', actionKey: 'view' },
       { moduleKey: 'orders', actionKey: 'approve' }, // authorized to verify payments
       { moduleKey: 'finance', actionKey: 'view' },
@@ -409,6 +453,11 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'commissions', actionKey: 'approve' },
       { moduleKey: 'commissions', actionKey: 'reject' },
       { moduleKey: 'commissions', actionKey: 'export' },
+      { moduleKey: 'reconciliation', actionKey: 'view' },
+      { moduleKey: 'reconciliation', actionKey: 'create' },
+      { moduleKey: 'reconciliation', actionKey: 'update' },
+      { moduleKey: 'reconciliation', actionKey: 'approve' },
+      { moduleKey: 'reconciliation', actionKey: 'export' },
       { moduleKey: 'audit_logs', actionKey: 'view' },
       { moduleKey: 'reports', actionKey: 'view' },
       { moduleKey: 'reports', actionKey: 'export' },
@@ -420,6 +469,9 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
     roleCode: 'reporting_officer',
     grants: [
       { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'export' },
+      { moduleKey: 'reconciliation', actionKey: 'view' },
       { moduleKey: 'reports', actionKey: 'view' },
       { moduleKey: 'reports', actionKey: 'export' },
       { moduleKey: 'products', actionKey: 'view' },
@@ -430,6 +482,47 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'hubs', actionKey: 'view' },
       { moduleKey: 'resellers', actionKey: 'view' },
     ],
+  },
+  {
+    roleCode: 'director',
+    grants: [
+      { moduleKey: 'dashboard', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'view' },
+      { moduleKey: 'bi_analytics', actionKey: 'export' },
+      { moduleKey: 'reconciliation', actionKey: 'view' },
+      { moduleKey: 'reconciliation', actionKey: 'export' },
+      { moduleKey: 'reports', actionKey: 'view' },
+      { moduleKey: 'reports', actionKey: 'export' },
+      { moduleKey: 'customers', actionKey: 'view' },
+      { moduleKey: 'partners', actionKey: 'view' },
+      { moduleKey: 'distributors', actionKey: 'view' },
+      { moduleKey: 'hubs', actionKey: 'view' },
+      { moduleKey: 'resellers', actionKey: 'view' },
+      { moduleKey: 'suppliers', actionKey: 'view' },
+      { moduleKey: 'products', actionKey: 'view' },
+      { moduleKey: 'inventory', actionKey: 'view' },
+      { moduleKey: 'purchase_orders', actionKey: 'view' },
+      { moduleKey: 'orders', actionKey: 'view' },
+      { moduleKey: 'commissions', actionKey: 'view' },
+      { moduleKey: 'finance', actionKey: 'view' },
+      { moduleKey: 'audit_logs', actionKey: 'view' },
+      { moduleKey: 'activity_logs', actionKey: 'view' },
+      { moduleKey: 'notifications', actionKey: 'view' },
+      { moduleKey: 'communications', actionKey: 'view' },
+    ],
+  },
+  {
+    roleCode: 'ceo',
+    grants: ENTERPRISE_MODULE_DEFINITIONS.flatMap(
+      (m): Array<{ moduleKey: EnterpriseModuleKey; actionKey: EnterpriseActionKey; dataScope: DataScopeType }> => {
+        if (m.key === 'roles' || m.key === 'settings') {
+          return [{ moduleKey: m.key, actionKey: 'view', dataScope: 'all' }];
+        }
+        return m.actions
+          .filter((a) => a === 'view' || a === 'export' || a === 'approve' || a === 'reject')
+          .map((actionKey) => ({ moduleKey: m.key, actionKey, dataScope: 'all' }));
+      }
+    ),
   },
 ];
 
@@ -442,6 +535,8 @@ export function isEnterpriseConsoleRole(
   const allowed = new Set([
     'super_admin',
     'admin',
+    'ceo',
+    'director',
     'inventory_manager',
     'warehouse_manager',
     'procurement_officer',
@@ -910,16 +1005,21 @@ export function formatModuleLabel(
 ): string {
   if (lang === 'en') {
     const mapEn: Record<string, string> = {
+      bi_analytics: 'Business Intelligence',
+      reconciliation: 'Financial Reconciliation',
       commissions: 'Commission Management',
       partner_wallet: 'Partner Wallets',
       finance: 'Finance Summary',
       settlements: 'Settlement & Reconciliation',
+      activity_logs: 'Activity Monitoring',
+      communications: 'Communication Center',
     };
     return mapEn[idOrKey] ?? fallback;
   }
   const mapId: Record<string, string> = {
     overview: 'Ringkasan Eksekutif',
     dashboard: 'Ringkasan Eksekutif',
+    bi_analytics: 'Business Intelligence',
     users: 'Pengguna',
     customers: 'Pelanggan',
     partners: 'Mitra',
@@ -940,10 +1040,13 @@ export function formatModuleLabel(
     partner_wallet: 'Dompet Mitra',
     finance: 'Ringkasan Keuangan',
     settlements: 'Pencairan & Rekonsiliasi',
-    reports: 'Laporan & Analitik',
+    reconciliation: 'Pusat Rekonsiliasi Keuangan',
+    reports: 'Pusat Pelaporan Lanjutan',
     roles: 'Peran & Hak Akses',
     audit_logs: 'Jejak Audit',
-    notifications: 'Notifikasi',
+    activity_logs: 'Monitoring Aktivitas',
+    notifications: 'Pusat Notifikasi',
+    communications: 'Pusat Komunikasi & Integrasi',
     settings: 'Pengaturan Sistem',
   };
   return mapId[idOrKey] ?? fallback;
@@ -956,7 +1059,8 @@ export function formatModuleDescription(
 ): string {
   if (lang === 'en') return fallback;
   const mapId: Record<string, string> = {
-    dashboard: 'KPI perusahaan real-time, analitik penjualan terverifikasi, dan peringatan prioritas.',
+    dashboard: '17 KPI eksekutif terverifikasi, analitik penjualan, dan peringatan prioritas.',
+    bi_analytics: 'Analitik Pelanggan, Mitra, Penjualan, Produk, Persediaan, serta Komisi & Dompet Mitra berbasis database.',
     users: 'Direktori akun terpusat, aktivasi, penangguhan, dan pengaturan peran yang diizinkan.',
     customers: 'Profil pelanggan terdaftar, pencarian ID Member, atribusi referral, dan riwayat pesanan.',
     partners: 'Pengajuan kemitraan terpadu, proses peninjauan, dan riwayat persetujuan.',
@@ -975,10 +1079,13 @@ export function formatModuleDescription(
     returns: 'Pengajuan retur, pemeriksaan fisik barang, dan penentuan tindak lanjut stok.',
     commissions: 'Kebijakan komisi terverifikasi, antrean pemeriksaan, dan riwayat persetujuan (MLM dilarang).',
     finance: 'Dompet mitra berbasis ledger, penyesuaian saldo, persiapan pencairan, dan rekonsiliasi.',
-    reports: 'Laporan operasional & penjualan berbasis database dengan ekspor CSV dan tampilan cetak.',
+    reconciliation: 'Pemeriksaan otomatis 10 aturan ketidaksesuaian antar pesanan, pembayaran, komisi, ledger, dan settlement.',
+    reports: '17 laporan operasional & keuangan lengkap dengan filter terperinci, ekspor CSV aman, dan PDF resmi.',
     roles: 'Matriks kontrol akses (RBAC) terpusat di server berdasarkan modul, aksi, dan cakupan.',
     audit_logs: 'Catatan permanen aktivitas administrasi, katalog, inventaris, dan perubahan hak akses.',
-    notifications: 'Peringatan operasional untuk pendaftaran baru, pengajuan mitra, pesanan, dan stok menipis.',
+    activity_logs: 'Catatan pemantauan aktivitas keamanan, autentikasi, bisnis, ekspor laporan, dan integrasi.',
+    notifications: 'Pusat pemberitahuan resmi, filter kategori, status baca, dan preferensi notifikasi.',
+    communications: 'Konfigurasi Email/WhatsApp Business, template, antrean pengiriman, log retry, consent, & Cloudinary.',
     settings: 'Pengaturan terlindungi untuk profil perusahaan, katalog, pesanan, dan keamanan.',
   };
   return mapId[key] ?? fallback;

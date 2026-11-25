@@ -20,8 +20,10 @@ import {
   type PriceTierType,
 } from '../shared/operations';
 import { normalizeSlug } from './auth';
+import { uploadMediaAsset } from './cloudinaryService';
+import { recordActivityEvent } from './notificationEngine';
 import { requireCapability } from './rbac';
-import { type AuthedRequest, writeAuditLog } from './stage2Routes';
+import { type AuthedRequest, getRequestClientKey, writeAuditLog } from './stage2Routes';
 
 function detectImageExtension(buffer: Buffer): { ext: string; mime: string } | null {
   if (buffer.length < 12) return null;
@@ -725,21 +727,54 @@ export function registerPrompt4CatalogRoutes(app: Express) {
         });
       }
 
-      const uploadDir = path.resolve(process.cwd(), 'public', 'uploads', 'products');
-      if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-      }
-      const filename = `${crypto.randomUUID()}.${detected.ext}`;
-      const absPath = path.join(uploadDir, filename);
-      fs.writeFileSync(absPath, buf);
+      const db = getDb();
+      const actor = req.authUser!;
+      const result = await uploadMediaAsset({
+        db,
+        ownerUserId: actor.id,
+        dataUrlOrBase64,
+        originalFilename: typeof req.body?.originalFilename === 'string' ? req.body.originalFilename : `product.${detected.ext}`,
+        declaredMime: detected.mime,
+        entityType: 'product',
+        entityId: typeof req.body?.entityId === 'string' ? req.body.entityId : null,
+        allowLocalFallback: true,
+        localSubdir: 'products',
+      });
 
-      const publicUrl = `/uploads/products/${filename}`;
+      await recordActivityEvent(db, {
+        userId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.roleCode,
+        activityType: result.ok ? 'product_image_uploaded' : 'product_image_upload_failed',
+        category: 'media',
+        entityType: 'media_assets',
+        entityId: result.assetId ?? null,
+        result: result.ok ? 'success' : 'failure',
+        ipAddress: getRequestClientKey(req),
+        metadata: {
+          storageProvider: result.storageProvider,
+          mimeType: detected.mime,
+          bytes: buf.length,
+        },
+      });
+
+      if (!result.ok) {
+        return res.status(result.statusCode).json({
+          ok: false,
+          message: result.message,
+        });
+      }
+
       return res.status(201).json({
         ok: true,
-        imageUrl: publicUrl,
-        storagePath: publicUrl,
-        mimeType: detected.mime,
-        fileSizeBytes: buf.length,
+        imageUrl: result.imageUrl,
+        secureUrl: result.secureUrl,
+        storageProvider: result.storageProvider,
+        cloudinaryConfigured: result.cloudinaryConfigured,
+        storagePath: result.storagePath,
+        mimeType: result.mimeType,
+        fileSizeBytes: result.fileSizeBytes,
+        assetId: result.assetId,
       });
     }
   );

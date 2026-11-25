@@ -64,9 +64,51 @@ import {
 } from './stage2Routes';
 import { emitAdminNotification } from './enterpriseNotifications';
 import {
+  createAndQueueBusinessNotification,
+  notifyAdminsDirectInAppOnly,
+} from './notificationEngine';
+import {
   cancelOrReverseOrderCommissions,
   evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
+
+async function resolveWarehousePartnerUserMap(
+  db: DbInstance,
+  warehouseIds: string[]
+): Promise<Map<string, { warehouseName: string; partnerUserId: string | null }>> {
+  const uniqueIds = [...new Set(warehouseIds.filter(Boolean))];
+  const map = new Map<string, { warehouseName: string; partnerUserId: string | null }>();
+  if (uniqueIds.length === 0) return map;
+
+  const whRows = await db
+    .select({
+      id: warehouses.id,
+      name: warehouses.name,
+      partnerProfileId: warehouses.partnerProfileId,
+    })
+    .from(warehouses)
+    .where(inArray(warehouses.id, uniqueIds));
+
+  const partnerIds = whRows.map((w) => w.partnerProfileId).filter((id): id is string => Boolean(id));
+  const partnerUserByProfile = new Map<string, string>();
+  if (partnerIds.length > 0) {
+    const pRows = await db
+      .select({ id: partnerProfiles.id, userId: partnerProfiles.userId })
+      .from(partnerProfiles)
+      .where(inArray(partnerProfiles.id, partnerIds));
+    for (const p of pRows) {
+      partnerUserByProfile.set(p.id, p.userId);
+    }
+  }
+
+  for (const w of whRows) {
+    map.set(w.id, {
+      warehouseName: w.name,
+      partnerUserId: w.partnerProfileId ? partnerUserByProfile.get(w.partnerProfileId) ?? null : null,
+    });
+  }
+  return map;
+}
 
 async function upsertBalanceAndSyncLegacyStock(
   tx: Parameters<Parameters<DbInstance['transaction']>[0]>[0],
@@ -797,15 +839,43 @@ export function registerPrompt4OperationsRoutes(app: Express) {
       });
 
       if (Number(resultSnapshot.afterAvailable ?? 0) <= 10) {
+        const isOut = Number(resultSnapshot.afterAvailable ?? 0) === 0;
         await emitAdminNotification(db, {
           category: 'low_stock',
           title: 'Low Stock Alert Triggered',
           message: `Inventory for product ${productId} at warehouse ${warehouseId} reached ${resultSnapshot.afterAvailable} unit(s) after ${movementType}.`,
-          severity: Number(resultSnapshot.afterAvailable ?? 0) === 0 ? 'critical' : 'warning',
+          severity: isOut ? 'critical' : 'warning',
           targetEntity: 'inventory_balances',
           targetId: productId,
           createdByUserId: actor.id,
         });
+
+        const whMap = await resolveWarehousePartnerUserMap(db, [warehouseId]);
+        const whInfo = whMap.get(warehouseId);
+        await notifyAdminsDirectInAppOnly(db, {
+          category: 'inventory',
+          notificationType: isOut ? 'stock_out_alert' : 'low_stock_alert',
+          title: isOut ? 'Stok Habis di Gudang' : 'Peringatan Stok Rendah',
+          message: `Stok produk ${productId} pada ${whInfo?.warehouseName || warehouseId} tersisa ${resultSnapshot.afterAvailable} unit.`,
+          relatedEntityType: 'inventory_balances',
+          relatedRecordId: productId,
+          priority: isOut ? 'urgent' : 'high',
+          roleCodes: ['super_admin', 'admin', 'operations_manager', 'warehouse_manager'],
+        });
+
+        if (whInfo?.partnerUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: whInfo.partnerUserId,
+            category: 'inventory',
+            messageGroup: 'operational',
+            notificationType: isOut ? 'stock_out_alert' : 'low_stock_alert',
+            title: isOut ? 'Stok Habis pada Lokasi Anda' : 'Stok Menipis pada Lokasi Anda',
+            message: `Stok produk ${productId} di ${whInfo.warehouseName} tinggal ${resultSnapshot.afterAvailable} unit.`,
+            relatedEntityType: 'inventory_balances',
+            relatedRecordId: productId,
+            priority: isOut ? 'urgent' : 'high',
+          });
+        }
       }
 
       return res.json({ ok: true, ...resultSnapshot, message: 'Inventory adjustment recorded cleanly.' });
@@ -952,6 +1022,27 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         targetWarehouseId,
       });
 
+      const whMap = await resolveWarehousePartnerUserMap(db, [sourceWarehouseId, targetWarehouseId]);
+      const notifiedUsers = new Set<string>();
+      for (const whId of [sourceWarehouseId, targetWarehouseId]) {
+        const info = whMap.get(whId);
+        if (info?.partnerUserId && !notifiedUsers.has(info.partnerUserId)) {
+          notifiedUsers.add(info.partnerUserId);
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: info.partnerUserId,
+            category: 'inventory',
+            messageGroup: 'operational',
+            notificationType: 'stock_transfer_requested',
+            title: `Permintaan Transfer Stok ${transferNumber}`,
+            message: `Transfer stok ${transferNumber} (${whMap.get(sourceWarehouseId)?.warehouseName || sourceWarehouseId} -> ${whMap.get(targetWarehouseId)?.warehouseName || targetWarehouseId}) telah dibuat.`,
+            relatedEntityType: 'stock_transfers',
+            relatedRecordId: transferId,
+            priority: 'normal',
+            idempotencyKey: `tr_req:${transferId}:${info.partnerUserId}`,
+          });
+        }
+      }
+
       return res.status(201).json({ ok: true, id: transferId, transferNumber, message: `Transfer ${transferNumber} requested.` });
     } catch (err) {
       return res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to request transfer.' });
@@ -1074,6 +1165,28 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         fromStatus: current,
         toStatus: nextStatus,
       });
+
+      const whMap = await resolveWarehousePartnerUserMap(db, [tr.sourceWarehouseId, tr.targetWarehouseId]);
+      const notifiedUsers = new Set<string>();
+      for (const whId of [tr.sourceWarehouseId, tr.targetWarehouseId]) {
+        const info = whMap.get(whId);
+        if (info?.partnerUserId && !notifiedUsers.has(info.partnerUserId)) {
+          notifiedUsers.add(info.partnerUserId);
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: info.partnerUserId,
+            category: 'inventory',
+            messageGroup: 'operational',
+            notificationType: `stock_transfer_${nextStatus}`,
+            title: `Transfer Stok ${tr.transferNumber}: ${nextStatus.toUpperCase()}`,
+            message: `Status transfer stok ${tr.transferNumber} berubah dari ${current} menjadi ${nextStatus}.`,
+            relatedEntityType: 'stock_transfers',
+            relatedRecordId: id,
+            priority: nextStatus === 'dispatched' || nextStatus === 'completed' ? 'high' : 'normal',
+            idempotencyKey: `tr_status:${id}:${nextStatus}:${info.partnerUserId}`,
+          });
+        }
+      }
+
       return res.json({ ok: true, message: `Transfer ${tr.transferNumber} updated to ${nextStatus}.` });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to transition stock transfer.';
@@ -1275,6 +1388,23 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         createdByUserId: actor.id,
       });
 
+      const whMap = await resolveWarehousePartnerUserMap(db, [po.targetWarehouseId]);
+      const targetOwner = whMap.get(po.targetWarehouseId)?.partnerUserId;
+      if (targetOwner) {
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: targetOwner,
+          category: 'inventory',
+          messageGroup: 'operational',
+          notificationType: `po_${nextStatus}`,
+          title: `Purchase Order ${po.poNumber}: ${nextStatus.toUpperCase()}`,
+          message: `PO ${po.poNumber} berubah status dari ${current} menjadi ${nextStatus}.`,
+          relatedEntityType: 'purchase_orders',
+          relatedRecordId: id,
+          priority: 'normal',
+          idempotencyKey: `po_status:${id}:${nextStatus}:${targetOwner}`,
+        });
+      }
+
       return res.json({ ok: true, message: `PO ${po.poNumber} transitioned to ${nextStatus}.` });
     } catch (err) {
       return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to update PO.' });
@@ -1413,6 +1543,23 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         poNumber: po.poNumber,
         receiptNumber,
       });
+
+      const whMap = await resolveWarehousePartnerUserMap(db, [po.targetWarehouseId]);
+      const targetInfo = whMap.get(po.targetWarehouseId);
+      if (targetInfo?.partnerUserId) {
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: targetInfo.partnerUserId,
+          category: 'inventory',
+          messageGroup: 'operational',
+          notificationType: 'goods_receipt_recorded',
+          title: `Penerimaan Stok ${receiptNumber} Selesai`,
+          message: `Penerimaan barang ${receiptNumber} untuk PO ${po.poNumber} di ${targetInfo.warehouseName} telah diposting ke stok.`,
+          relatedEntityType: 'goods_receipts',
+          relatedRecordId: receiptId,
+          priority: 'normal',
+          idempotencyKey: `grn:${receiptId}:${targetInfo.partnerUserId}`,
+        });
+      }
 
       return res.status(201).json({ ok: true, id: receiptId, receiptNumber, message: `Goods receipt ${receiptNumber} posted to inventory.` });
     } catch (err) {
@@ -1678,6 +1825,68 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         ).catch(() => undefined);
       } else if (nextPaymentStatus === 'paid') {
         await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => undefined);
+      }
+
+      if (order.buyerUserId) {
+        if (nextPaymentStatus === 'paid') {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'payment_verified',
+            title: `Pembayaran Pesanan ${order.orderNumber} Terverifikasi`,
+            message: `Pembayaran sebesar Rp ${order.totalAmount.toLocaleString('id-ID')} untuk pesanan ${order.orderNumber} telah diverifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `pay_verified:${orderId}`,
+            emailTemplateKey: 'payment_confirmation',
+            whatsappTemplateKey: 'wa_payment_verified',
+            templateVariables: {
+              orderNumber: order.orderNumber,
+              amount: `Rp ${order.totalAmount.toLocaleString('id-ID')}`,
+              currency: order.currency,
+            },
+          });
+        } else if (nextPaymentStatus === 'refunded') {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'refund_completed',
+            title: `Pengembalian Dana ${order.orderNumber} Selesai`,
+            message: `Pengembalian dana untuk pesanan ${order.orderNumber} telah selesai diproses setelah verifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `refund_done:${orderId}`,
+            emailTemplateKey: 'order_status_update',
+            templateVariables: { orderNumber: order.orderNumber, status: 'refunded' },
+          });
+        }
+
+        if (nextOrderStatus && nextOrderStatus !== currentStatus) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'order',
+            messageGroup: 'transactional',
+            notificationType: `order_status_${nextOrderStatus}`,
+            title: `Status Pesanan ${order.orderNumber}: ${nextOrderStatus.toUpperCase()}`,
+            message: `Pesanan ${order.orderNumber} diperbarui ke status ${nextOrderStatus}.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: nextOrderStatus === 'shipped' || nextOrderStatus === 'completed' ? 'high' : 'normal',
+            idempotencyKey: `order_status:${orderId}:${nextOrderStatus}`,
+            emailTemplateKey: 'order_status_update',
+            whatsappTemplateKey:
+              nextOrderStatus === 'shipped'
+                ? 'wa_order_shipped'
+                : nextOrderStatus === 'completed'
+                  ? 'wa_order_completed'
+                  : null,
+            templateVariables: { orderNumber: order.orderNumber, status: nextOrderStatus },
+          });
+        }
       }
 
       return res.json({ ok: true, message: `Order ${order.orderNumber} updated.` });
@@ -1955,6 +2164,32 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         });
       });
 
+      if (order.buyerUserId) {
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: order.buyerUserId,
+          category: 'order',
+          messageGroup: 'transactional',
+          notificationType: 'return_requested',
+          title: `Pengajuan Pengembalian ${returnNumber} Diproses`,
+          message: `Pengajuan pengembalian untuk pesanan ${order.orderNumber} (${returnNumber}) telah diterima untuk inspeksi gudang.`,
+          relatedEntityType: 'returns',
+          relatedRecordId: returnId,
+          priority: 'normal',
+          idempotencyKey: `return_req:${returnId}:${order.buyerUserId}`,
+        });
+      }
+
+      await notifyAdminsDirectInAppOnly(db, {
+        category: 'order',
+        notificationType: 'return_requested',
+        title: `Pengajuan Retur Baru (${returnNumber})`,
+        message: `Retur ${returnNumber} untuk pesanan ${order.orderNumber} menunggu inspeksi gudang.`,
+        relatedEntityType: 'returns',
+        relatedRecordId: returnId,
+        priority: 'normal',
+        roleCodes: ['super_admin', 'admin', 'warehouse_manager', 'operations_manager'],
+      });
+
       return res.status(201).json({ ok: true, id: returnId, returnNumber, message: `Return ${returnNumber} submitted for warehouse inspection.` });
     } catch (err) {
       return res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to submit return.' });
@@ -2062,6 +2297,33 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           actor.id,
           `Retur ${ret.returnNumber} disetujui (${nextStatus})`
         ).catch(() => undefined);
+      }
+
+      const retOrderRows = await db
+        .select({ buyerUserId: orders.buyerUserId, orderNumber: orders.orderNumber })
+        .from(orders)
+        .where(eq(orders.id, ret.orderId))
+        .limit(1);
+      const retBuyerId = retOrderRows[0]?.buyerUserId;
+      const retOrderNum = retOrderRows[0]?.orderNumber ?? ret.orderId;
+      if (retBuyerId) {
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: retBuyerId,
+          category: 'order',
+          messageGroup: 'transactional',
+          notificationType: `return_${nextStatus}`,
+          title: `Pembaruan Retur ${ret.returnNumber}`,
+          message:
+            nextStatus === 'approved_restock' || nextStatus === 'approved_damaged'
+              ? `Pengembalian ${ret.returnNumber} untuk pesanan ${retOrderNum} telah disetujui dan diteruskan ke Finance untuk proses refund.`
+              : `Status pengembalian ${ret.returnNumber} (pesanan ${retOrderNum}) diperbarui menjadi ${nextStatus}.`,
+          relatedEntityType: 'returns',
+          relatedRecordId: id,
+          priority: 'high',
+          idempotencyKey: `return_inspected:${id}:${nextStatus}`,
+          emailTemplateKey: 'order_status_update',
+          templateVariables: { orderNumber: retOrderNum, status: `retur_${nextStatus}` },
+        });
       }
 
       return res.json({ ok: true, message: `Return ${ret.returnNumber} updated to ${nextStatus}.` });

@@ -38,6 +38,7 @@ import {
 } from '../shared/commissionWallet';
 import { buildSafeCsvContent, evaluatePermissionFromGrants, isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
 import { emitAdminNotification } from './enterpriseNotifications';
+import { createAndQueueBusinessNotification } from './notificationEngine';
 import {
   requireAuth,
   requireSameOriginForCookieMutation,
@@ -479,6 +480,27 @@ export async function evaluateAndRecordOrderCommissions(
           eligibleBaseAmount: decision.eligibleBaseAmount,
         },
       });
+
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: cand.partnerUserId,
+        category: 'finance',
+        messageGroup: 'transactional',
+        notificationType: 'commission_recorded',
+        title: `Komisi ${commNumber} Tercatat (${order.orderNumber})`,
+        message: `Komisi senilai Rp ${decision.commissionAmount.toLocaleString('id-ID')} dari pesanan ${order.orderNumber} tercatat berdasarkan kebijakan ${pol.code} (menunggu peninjauan).`,
+        relatedEntityType: 'commission_records',
+        relatedRecordId: commId,
+        priority: 'normal',
+        idempotencyKey: `comm_rec:${commId}:${cand.partnerUserId}`,
+        emailTemplateKey: 'commission_status',
+        whatsappTemplateKey: 'wa_commission_recorded',
+        templateVariables: {
+          commissionNumber: commNumber,
+          orderNumber: order.orderNumber,
+          amount: `Rp ${decision.commissionAmount.toLocaleString('id-ID')}`,
+          status: 'pending_review',
+        },
+      });
     }
   }
 
@@ -549,6 +571,25 @@ export async function cancelOrReverseOrderCommissions(
         currency: comm.currency,
         details: { commissionNumber: comm.commissionNumber, orderId, reason },
       });
+
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: comm.partnerUserId,
+        category: 'finance',
+        messageGroup: 'transactional',
+        notificationType: 'commission_cancelled',
+        title: `Komisi ${comm.commissionNumber} Dibatalkan`,
+        message: `Komisi ${comm.commissionNumber} dibatalkan karena: ${reason}.`,
+        relatedEntityType: 'commission_records',
+        relatedRecordId: comm.id,
+        priority: 'normal',
+        idempotencyKey: `comm_cancel:${comm.id}`,
+        emailTemplateKey: 'commission_status',
+        templateVariables: {
+          commissionNumber: comm.commissionNumber,
+          amount: `Rp ${comm.commissionAmount.toLocaleString('id-ID')}`,
+          status: 'cancelled',
+        },
+      });
     } else if (comm.status === 'credited') {
       await db.transaction(async (tx) => {
         const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
@@ -603,6 +644,25 @@ export async function cancelOrReverseOrderCommissions(
         amount: comm.commissionAmount,
         currency: comm.currency,
         details: { commissionNumber: comm.commissionNumber, orderId, reason },
+      });
+
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: comm.partnerUserId,
+        category: 'finance',
+        messageGroup: 'transactional',
+        notificationType: 'commission_reversed',
+        title: `Komisi ${comm.commissionNumber} Dibalikkan`,
+        message: `Komisi ${comm.commissionNumber} sebesar Rp ${comm.commissionAmount.toLocaleString('id-ID')} dibalikkan karena: ${reason}.`,
+        relatedEntityType: 'commission_records',
+        relatedRecordId: comm.id,
+        priority: 'high',
+        idempotencyKey: `comm_rev_order:${comm.id}`,
+        emailTemplateKey: 'commission_status',
+        templateVariables: {
+          commissionNumber: comm.commissionNumber,
+          amount: `Rp ${comm.commissionAmount.toLocaleString('id-ID')}`,
+          status: 'reversed',
+        },
       });
     }
   }
@@ -1440,6 +1500,25 @@ export function registerPrompt6FinanceRoutes(app: Express) {
             details: { commissionNumber: comm.commissionNumber, notes },
           });
 
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: comm.partnerUserId,
+            category: 'finance',
+            messageGroup: 'transactional',
+            notificationType: 'commission_approved',
+            title: `Komisi ${comm.commissionNumber} Disetujui & Dikreditkan`,
+            message: `Komisi sebesar Rp ${comm.commissionAmount.toLocaleString('id-ID')} (${comm.commissionNumber}) telah disetujui dan dikreditkan ke saldo Dompet Mitra Anda.`,
+            relatedEntityType: 'commission_records',
+            relatedRecordId: comm.id,
+            priority: 'high',
+            idempotencyKey: `comm_approved:${comm.id}`,
+            emailTemplateKey: 'commission_status',
+            templateVariables: {
+              commissionNumber: comm.commissionNumber,
+              amount: `Rp ${comm.commissionAmount.toLocaleString('id-ID')}`,
+              status: 'credited',
+            },
+          });
+
           return res.json({
             ok: true,
             status: 'credited',
@@ -1495,6 +1574,25 @@ export function registerPrompt6FinanceRoutes(app: Express) {
             amount: comm.commissionAmount,
             currency: comm.currency,
             details: { commissionNumber: comm.commissionNumber, notes },
+          });
+
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: comm.partnerUserId,
+            category: 'finance',
+            messageGroup: 'transactional',
+            notificationType: 'commission_rejected',
+            title: `Komisi ${comm.commissionNumber} Ditolak`,
+            message: `Komisi ${comm.commissionNumber} ditolak${notes ? `: ${notes}` : '.'}`,
+            relatedEntityType: 'commission_records',
+            relatedRecordId: comm.id,
+            priority: 'normal',
+            idempotencyKey: `comm_rejected:${comm.id}`,
+            emailTemplateKey: 'commission_status',
+            templateVariables: {
+              commissionNumber: comm.commissionNumber,
+              amount: `Rp ${comm.commissionAmount.toLocaleString('id-ID')}`,
+              status: 'rejected',
+            },
           });
 
           return res.json({ ok: true, status: 'rejected', message: `Komisi ${comm.commissionNumber} ditolak.` });
@@ -1567,6 +1665,25 @@ export function registerPrompt6FinanceRoutes(app: Express) {
           amount: comm.commissionAmount,
           currency: comm.currency,
           details: { commissionNumber: comm.commissionNumber, notes },
+        });
+
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: comm.partnerUserId,
+          category: 'finance',
+          messageGroup: 'transactional',
+          notificationType: 'commission_reversed',
+          title: `Pembalikan Komisi ${comm.commissionNumber}`,
+          message: `Komisi ${comm.commissionNumber} sebesar Rp ${comm.commissionAmount.toLocaleString('id-ID')} dibalikkan di ledger dompet: ${notes}.`,
+          relatedEntityType: 'commission_records',
+          relatedRecordId: comm.id,
+          priority: 'high',
+          idempotencyKey: `comm_reversed:${comm.id}`,
+          emailTemplateKey: 'commission_status',
+          templateVariables: {
+            commissionNumber: comm.commissionNumber,
+            amount: `Rp ${comm.commissionAmount.toLocaleString('id-ID')}`,
+            status: 'reversed',
+          },
         });
 
         return res.json({ ok: true, status: 'reversed', message: `Komisi ${comm.commissionNumber} dibalikkan di ledger.` });
@@ -1992,6 +2109,19 @@ export function registerPrompt6FinanceRoutes(app: Express) {
           details: { adjustmentNumber: adj.adjustmentNumber, adjustmentType: adj.adjustmentType },
         });
 
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: wallet.userId,
+          category: 'finance',
+          messageGroup: 'transactional',
+          notificationType: 'wallet_ledger_updated',
+          title: `Pembaruan Saldo Dompet (${adj.adjustmentNumber})`,
+          message: `Penyesuaian ${adj.adjustmentType === 'credit' ? 'kredit' : 'debit'} sebesar Rp ${adj.amount.toLocaleString('id-ID')} telah dicatat pada buku besar Dompet Mitra Anda.`,
+          relatedEntityType: 'wallet_adjustments',
+          relatedRecordId: id,
+          priority: 'normal',
+          idempotencyKey: `wallet_adj:${id}`,
+        });
+
         return res.json({
           ok: true,
           status: 'applied',
@@ -2176,6 +2306,26 @@ export function registerPrompt6FinanceRoutes(app: Express) {
           amount: totalAmount,
           currency: wallet.currency,
           details: { batchNumber, submitImmediately },
+        });
+
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: wallet.userId,
+          category: 'finance',
+          messageGroup: 'transactional',
+          notificationType: 'settlement_created',
+          title: `Batch Settlement ${batchNumber} Dibuat`,
+          message: `Batch settlement ${batchNumber} senilai Rp ${totalAmount.toLocaleString('id-ID')} (${payoutChannelLabel}) dibuat dengan status ${submitImmediately ? 'PENDING_APPROVAL' : 'DRAFT'}.`,
+          relatedEntityType: 'settlement_batches',
+          relatedRecordId: batchId,
+          priority: 'normal',
+          idempotencyKey: `stl_created:${batchId}`,
+          emailTemplateKey: 'settlement_status',
+          whatsappTemplateKey: 'wa_settlement_status',
+          templateVariables: {
+            batchNumber,
+            amount: `Rp ${totalAmount.toLocaleString('id-ID')}`,
+            status: submitImmediately ? 'PENDING_APPROVAL' : 'DRAFT',
+          },
         });
 
         return res.status(201).json({
@@ -2399,6 +2549,26 @@ export function registerPrompt6FinanceRoutes(app: Express) {
           amount: batch.totalAmount,
           currency: batch.currency,
           details: { batchNumber: batch.batchNumber, fromStatus, toStatus, externalReference, reason },
+        });
+
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: wallet.userId,
+          category: 'finance',
+          messageGroup: 'transactional',
+          notificationType: `settlement_${toStatus.toLowerCase()}`,
+          title: `Status Settlement ${batch.batchNumber}: ${toStatus}`,
+          message: `Status settlement ${batch.batchNumber} senilai Rp ${batch.totalAmount.toLocaleString('id-ID')} diperbarui dari ${fromStatus} menjadi ${toStatus}.`,
+          relatedEntityType: 'settlement_batches',
+          relatedRecordId: id,
+          priority: toStatus === 'PAID' || toStatus === 'FAILED' ? 'high' : 'normal',
+          idempotencyKey: `stl_status:${id}:${toStatus}`,
+          emailTemplateKey: 'settlement_status',
+          whatsappTemplateKey: 'wa_settlement_status',
+          templateVariables: {
+            batchNumber: batch.batchNumber,
+            amount: `Rp ${batch.totalAmount.toLocaleString('id-ID')}`,
+            status: toStatus,
+          },
         });
 
         return res.json({

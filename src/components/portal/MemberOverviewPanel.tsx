@@ -1,4 +1,4 @@
-import { Check, Copy, KeyRound, MapPin, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { Camera, Check, Copy, KeyRound, MapPin, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   formatAccountStatusLabel,
@@ -49,6 +49,7 @@ export function MemberOverviewPanel({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
   // Password Change State
@@ -116,6 +117,81 @@ export function MemberOverviewPanel({
       });
     } finally {
       setProfileSaving(false);
+    }
+  };
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAvatarUploading(true);
+    setProfileFeedback(null);
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error(bi('Gagal membaca berkas foto.', 'Unable to read photo file.')));
+        reader.readAsDataURL(file);
+      });
+
+      const uploadRes = await apiFetch('/api/media/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          dataUrl,
+          originalFilename: file.name,
+          mimeType: file.type,
+          entityType: 'profile',
+          entityId: user.id,
+          allowLocalFallback: true,
+        }),
+      });
+      const uploadData = await uploadRes.json();
+      if (!uploadRes.ok || !uploadData.secureUrl) {
+        setProfileFeedback({
+          type: 'error',
+          message: uploadData.message ?? bi('Unggahan foto profil gagal.', 'Profile photo upload failed.'),
+        });
+        return;
+      }
+
+      const patchRes = await apiFetch('/api/portal/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          fullName,
+          phoneWhatsapp,
+          preferredCity,
+          notes,
+          profilePhotoUrl: uploadData.secureUrl,
+        }),
+      });
+      const patchData = await patchRes.json();
+      if (patchRes.ok && patchData.user) {
+        onUserUpdated(patchData.user);
+        setProfileFeedback({
+          type: 'success',
+          message:
+            uploadData.storageProvider === 'cloudinary'
+              ? bi('Foto profil berhasil diunggah ke Cloudinary.', 'Profile photo uploaded to Cloudinary.')
+              : bi('Foto profil berhasil disimpan.', 'Profile photo saved.'),
+        });
+      } else {
+        setProfileFeedback({
+          type: 'error',
+          message: patchData.message ?? bi('Gagal menautkan foto profil.', 'Unable to save profile photo.'),
+        });
+      }
+    } catch {
+      setProfileFeedback({
+        type: 'error',
+        message: bi('Terjadi gangguan saat mengunggah foto profil.', 'Network error uploading profile photo.'),
+      });
+    } finally {
+      setAvatarUploading(false);
+      e.target.value = '';
     }
   };
 
@@ -325,17 +401,53 @@ export function MemberOverviewPanel({
 
       {/* Profile Settings */}
       <Card padding="lg" className="no-print">
-        <h2 className="font-display text-lg font-bold text-[#17211B]">
-          {bi('Informasi Profil Member', 'Member Profile Information')}
-        </h2>
-        <p className="mt-1 text-xs text-[#5A695E]">
-          {bi('Masuk sebagai', 'Signed in as')}{' '}
-          <span className="font-medium text-[#17211B]">{user.email}</span>
-          {' · '}
-          Member ID{' '}
-          <span className="font-mono font-semibold text-[#28643B]">{user.memberId}</span>{' '}
-          ({bi('baca-saja', 'read-only')})
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border border-[#DCE8D0] bg-[#DDF2C5] flex items-center justify-center">
+              {user.profilePhotoUrl ? (
+                <img
+                  src={user.profilePhotoUrl}
+                  alt={user.fullName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="font-display text-lg font-bold text-[#28643B]">
+                  {user.fullName.charAt(0).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#17211B]">
+                {bi('Informasi Profil Member', 'Member Profile Information')}
+              </h2>
+              <p className="mt-0.5 text-xs text-[#5A695E]">
+                {bi('Masuk sebagai', 'Signed in as')}{' '}
+                <span className="font-medium text-[#17211B]">{user.email}</span>
+                {' · '}
+                Member ID{' '}
+                <span className="font-mono font-semibold text-[#28643B]">{user.memberId}</span>{' '}
+                ({bi('baca-saja', 'read-only')})
+              </p>
+            </div>
+          </div>
+
+          <label className="inline-flex h-9 items-center gap-2 rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 text-xs font-semibold text-[#28643B] hover:bg-[#DDF2C5] cursor-pointer">
+            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {avatarUploading
+                ? bi('Mengunggah...', 'Uploading...')
+                : bi('Ganti Foto Profil', 'Upload Profile Photo')}
+            </span>
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              disabled={avatarUploading}
+              onChange={handleAvatarUpload}
+              className="sr-only"
+              data-testid="member-avatar-input"
+            />
+          </label>
+        </div>
 
         <form onSubmit={handleSaveProfile} className="mt-5 grid gap-4 sm:grid-cols-2">
           <TextField

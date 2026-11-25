@@ -1,4 +1,4 @@
-import { Globe, Menu, ShieldCheck, ShoppingBag, X } from 'lucide-react';
+import { Bell, Globe, Menu, ShieldCheck, ShoppingBag, X } from 'lucide-react';
 import type { AppRoute, AuthenticatedUser } from '../../shared/ecosystem';
 import { isEnterpriseConsoleRole } from '../../shared/enterpriseAdmin';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
@@ -10,9 +10,11 @@ interface HeaderProps {
   activeRoute: AppRoute;
   authUser: AuthenticatedUser | null;
   cartCount: number;
+  unreadNotifCount?: number;
   language: LanguageCode;
   onChangeLanguage: (lang: LanguageCode) => void;
   onNavigate: (route: AppRoute) => void;
+  onOpenNotifications?: () => void;
   onOpenCart: () => void;
   onLogout: () => void;
   mobileMenuOpen: boolean;
@@ -23,9 +25,11 @@ export function Header({
   activeRoute,
   authUser,
   cartCount,
+  unreadNotifCount = 0,
   language,
   onChangeLanguage,
   onNavigate,
+  onOpenNotifications,
   onOpenCart,
   onLogout,
   mobileMenuOpen,
@@ -161,6 +165,24 @@ export function Header({
 
           {authUser ? (
             <>
+              <button
+                type="button"
+                onClick={onOpenNotifications}
+                data-testid="header-notif-bell"
+                aria-label={
+                  language === 'id'
+                    ? `Pusat Notifikasi (${unreadNotifCount} belum dibaca)`
+                    : `Notification Center (${unreadNotifCount} unread)`
+                }
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-[11px] border border-[#DCE8D0] bg-[#FFFFFF] text-[#28643B] hover:bg-[#DDF2C5] transition-colors cursor-pointer"
+              >
+                <Bell className="h-4 w-4" aria-hidden="true" />
+                {unreadNotifCount > 0 ? (
+                  <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#28643B] px-1 text-[10px] font-bold tabular-nums text-[#A8D92F]">
+                    {unreadNotifCount}
+                  </span>
+                ) : null}
+              </button>
               {isEnterpriseConsoleRole(authUser.roleCode, authUser.secondaryRoles) ? (
                 <button
                   type="button"
@@ -240,6 +262,25 @@ export function Header({
             <ShoppingBag className="h-4 w-4" aria-hidden="true" />
             <span className="tabular-nums">{cartCount}</span>
           </button>
+          {authUser ? (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              aria-label={
+                language === 'id'
+                  ? `Pusat Notifikasi (${unreadNotifCount} belum dibaca)`
+                  : `Notification Center (${unreadNotifCount} unread)`
+              }
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] text-[#28643B] hover:bg-[#DDF2C5] cursor-pointer"
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              {unreadNotifCount > 0 ? (
+                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#28643B] px-1 text-[10px] font-bold text-[#A8D92F]">
+                  {unreadNotifCount}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onToggleMobileMenu}
@@ -266,9 +307,14 @@ export function Header({
           activeRoute={activeRoute}
           authUser={authUser}
           cartCount={cartCount}
+          unreadNotifCount={unreadNotifCount}
           language={language}
           onChangeLanguage={onChangeLanguage}
           onSelect={handleSelect}
+          onOpenNotifications={() => {
+            onOpenNotifications?.();
+            onToggleMobileMenu();
+          }}
           onOpenCart={onOpenCart}
           onLogout={onLogout}
         />

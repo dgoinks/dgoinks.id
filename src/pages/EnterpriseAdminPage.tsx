@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -29,11 +30,15 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { AdminActivityLogsView } from '../components/admin/AdminActivityLogsView';
+import { AdminBiAnalyticsView } from '../components/admin/AdminBiAnalyticsView';
+import { AdminCommunicationCenterView } from '../components/admin/AdminCommunicationCenterView';
 import { AdminGovernanceSystemView } from '../components/admin/AdminGovernanceSystemView';
 import { AdminOrdersView } from '../components/admin/AdminOrdersView';
 import { AdminOverviewView } from '../components/admin/AdminOverviewView';
 import { AdminPartnersNetworkView } from '../components/admin/AdminPartnersNetworkView';
 import { AdminPrompt6FinanceConsole } from '../components/admin/AdminPrompt6FinanceConsole';
+import { AdminReconciliationView } from '../components/admin/AdminReconciliationView';
 import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
@@ -68,6 +73,7 @@ interface EnterpriseAdminPageProps {
 
 const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   overview: LayoutDashboard,
+  bi_analytics: BarChart3,
   users: Users,
   customers: UserCheck,
   partners: Handshake,
@@ -88,10 +94,13 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   partner_wallet: Wallet,
   finance: BarChart3,
   settlements: Wallet,
+  reconciliation: ClipboardCheck,
   reports: BarChart3,
   roles: Shield,
   audit_logs: FileClock,
+  activity_logs: FileClock,
   notifications: Bell,
+  communications: MessageSquare,
   settings: Settings,
 };
 
@@ -355,9 +364,7 @@ export function EnterpriseAdminPage({
       <div className="flex h-16 items-center justify-between border-b border-white/15 px-4">
         {!sidebarCollapsed || isMobile ? (
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[#A8D92F] text-sm font-black text-[#17211B]">
-              DG
-            </span>
+            <BrandMark tone="dark" showWordmark={false} size="md" />
             <div className="min-w-0">
               <p className="flex items-center truncate font-display text-sm font-bold text-[#FAFFF4]">
                 <span>DGOINKS</span>
@@ -369,9 +376,9 @@ export function EnterpriseAdminPage({
             </div>
           </div>
         ) : (
-          <span className="mx-auto inline-flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#A8D92F] text-sm font-black text-[#17211B]">
-            DG
-          </span>
+          <div className="mx-auto">
+            <BrandMark tone="dark" showWordmark={false} size="md" />
+          </div>
         )}
         {isMobile ? (
           <button
@@ -686,6 +693,10 @@ export function EnterpriseAdminPage({
             <AdminOverviewView onNavigateSection={selectSection} />
           ) : null}
 
+          {currentId === 'bi_analytics' ? (
+            <AdminBiAnalyticsView onNavigateSection={selectSection} />
+          ) : null}
+
           {currentId === 'users' ? (
             <AdminUsersCustomersView
               mode="users"
@@ -794,12 +805,27 @@ export function EnterpriseAdminPage({
             />
           ) : null}
 
+          {currentId === 'reconciliation' ? (
+            <AdminReconciliationView
+              canRunScan={canDo('reconciliation', 'create')}
+              canInspectFindings={canDo('reconciliation', 'update')}
+            />
+          ) : null}
+
           {currentId === 'reports' ? (
             <AdminReportsView canExport={canDo('reports', 'export')} />
           ) : null}
 
           {currentId === 'roles' ? (
             <AdminRolesMatrixView isSuperAdmin={isSuperAdmin} />
+          ) : null}
+
+          {currentId === 'activity_logs' ? (
+            <AdminActivityLogsView canExport={canDo('activity_logs', 'export')} />
+          ) : null}
+
+          {currentId === 'communications' ? (
+            <AdminCommunicationCenterView canManage={canDo('communications', 'manage')} />
           ) : null}
 
           {currentId === 'audit_logs' ||

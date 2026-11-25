@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import {
   administrativeNotifications,
   notificationRecipients,
+  notifications,
   roles,
   users,
 } from '../db/schema';
@@ -38,10 +39,27 @@ export interface EmitNotificationParams {
   createdByUserId?: string | null;
 }
 
+function mapAdminCategoryToUnified(cat: EmitNotificationParams['category']): string {
+  switch (cat) {
+    case 'partner_application':
+      return 'partner';
+    case 'low_stock':
+    case 'purchase_order':
+      return 'inventory';
+    case 'governance':
+      return 'security';
+    case 'registration':
+      return 'transactional';
+    default:
+      return cat;
+  }
+}
+
 /**
  * Persists an administrative notification and fans out recipient rows
- * to active enterprise staff members in Turso. Never throws to avoid
- * interrupting primary business transactions.
+ * to active enterprise staff members in Turso (syncing both legacy
+ * `administrative_notifications` and unified Prompt 8 `notifications`).
+ * Never throws to avoid interrupting primary business transactions.
  */
 export async function emitAdminNotification(
   db: DbInstance,
@@ -66,6 +84,11 @@ export async function emitAdminNotification(
       .innerJoin(roles, eq(users.roleId, roles.id))
       .where(inArray(roles.code, ENTERPRISE_RECIPIENT_ROLE_CODES));
 
+    const unifiedCat = mapAdminCategoryToUnified(params.category);
+    const priority =
+      params.severity === 'critical' ? 'critical' : params.severity === 'warning' ? 'high' : 'normal';
+    const nowIso = new Date().toISOString();
+
     if (staffUsers.length > 0) {
       for (const u of staffUsers) {
         await db
@@ -75,6 +98,27 @@ export async function emitAdminNotification(
             notificationId,
             recipientUserId: u.id,
             isRead: false,
+          })
+          .onConflictDoNothing();
+
+        await db
+          .insert(notifications)
+          .values({
+            id: crypto.randomUUID(),
+            recipientUserId: u.id,
+            category: unifiedCat,
+            notificationType: `admin_${params.category}`,
+            title: params.title,
+            message: params.message,
+            relatedEntityType: params.targetEntity ?? null,
+            relatedRecordId: params.targetId ?? null,
+            channel: 'in_app',
+            priority,
+            deliveryStatus: 'DELIVERED',
+            isRead: false,
+            idempotencyKey: `in_app:admin_fanout:${notificationId}:${u.id}`,
+            createdAt: nowIso,
+            updatedAt: nowIso,
           })
           .onConflictDoNothing();
       }

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROLE_ARCHITECTURE } from '../shared/ecosystem';
+import { EMAIL_TEMPLATE_SPECS, WHATSAPP_TEMPLATE_SPECS } from '../shared/communications';
 import { BASELINE_ROLE_GRANTS, DEFAULT_SYSTEM_SETTINGS } from '../shared/enterpriseAdmin';
 import { formatMemberId, generateMemberVerificationToken, parseMemberIdSequence } from '../server/auth';
 import {
@@ -48,6 +49,13 @@ export const BASELINE_PERMISSIONS: Array<{ code: string; description: string }> 
   { code: 'commissions.manage', description: 'Create, review, approve, and reconcile direct partner commissions' },
   { code: 'wallet.manage', description: 'Inspect partner wallets, ledger history, and adjustment approvals' },
   { code: 'settlements.prepare', description: 'Prepare, approve, and reconcile manual partner settlement batches' },
+  { code: 'bi.analytics.read', description: 'Access executive KPIs and Business Intelligence analytics' },
+  { code: 'reconciliation.read', description: 'Inspect automated financial reconciliation checks and findings' },
+  { code: 'reconciliation.manage', description: 'Run financial reconciliation scans and resolve findings with audit trail' },
+  { code: 'reports.pdf.export', description: 'Export authorized executive and operational reports to PDF and CSV' },
+  { code: 'communications.manage', description: 'Configure communication integrations, templates, and retry queues' },
+  { code: 'activity_logs.read', description: 'Inspect system-wide activity monitoring logs' },
+  { code: 'media.upload', description: 'Upload verified images, videos, and files to configured media storage' },
 ];
 
 /**
@@ -173,13 +181,16 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
         if (/^CREATE TABLE IF NOT EXISTS `orders`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `commission_records`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `settlement_batches`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `financial_reconciliation`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `order_items`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `purchase_order_items`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `goods_receipts`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `returns`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `reconciliation_findings`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `reconciliation_finding_history`/i.test(s)) return 11;
         if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
-        if (/^ALTER TABLE\s+/i.test(s)) return 11;
-        return 12; // indexes after tables & alter statements
+        if (/^ALTER TABLE\s+/i.test(s)) return 12;
+        return 13; // indexes after tables & alter statements
       };
       return rank(a) - rank(b);
     });
@@ -423,6 +434,67 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
       });
     }
 
+    // One-time Prompt 7 RBAC upgrade seed for existing DBs (BI Analytics, Financial Reconciliation Center, CEO & Director roles)
+    const p7RbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.prompt7_seeded'],
+    });
+    if (p7RbacRow.rows.length === 0) {
+      const prompt7Grants: Array<[string, string, string]> = [
+        ['role_admin', 'bi_analytics', 'view'],
+        ['role_admin', 'bi_analytics', 'export'],
+        ['role_admin', 'reconciliation', 'view'],
+        ['role_admin', 'reconciliation', 'create'],
+        ['role_admin', 'reconciliation', 'update'],
+        ['role_admin', 'reconciliation', 'approve'],
+        ['role_admin', 'reconciliation', 'export'],
+        ['role_finance_officer', 'bi_analytics', 'view'],
+        ['role_finance_officer', 'bi_analytics', 'export'],
+        ['role_finance_officer', 'reconciliation', 'view'],
+        ['role_finance_officer', 'reconciliation', 'create'],
+        ['role_finance_officer', 'reconciliation', 'update'],
+        ['role_finance_officer', 'reconciliation', 'approve'],
+        ['role_finance_officer', 'reconciliation', 'export'],
+        ['role_reporting_officer', 'bi_analytics', 'view'],
+        ['role_reporting_officer', 'bi_analytics', 'export'],
+        ['role_reporting_officer', 'reconciliation', 'view'],
+        ['role_inventory_manager', 'bi_analytics', 'view'],
+        ['role_warehouse_manager', 'bi_analytics', 'view'],
+        ['role_order_manager', 'bi_analytics', 'view'],
+        ['role_procurement_officer', 'bi_analytics', 'view'],
+      ];
+      for (const [roleId, mod, act] of prompt7Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      // Also seed CEO and Director grants if baseline already existed earlier
+      for (const spec of BASELINE_ROLE_GRANTS) {
+        if (spec.roleCode === 'ceo' || spec.roleCode === 'director') {
+          for (const grant of spec.grants) {
+            await client.execute({
+              sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                    VALUES (?, ?, ?, ?, ?, NULL)`,
+              args: [
+                crypto.randomUUID(),
+                `role_${spec.roleCode}`,
+                grant.moduleKey,
+                grant.actionKey,
+                grant.dataScope ?? 'all',
+              ],
+            });
+          }
+        }
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt7_seeded', 'true', 1)`,
+        args: ['set_rbac_prompt7_seeded'],
+      });
+    }
+
     // Seed Commission Policy baseline STRICTLY in disabled/pending state with zero invented rates
     await client.execute({
       sql: `INSERT OR IGNORE INTO commission_policies (id, code, name, description, policy_status, mlm_prohibited, rules_json)
@@ -447,6 +519,102 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
         sql: `INSERT OR IGNORE INTO finance_module_settings (id, module_key, display_name, status, settlement_mode, notes)
               VALUES (?, ?, ?, ?, ?, ?)`,
         args: [`fin_${mKey}`, mKey, dName, status, mode, notes],
+      });
+    }
+
+    // One-time Prompt 8 RBAC upgrade seed for existing DBs
+    const p8RbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.prompt8_seeded'],
+    });
+    if (p8RbacRow.rows.length === 0) {
+      const prompt8Grants: Array<[string, string, string]> = [
+        ['role_admin', 'communications', 'view'],
+        ['role_admin', 'communications', 'create'],
+        ['role_admin', 'communications', 'update'],
+        ['role_admin', 'communications', 'manage'],
+        ['role_admin', 'activity_logs', 'view'],
+        ['role_admin', 'activity_logs', 'export'],
+        ['role_director', 'activity_logs', 'view'],
+        ['role_director', 'communications', 'view'],
+        ['role_ceo', 'activity_logs', 'view'],
+        ['role_ceo', 'activity_logs', 'export'],
+        ['role_ceo', 'communications', 'view'],
+      ];
+      for (const [roleId, mod, act] of prompt8Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt8_seeded', 'true', 1)`,
+        args: ['set_rbac_prompt8_seeded'],
+      });
+    }
+
+    // Seed official Email & WhatsApp notification templates idempotently (preserves edits)
+    for (const tpl of [...EMAIL_TEMPLATE_SPECS, ...WHATSAPP_TEMPLATE_SPECS]) {
+      const initialApproval = tpl.channel === 'email' ? 'APPROVED' : 'PENDING_APPROVAL';
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO notification_templates
+              (id, template_key, channel, category, name, subject, body_text, body_html, provider_template_name, language_code, approval_status, variables_json, is_active)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'id', ?, ?, 1)`,
+        args: [
+          `tpl_${tpl.channel}_${tpl.templateKey}`,
+          tpl.templateKey,
+          tpl.channel,
+          tpl.category,
+          tpl.name,
+          tpl.subject,
+          tpl.bodyText,
+          tpl.bodyHtml,
+          tpl.providerTemplateName,
+          initialApproval,
+          JSON.stringify(tpl.variables),
+        ],
+      });
+    }
+
+    // Seed non-secret communication & Cloudinary media integration metadata rows
+    const integrationDefaults: Array<[string, string, Record<string, unknown>]> = [
+      [
+        'email',
+        'Official Email Transport (SMTP / Resend)',
+        {
+          senderName: 'DGOINKS — PT AINK JAYA SEJAHTERA',
+          rateLimitPerMinute: 30,
+          maxRetries: 3,
+        },
+      ],
+      [
+        'whatsapp',
+        'Meta WhatsApp Business Cloud API',
+        {
+          apiEndpoint: 'https://graph.facebook.com/v21.0',
+          rateLimitPerMinute: 20,
+          maxRetries: 3,
+        },
+      ],
+      [
+        'cloudinary',
+        'Cloudinary Media Storage (Images, Videos, Files)',
+        {
+          uploadFolder: process.env.CLOUDINARY_UPLOAD_FOLDER || 'dgoinks',
+          maxImageMb: 5,
+          maxDocumentMb: 10,
+          maxVideoMb: 25,
+        },
+      ],
+    ];
+    for (const [key, pname, cfg] of integrationDefaults) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO communication_integrations
+              (id, provider_key, provider_name, is_enabled, config_json, verification_status)
+              VALUES (?, ?, ?, 0, ?, 'NOT_CONFIGURED')`,
+        args: [`int_${key}`, key, pname, JSON.stringify(cfg)],
       });
     }
 

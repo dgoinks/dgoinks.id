@@ -46,6 +46,7 @@ import {
 } from '../shared/enterpriseAdmin';
 import { hasOperationalCapability } from '../shared/operations';
 import { emitAdminNotification } from './enterpriseNotifications';
+import { createAndQueueBusinessNotification } from './notificationEngine';
 import { evaluateAndRecordOrderCommissions } from './prompt6FinanceRoutes';
 import {
   requireSameOriginForCookieMutation,
@@ -133,7 +134,7 @@ export async function resolveUserGrants(
   };
 }
 
-function requireEnterprisePermission(
+export function requireEnterprisePermission(
   moduleKey: EnterpriseModuleKey,
   actionKey: EnterpriseActionKey
 ) {
@@ -1845,6 +1846,52 @@ export function registerEnterpriseAdminRoutes(app: Express) {
         });
 
         await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => undefined);
+
+        if (order.buyerUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'payment_verified',
+            title: `Pembayaran Pesanan ${order.orderNumber} Terverifikasi`,
+            message: `Pembayaran sebesar Rp ${order.totalAmount.toLocaleString('id-ID')} untuk pesanan ${order.orderNumber} telah diverifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `pay_verified:${orderId}`,
+            emailTemplateKey: 'payment_confirmation',
+            whatsappTemplateKey: 'wa_payment_verified',
+            templateVariables: {
+              orderNumber: order.orderNumber,
+              amount: `Rp ${order.totalAmount.toLocaleString('id-ID')}`,
+              currency: order.currency,
+              paymentReference: paymentReference || 'Terverifikasi Finance',
+            },
+          });
+        }
+
+        if (order.fulfillmentPartnerId) {
+          const pRows = await db
+            .select({ userId: partnerProfiles.userId })
+            .from(partnerProfiles)
+            .where(eq(partnerProfiles.id, order.fulfillmentPartnerId))
+            .limit(1);
+          const pUserId = pRows[0]?.userId;
+          if (pUserId && pUserId !== order.buyerUserId) {
+            await createAndQueueBusinessNotification(db, {
+              recipientUserId: pUserId,
+              category: 'partner',
+              messageGroup: 'operational',
+              notificationType: 'partner_order_payment_verified',
+              title: `Pembayaran Terverifikasi untuk Pesanan ${order.orderNumber}`,
+              message: `Pembayaran pesanan ${order.orderNumber} telah terverifikasi dan siap diproses di hub/mitra Anda.`,
+              relatedEntityType: 'orders',
+              relatedRecordId: orderId,
+              priority: 'normal',
+              idempotencyKey: `partner_pay_verified:${orderId}:${pUserId}`,
+            });
+          }
+        }
 
         return res.json({
           ok: true,

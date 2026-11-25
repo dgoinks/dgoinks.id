@@ -1,4 +1,6 @@
 import {
+  BarChart3,
+  Bell,
   Briefcase,
   Building2,
   ClipboardCheck,
@@ -27,6 +29,7 @@ import {
 } from '../shared/ecosystem';
 import { hasOperationalCapability } from '../shared/operations';
 import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
+import { NotificationCenterView } from '../components/notifications/NotificationCenterView';
 import { AdminApplicationsPanel } from '../components/portal/AdminApplicationsPanel';
 import { AdminGovernancePanel } from '../components/portal/AdminGovernancePanel';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
@@ -38,6 +41,7 @@ import { OperationsDashboardPanel } from '../components/portal/OperationsDashboa
 import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel';
 import { PartnerDirectoryPanel } from '../components/portal/PartnerDirectoryPanel';
 import { PartnerWalletPanel } from '../components/portal/PartnerWalletPanel';
+import { PortalBiReportsPanel } from '../components/portal/PortalBiReportsPanel';
 import { RoleDashboardView } from '../components/portal/RoleDashboards';
 import { SupplierProcurementPanel } from '../components/portal/SupplierProcurementPanel';
 import { WarehouseInventoryPanel } from '../components/portal/WarehouseInventoryPanel';
@@ -50,8 +54,10 @@ import { apiFetch, clearClientSessionToken } from '../utils/sessionClient';
 
 type PortalTab =
   | 'overview'
+  | 'notifications'
   | 'operations_dashboard'
   | 'role_workspace'
+  | 'bi_reports'
   | 'wallet'
   | 'orders'
   | 'wishlist'
@@ -76,6 +82,9 @@ interface AdminSummary {
 
 interface PortalPageProps {
   user: AuthenticatedUser | null;
+  initialTab?: string;
+  unreadNotifCount?: number;
+  onUnreadNotifCountChange?: (count: number) => void;
   products: ProductRecord[];
   wishlistItems: WishlistItemRecord[];
   wishlistLoading: boolean;
@@ -91,6 +100,9 @@ interface PortalPageProps {
 
 export function PortalPage({
   user,
+  initialTab,
+  unreadNotifCount = 0,
+  onUnreadNotifCountChange,
   products,
   wishlistItems,
   wishlistLoading,
@@ -129,14 +141,20 @@ export function PortalPage({
     roleCode === 'order_manager';
 
   const [activeTab, setActiveTab] = useState<PortalTab>(
-    isStaffOps ? 'operations_dashboard' : 'overview'
+    initialTab === 'notifications'
+      ? 'notifications'
+      : isStaffOps
+        ? 'operations_dashboard'
+        : 'overview'
   );
 
   useEffect(() => {
-    if (isStaffOps && activeTab === 'overview') {
+    if (initialTab === 'notifications') {
+      setActiveTab('notifications');
+    } else if (isStaffOps && activeTab === 'overview') {
       setActiveTab('operations_dashboard');
     }
-  }, [isStaffOps]);
+  }, [initialTab, isStaffOps]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addresses, setAddresses] = useState<AddressRecord[]>([]);
@@ -219,6 +237,15 @@ export function PortalPage({
         visible: true,
       },
       {
+        id: 'notifications',
+        label:
+          unreadNotifCount > 0
+            ? bi(`Pusat Notifikasi (${unreadNotifCount})`, `Notifications (${unreadNotifCount})`)
+            : bi('Pusat Notifikasi', 'Notifications'),
+        Icon: Bell,
+        visible: true,
+      },
+      {
         id: 'operations_dashboard',
         label: bi('Analitik Operasional', 'Operations Analytics'),
         Icon: LayoutDashboard,
@@ -255,6 +282,12 @@ export function PortalPage({
           : bi('Ruang Kerja Member', 'Member Workspace'),
         Icon: Briefcase,
         visible: !isStaffOps,
+      },
+      {
+        id: 'bi_reports',
+        label: bi('Analitik & Laporan', 'Analytics & Reports'),
+        Icon: BarChart3,
+        visible: true,
       },
       {
         id: 'wallet',
@@ -443,6 +476,10 @@ export function PortalPage({
                   />
                 ) : null}
 
+                {currentTab === 'notifications' ? (
+                  <NotificationCenterView onUnreadCountChange={onUnreadNotifCountChange} />
+                ) : null}
+
                 {currentTab === 'operations_dashboard' && canDashboard && isStaffOps ? (
                   <OperationsDashboardPanel
                     onJumpTab={(nextTab) => setActiveTab(nextTab as PortalTab)}
@@ -494,6 +531,10 @@ export function PortalPage({
                     onNavigate={onNavigate}
                     onSwitchPortalTab={(tab) => setActiveTab(tab)}
                   />
+                ) : null}
+
+                {currentTab === 'bi_reports' ? (
+                  <PortalBiReportsPanel user={user} />
                 ) : null}
 
                 {currentTab === 'wallet' ? (

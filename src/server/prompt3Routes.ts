@@ -27,6 +27,7 @@ import {
   type AuthedRequest,
 } from './stage2Routes';
 import { emitAdminNotification } from './enterpriseNotifications';
+import { createAndQueueBusinessNotification } from './notificationEngine';
 
 function buildRequestOrigin(req: Request): string {
   const configured = process.env.APP_URL?.trim();
@@ -481,6 +482,38 @@ export function registerPrompt3Routes(app: Express) {
         targetId: id,
         createdByUserId: sessionUser?.id ?? null,
       });
+
+      const targetApplicantId =
+        sessionUser?.id ??
+        (
+          await db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.email, payload.email))
+            .limit(1)
+        )[0]?.id ??
+        null;
+
+      if (targetApplicantId) {
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: targetApplicantId,
+          category: 'partner',
+          messageGroup: 'transactional',
+          notificationType: 'partner_application_received',
+          title: `Pengajuan Kemitraan Diterima (${payload.partnershipTier})`,
+          message: `Pengajuan ${payload.companyOrStoreName.trim()} telah tercatat dan menunggu tinjauan administratif PT AINK JAYA SEJAHTERA.`,
+          relatedEntityType: 'partner_applications',
+          relatedRecordId: id,
+          emailTemplateKey: 'partner_application_status',
+          whatsappTemplateKey: 'wa_partner_app_status',
+          templateVariables: {
+            businessName: payload.companyOrStoreName.trim(),
+            partnerTier: payload.partnershipTier,
+            reviewStatus: 'pending_review',
+            reviewNotes: 'Pengajuan diterima dan antre untuk ditinjau.',
+          },
+        });
+      }
 
       return res.status(201).json({
         ok: true,
