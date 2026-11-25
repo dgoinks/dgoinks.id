@@ -43,6 +43,10 @@ import { registerEnterpriseAdminRoutes } from './enterpriseAdminRoutes';
 import { registerPrompt6FinanceRoutes } from './prompt6FinanceRoutes';
 import { registerPrompt7BiRoutes } from './prompt7BiRoutes';
 import { registerPrompt8CommRoutes, type Prompt8CommRouteOptions } from './prompt8CommRoutes';
+import {
+  registerDigitalStoreRoutes,
+  type DigitalStoreRouteOptions,
+} from './digitalStoreRoutes';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -51,7 +55,10 @@ function isMissingTableError(err: unknown): boolean {
 
 export function registerApiRoutes(
   app: Express,
-  options?: { comm?: Prompt8CommRouteOptions }
+  options?: {
+    comm?: Prompt8CommRouteOptions;
+    digitalStore?: DigitalStoreRouteOptions;
+  }
 ) {
   // 1. Health & Turso connectivity status
   app.get('/api/health', async (_req: Request, res: Response) => {
@@ -677,4 +684,7 @@ export function registerApiRoutes(
 
   // 16. Prompt 8 Notification Center, Email/WhatsApp Integration, Activity Monitoring & Cloudinary Media
   registerPrompt8CommRoutes(app, options?.comm);
+
+  // 17. DGOINKS Digital Store (Digiflazz + Midtrans Standalone Business Unit)
+  registerDigitalStoreRoutes(app, options?.digitalStore);
 }

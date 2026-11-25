@@ -35,6 +35,8 @@ export function MobileMenu({
     { route: 'home', label: t.nav.home },
     { route: 'about', label: t.nav.about },
     { route: 'products', label: t.footer.catalogLink },
+    { route: 'digital-store', label: t.nav.digitalStore },
+    { route: 'digital-store-history', label: t.nav.digitalHistory },
     { route: 'track', label: t.nav.trackOrder },
     { route: 'ingredients', label: t.nav.ingredients },
     { route: 'locations', label: t.footer.locationsLink },
@@ -60,11 +62,11 @@ export function MobileMenu({
         </button>
         <button
           type="button"
-          onClick={() => onSelect('track')}
-          className="flex min-h-[48px] items-center justify-between rounded-[14px] border border-[#63C6E8]/60 bg-[#ECF9FE] px-3.5 py-2.5 text-left text-xs font-bold text-[#0E5A75] cursor-pointer"
+          onClick={() => onSelect('digital-store')}
+          className="flex min-h-[48px] items-center justify-between rounded-[14px] border border-[#174B3D]/25 bg-[#EAF6E5] px-3.5 py-2.5 text-left text-xs font-bold text-[#174B3D] cursor-pointer"
         >
-          <span>{t.nav.trackOrder}</span>
-          <span className="h-2.5 w-2.5 rounded-full bg-[#63C6E8]" aria-hidden="true" />
+          <span>{t.nav.digitalStore}</span>
+          <span className="h-2.5 w-2.5 rounded-full bg-[#174B3D]" aria-hidden="true" />
         </button>
       </div>
 

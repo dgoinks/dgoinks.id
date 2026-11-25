@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROLE_ARCHITECTURE } from '../shared/ecosystem';
 import { EMAIL_TEMPLATE_SPECS, WHATSAPP_TEMPLATE_SPECS } from '../shared/communications';
+import { DEFAULT_DIGITAL_MARKUP_IDR, DIGITAL_STORE_CATEGORIES } from '../shared/digitalStore';
 import { BASELINE_ROLE_GRANTS, DEFAULT_SYSTEM_SETTINGS } from '../shared/enterpriseAdmin';
 import { formatMemberId, generateMemberVerificationToken, parseMemberIdSequence } from '../server/auth';
 import {
@@ -188,6 +189,18 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
         if (/^CREATE TABLE IF NOT EXISTS `returns`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `reconciliation_findings`/i.test(s)) return 10;
         if (/^CREATE TABLE IF NOT EXISTS `reconciliation_finding_history`/i.test(s)) return 11;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_product_categories`/i.test(s)) return 5;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_markup_settings`/i.test(s)) return 5;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_catalog_sync_logs`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_products`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_product_price_snapshots`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_orders`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_order_status_history`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_payment_records`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `digiflazz_transactions`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_refund_records`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `digital_transaction_audit_logs`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `guest_transaction_access`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13; // indexes after tables & alter statements
@@ -615,6 +628,72 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
               (id, provider_key, provider_name, is_enabled, config_json, verification_status)
               VALUES (?, ?, ?, 0, ?, 'NOT_CONFIGURED')`,
         args: [`int_${key}`, key, pname, JSON.stringify(cfg)],
+      });
+    }
+
+    // Seed Digital Store 4 official categories idempotently
+    for (const cat of DIGITAL_STORE_CATEGORIES) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO digital_product_categories
+              (id, slug, name, description, icon_key, sort_order, is_active)
+              VALUES (?, ?, ?, ?, ?, ?, 1)`,
+        args: [
+          `dcat_${cat.slug}`,
+          cat.slug,
+          cat.name,
+          cat.description,
+          cat.iconKey,
+          cat.sortOrder,
+        ],
+      });
+    }
+
+    // Seed default fixed markup policy (Rp500 per unit) idempotently without overwriting admin changes
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO digital_markup_settings
+            (id, setting_key, category_slug, markup_amount, currency, is_active, notes)
+            VALUES (?, 'default_unit_markup', NULL, ?, 'IDR', 1, ?)`,
+      args: [
+        'dmarkup_default',
+        DEFAULT_DIGITAL_MARKUP_IDR,
+        'Kebijakan markup tetap DGOINKS Digital Store: Rp500 per unit produk digital.',
+      ],
+    });
+
+    // One-time Digital Store RBAC upgrade seed for existing DBs
+    const dsRbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.digital_store_seeded'],
+    });
+    if (dsRbacRow.rows.length === 0) {
+      const dsGrants: Array<[string, string, string]> = [
+        ['role_admin', 'digital_store', 'view'],
+        ['role_admin', 'digital_store', 'create'],
+        ['role_admin', 'digital_store', 'update'],
+        ['role_admin', 'digital_store', 'approve'],
+        ['role_admin', 'digital_store', 'export'],
+        ['role_admin', 'digital_store', 'manage'],
+        ['role_finance_officer', 'digital_store', 'view'],
+        ['role_finance_officer', 'digital_store', 'approve'],
+        ['role_finance_officer', 'digital_store', 'export'],
+        ['role_reporting_officer', 'digital_store', 'view'],
+        ['role_reporting_officer', 'digital_store', 'export'],
+        ['role_director', 'digital_store', 'view'],
+        ['role_ceo', 'digital_store', 'view'],
+        ['role_ceo', 'digital_store', 'approve'],
+        ['role_ceo', 'digital_store', 'export'],
+      ];
+      for (const [roleId, mod, act] of dsGrants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.digital_store_seeded', 'true', 1)`,
+        args: ['set_rbac_digital_store_seeded'],
       });
     }
 

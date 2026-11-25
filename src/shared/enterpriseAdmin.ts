@@ -28,6 +28,7 @@ export const ENTERPRISE_MODULES = [
   'activity_logs',
   'notifications',
   'communications',
+  'digital_store',
   'settings',
 ] as const;
 export type EnterpriseModuleKey = (typeof ENTERPRISE_MODULES)[number];
@@ -261,6 +262,13 @@ export const ENTERPRISE_MODULE_DEFINITIONS: ModuleDefinition[] = [
     actions: ['view', 'create', 'update', 'manage'],
   },
   {
+    key: 'digital_store',
+    label: 'Digital Store Management',
+    group: 'PRODUCT & OPERATIONS',
+    description: 'Digiflazz prepaid catalog sync, Rp500 markup configuration, Midtrans & Digiflazz transaction monitoring, and reconciliation.',
+    actions: ['view', 'create', 'update', 'approve', 'export', 'manage'],
+  },
+  {
     key: 'settings',
     label: 'System Settings',
     group: 'SYSTEM MANAGEMENT',
@@ -296,6 +304,7 @@ export const ENTERPRISE_SIDEBAR_ITEMS: EnterpriseNavItem[] = [
   { id: 'orders', label: 'Customer Orders', group: 'PRODUCT & OPERATIONS', moduleKey: 'orders' },
   { id: 'fulfillment', label: 'Fulfillment', group: 'PRODUCT & OPERATIONS', moduleKey: 'fulfillment' },
   { id: 'returns', label: 'Returns', group: 'PRODUCT & OPERATIONS', moduleKey: 'returns' },
+  { id: 'digital_store', label: 'Digital Store Management', group: 'PRODUCT & OPERATIONS', moduleKey: 'digital_store' },
   { id: 'commissions', label: 'Manajemen Komisi', group: 'FINANCE & PERFORMANCE', moduleKey: 'commissions' },
   { id: 'partner_wallet', label: 'Dompet Mitra', group: 'FINANCE & PERFORMANCE', moduleKey: 'finance' },
   { id: 'finance', label: 'Ringkasan Keuangan', group: 'FINANCE & PERFORMANCE', moduleKey: 'finance' },
@@ -463,6 +472,9 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'reports', actionKey: 'export' },
       { moduleKey: 'notifications', actionKey: 'view' },
       { moduleKey: 'notifications', actionKey: 'update' },
+      { moduleKey: 'digital_store', actionKey: 'view' },
+      { moduleKey: 'digital_store', actionKey: 'approve' },
+      { moduleKey: 'digital_store', actionKey: 'export' },
     ],
   },
   {
@@ -481,6 +493,8 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'distributors', actionKey: 'view' },
       { moduleKey: 'hubs', actionKey: 'view' },
       { moduleKey: 'resellers', actionKey: 'view' },
+      { moduleKey: 'digital_store', actionKey: 'view' },
+      { moduleKey: 'digital_store', actionKey: 'export' },
     ],
   },
   {
@@ -503,6 +517,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'inventory', actionKey: 'view' },
       { moduleKey: 'purchase_orders', actionKey: 'view' },
       { moduleKey: 'orders', actionKey: 'view' },
+      { moduleKey: 'digital_store', actionKey: 'view' },
       { moduleKey: 'commissions', actionKey: 'view' },
       { moduleKey: 'finance', actionKey: 'view' },
       { moduleKey: 'audit_logs', actionKey: 'view' },
@@ -1013,6 +1028,7 @@ export function formatModuleLabel(
       settlements: 'Settlement & Reconciliation',
       activity_logs: 'Activity Monitoring',
       communications: 'Communication Center',
+      digital_store: 'Digital Store Management',
     };
     return mapEn[idOrKey] ?? fallback;
   }
@@ -1036,6 +1052,7 @@ export function formatModuleLabel(
     orders: 'Pesanan Pelanggan',
     fulfillment: 'Pemenuhan & Pengiriman',
     returns: 'Retur & Pengembalian',
+    digital_store: 'Manajemen Digital Store',
     commissions: 'Manajemen Komisi',
     partner_wallet: 'Dompet Mitra',
     finance: 'Ringkasan Keuangan',
@@ -1077,6 +1094,7 @@ export function formatModuleDescription(
     orders: 'Administrasi pesanan terpusat, verifikasi pembayaran, dan kontrol status.',
     fulfillment: 'Pengambilan barang di gudang, pengemasan, pengiriman kurir, dan pelacakan.',
     returns: 'Pengajuan retur, pemeriksaan fisik barang, dan penentuan tindak lanjut stok.',
+    digital_store: 'Sinkronisasi katalog Digiflazz, markup tetap Rp500, monitoring Midtrans & Digiflazz, serta rekonsiliasi.',
     commissions: 'Kebijakan komisi terverifikasi, antrean pemeriksaan, dan riwayat persetujuan (MLM dilarang).',
     finance: 'Dompet mitra berbasis ledger, penyesuaian saldo, persiapan pencairan, dan rekonsiliasi.',
     reconciliation: 'Pemeriksaan otomatis 10 aturan ketidaksesuaian antar pesanan, pembayaran, komisi, ledger, dan settlement.',

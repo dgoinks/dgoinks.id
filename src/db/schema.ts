@@ -1671,4 +1671,401 @@ export const mediaAssets = sqliteTable(
   ]
 );
 
+// ---------------------------------------------------------------------------
+// DGOINKS Digital Store (Independent Business Unit: Digiflazz + Midtrans)
+// Zero partner commission, zero physical warehouse inventory, zero wallet credit
+// ---------------------------------------------------------------------------
+
+export const digitalProductCategories = sqliteTable('digital_product_categories', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull().unique(), // pulsa | data | pln | game
+  name: text('name').notNull(),
+  description: text('description'),
+  iconKey: text('icon_key').notNull().default('smartphone'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const digitalMarkupSettings = sqliteTable('digital_markup_settings', {
+  id: text('id').primaryKey(),
+  settingKey: text('setting_key').notNull().unique(), // default_unit_markup
+  categorySlug: text('category_slug'),
+  markupAmount: integer('markup_amount').notNull().default(500),
+  currency: text('currency').notNull().default('IDR'),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  notes: text('notes'),
+  updatedByUserId: text('updated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const digitalCatalogSyncLogs = sqliteTable(
+  'digital_catalog_sync_logs',
+  {
+    id: text('id').primaryKey(),
+    triggerType: text('trigger_type').notNull().default('manual'), // manual | scheduled
+    triggeredByUserId: text('triggered_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('STARTED'), // STARTED | SUCCESS | FAILED | NOT_CONFIGURED
+    totalFetched: integer('total_fetched').notNull().default(0),
+    upsertedCount: integer('upserted_count').notNull().default(0),
+    disabledCount: integer('disabled_count').notNull().default(0),
+    cutoffCount: integer('cutoff_count').notNull().default(0),
+    errorMessage: text('error_message'),
+    durationMs: integer('duration_ms'),
+    startedAt: text('started_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    completedAt: text('completed_at'),
+  },
+  (table) => [index('digital_sync_logs_started_idx').on(table.startedAt)]
+);
+
+export const digitalProducts = sqliteTable(
+  'digital_products',
+  {
+    id: text('id').primaryKey(),
+    categoryId: text('category_id')
+      .notNull()
+      .references(() => digitalProductCategories.id, { onDelete: 'restrict' }),
+    categorySlug: text('category_slug').notNull(), // pulsa | data | pln | game
+    buyerSkuCode: text('buyer_sku_code').notNull().unique(),
+    productName: text('product_name').notNull(),
+    brand: text('brand').notNull(),
+    typeName: text('type_name'),
+    sellerName: text('seller_name'),
+    basePrice: integer('base_price').notNull(),
+    markupAmount: integer('markup_amount').notNull().default(500),
+    sellingPrice: integer('selling_price').notNull(),
+    buyerProductStatus: integer('buyer_product_status', { mode: 'boolean' }).notNull().default(true),
+    sellerProductStatus: integer('seller_product_status', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    isAdminEnabled: integer('is_admin_enabled', { mode: 'boolean' }).notNull().default(true),
+    unlimitedStock: integer('unlimited_stock', { mode: 'boolean' }).notNull().default(true),
+    stock: integer('stock'),
+    multi: integer('multi', { mode: 'boolean' }).notNull().default(false),
+    startCutOff: text('start_cut_off'),
+    endCutOff: text('end_cut_off'),
+    description: text('description'),
+    requiresZoneId: integer('requires_zone_id', { mode: 'boolean' }).notNull().default(false),
+    inputSchemaJson: text('input_schema_json'),
+    lastSyncedAt: text('last_synced_at'),
+    rawHash: text('raw_hash'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('digital_products_cat_brand_idx').on(table.categorySlug, table.brand),
+    index('digital_products_active_idx').on(
+      table.isAdminEnabled,
+      table.buyerProductStatus,
+      table.sellerProductStatus
+    ),
+  ]
+);
+
+export const digitalProductPriceSnapshots = sqliteTable(
+  'digital_product_price_snapshots',
+  {
+    id: text('id').primaryKey(),
+    digitalProductId: text('digital_product_id')
+      .notNull()
+      .references(() => digitalProducts.id, { onDelete: 'cascade' }),
+    buyerSkuCode: text('buyer_sku_code').notNull(),
+    basePrice: integer('base_price').notNull(),
+    markupAmount: integer('markup_amount').notNull(),
+    sellingPrice: integer('selling_price').notNull(),
+    buyerProductStatus: integer('buyer_product_status', { mode: 'boolean' }).notNull().default(true),
+    sellerProductStatus: integer('seller_product_status', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    syncLogId: text('sync_log_id').references(() => digitalCatalogSyncLogs.id, {
+      onDelete: 'set null',
+    }),
+    capturedAt: text('captured_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('digital_price_snapshots_prod_idx').on(table.digitalProductId, table.capturedAt)]
+);
+
+export const digitalOrders = sqliteTable(
+  'digital_orders',
+  {
+    id: text('id').primaryKey(),
+    orderNumber: text('order_number').notNull().unique(),
+    idempotencyKey: text('idempotency_key').unique(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    buyerRoleCode: text('buyer_role_code').notNull().default('guest_customer'),
+    isGuest: integer('is_guest', { mode: 'boolean' }).notNull().default(true),
+    guestEmail: text('guest_email'),
+    guestPhone: text('guest_phone'),
+    categorySlug: text('category_slug').notNull(),
+    digitalProductId: text('digital_product_id')
+      .notNull()
+      .references(() => digitalProducts.id, { onDelete: 'restrict' }),
+    buyerSkuCode: text('buyer_sku_code').notNull(),
+    productName: text('product_name').notNull(),
+    brand: text('brand').notNull(),
+    customerNo: text('customer_no').notNull(),
+    customerNoMasked: text('customer_no_masked').notNull(),
+    customerInputJson: text('customer_input_json').notNull().default('{}'),
+    quantity: integer('quantity').notNull().default(1),
+    unitBasePrice: integer('unit_base_price').notNull(),
+    unitMarkupAmount: integer('unit_markup_amount').notNull().default(500),
+    unitSellingPrice: integer('unit_selling_price').notNull(),
+    totalBaseCost: integer('total_base_cost').notNull(),
+    totalMarkupAmount: integer('total_markup_amount').notNull(),
+    grossAmount: integer('gross_amount').notNull(),
+    paymentGatewayFee: integer('payment_gateway_fee').notNull().default(0),
+    netMarginAmount: integer('net_margin_amount').notNull().default(0),
+    currency: text('currency').notNull().default('IDR'),
+    status: text('status').notNull().default('CREATED'),
+    paymentStatus: text('payment_status').notNull().default('UNPAID'),
+    fulfillmentStatus: text('fulfillment_status').notNull().default('PENDING'),
+    midtransOrderId: text('midtrans_order_id').notNull().unique(),
+    digiflazzRefId: text('digiflazz_ref_id').notNull().unique(),
+    serialNumber: text('serial_number'),
+    failureReason: text('failure_reason'),
+    reconciledAt: text('reconciled_at'),
+    claimedByUserId: text('claimed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    claimedAt: text('claimed_at'),
+    expiresAt: text('expires_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('digital_orders_user_created_idx').on(table.userId, table.createdAt),
+    index('digital_orders_status_idx').on(table.status, table.paymentStatus, table.fulfillmentStatus),
+    index('digital_orders_cat_idx').on(table.categorySlug, table.createdAt),
+  ]
+);
+
+export const digitalOrderStatusHistory = sqliteTable(
+  'digital_order_status_history',
+  {
+    id: text('id').primaryKey(),
+    digitalOrderId: text('digital_order_id')
+      .notNull()
+      .references(() => digitalOrders.id, { onDelete: 'cascade' }),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status').notNull(),
+    actorType: text('actor_type').notNull().default('system'),
+    actorId: text('actor_id'),
+    notes: text('notes'),
+    metadataJson: text('metadata_json'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('digital_status_hist_order_idx').on(table.digitalOrderId, table.createdAt)]
+);
+
+export const digitalPaymentRecords = sqliteTable(
+  'digital_payment_records',
+  {
+    id: text('id').primaryKey(),
+    digitalOrderId: text('digital_order_id')
+      .notNull()
+      .references(() => digitalOrders.id, { onDelete: 'cascade' }),
+    midtransOrderId: text('midtrans_order_id').notNull().unique(),
+    midtransTransactionId: text('midtrans_transaction_id'),
+    snapToken: text('snap_token'),
+    snapRedirectUrl: text('snap_redirect_url'),
+    isProduction: integer('is_production', { mode: 'boolean' }).notNull().default(false),
+    grossAmount: integer('gross_amount').notNull(),
+    gatewayFeeAmount: integer('gateway_fee_amount').notNull().default(0),
+    paymentType: text('payment_type'),
+    transactionStatus: text('transaction_status').notNull().default('pending'),
+    fraudStatus: text('fraud_status'),
+    statusCode: text('status_code'),
+    settlementTime: text('settlement_time'),
+    expiryTime: text('expiry_time'),
+    verifiedByWebhook: integer('verified_by_webhook', { mode: 'boolean' }).notNull().default(false),
+    verifiedByStatusApi: integer('verified_by_status_api', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    rawResponseJson: text('raw_response_json'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('digital_payment_records_ord_idx').on(table.digitalOrderId)]
+);
+
+export const digiflazzTransactions = sqliteTable(
+  'digiflazz_transactions',
+  {
+    id: text('id').primaryKey(),
+    digitalOrderId: text('digital_order_id')
+      .notNull()
+      .unique()
+      .references(() => digitalOrders.id, { onDelete: 'cascade' }),
+    refId: text('ref_id').notNull().unique(),
+    buyerSkuCode: text('buyer_sku_code').notNull(),
+    customerNo: text('customer_no').notNull(),
+    requestCount: integer('request_count').notNull().default(1),
+    providerStatus: text('provider_status').notNull().default('PENDING'), // PENDING | SUCCESS | FAILED | TIMEOUT | NOT_CONFIGURED
+    rc: text('rc'),
+    message: text('message'),
+    serialNumber: text('serial_number'),
+    providerPrice: integer('provider_price'),
+    buyerLastSaldo: integer('buyer_last_saldo'),
+    lastStatusCheckAt: text('last_status_check_at'),
+    lastError: text('last_error'),
+    rawRequestSummaryJson: text('raw_request_summary_json'),
+    rawResponseJson: text('raw_response_json'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('digiflazz_tx_status_idx').on(table.providerStatus, table.createdAt)]
+);
+
+export const digiflazzWebhookEvents = sqliteTable(
+  'digiflazz_webhook_events',
+  {
+    id: text('id').primaryKey(),
+    externalEventId: text('external_event_id').notNull().unique(),
+    refId: text('ref_id').notNull(),
+    signatureVerified: integer('signature_verified', { mode: 'boolean' }).notNull().default(false),
+    payloadHash: text('payload_hash').notNull(),
+    providerStatus: text('provider_status'),
+    rc: text('rc'),
+    processingStatus: text('processing_status').notNull().default('processed'),
+    rawSummaryJson: text('raw_summary_json'),
+    receivedAt: text('received_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('digiflazz_webhook_ref_idx').on(table.refId)]
+);
+
+export const midtransWebhookEvents = sqliteTable(
+  'midtrans_webhook_events',
+  {
+    id: text('id').primaryKey(),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    midtransOrderId: text('midtrans_order_id').notNull(),
+    transactionId: text('transaction_id'),
+    transactionStatus: text('transaction_status'),
+    fraudStatus: text('fraud_status'),
+    grossAmount: text('gross_amount'),
+    signatureVerified: integer('signature_verified', { mode: 'boolean' }).notNull().default(false),
+    payloadHash: text('payload_hash').notNull(),
+    processingStatus: text('processing_status').notNull().default('processed'),
+    rawSummaryJson: text('raw_summary_json'),
+    receivedAt: text('received_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('midtrans_webhook_ord_idx').on(table.midtransOrderId)]
+);
+
+export const digitalRefundRecords = sqliteTable(
+  'digital_refund_records',
+  {
+    id: text('id').primaryKey(),
+    digitalOrderId: text('digital_order_id')
+      .notNull()
+      .references(() => digitalOrders.id, { onDelete: 'cascade' }),
+    refundReason: text('refund_reason').notNull(),
+    refundAmount: integer('refund_amount').notNull(),
+    status: text('status').notNull().default('REFUND_PENDING'), // REFUND_PENDING | REFUNDED | MANUAL_REJECTED
+    refundChannel: text('refund_channel').notNull().default('manual_transfer'),
+    providerRefundRef: text('provider_refund_ref'),
+    requestedByUserId: text('requested_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    processedByUserId: text('processed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    notes: text('notes'),
+    requestedAt: text('requested_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    processedAt: text('processed_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('digital_refunds_ord_idx').on(table.digitalOrderId, table.status)]
+);
+
+export const digitalTransactionAuditLogs = sqliteTable(
+  'digital_transaction_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    digitalOrderId: text('digital_order_id').references(() => digitalOrders.id, {
+      onDelete: 'set null',
+    }),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    action: text('action').notNull(),
+    actorUserId: text('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorRole: text('actor_role'),
+    beforeJson: text('before_json'),
+    afterJson: text('after_json'),
+    notes: text('notes'),
+    ipAddress: text('ip_address'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('digital_audit_ord_idx').on(table.digitalOrderId, table.createdAt),
+    index('digital_audit_entity_idx').on(table.entityType, table.entityId),
+  ]
+);
+
+export const guestTransactionAccess = sqliteTable(
+  'guest_transaction_access',
+  {
+    id: text('id').primaryKey(),
+    digitalOrderId: text('digital_order_id')
+      .notNull()
+      .unique()
+      .references(() => digitalOrders.id, { onDelete: 'cascade' }),
+    orderNumber: text('order_number').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: text('expires_at').notNull(),
+    claimedUserId: text('claimed_user_id').references(() => users.id, { onDelete: 'set null' }),
+    claimedAt: text('claimed_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('guest_tx_access_ordnum_idx').on(table.orderNumber)]
+);
+
+
 

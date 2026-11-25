@@ -714,9 +714,9 @@ export async function createAndQueueBusinessNotification(
       }
     }
 
-    if (input.dispatchImmediately && queuedIds.length > 0) {
+    if ((input.dispatchImmediately ?? true) && queuedIds.length > 0) {
       await processNotificationQueueBatch(db, {
-        queueIds,
+        queueIds: queuedIds,
         transports: input.transports,
       });
     }

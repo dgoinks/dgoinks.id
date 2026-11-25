@@ -66,7 +66,12 @@ function isProtectedApiPath(urlPath: string): boolean {
     urlPath.startsWith('/api/fulfillment') ||
     urlPath.startsWith('/api/operations') ||
     urlPath.startsWith('/api/admin') ||
-    urlPath.startsWith('/api/enterprise')
+    urlPath.startsWith('/api/enterprise') ||
+    urlPath.startsWith('/api/notifications') ||
+    urlPath.startsWith('/api/communication-preferences') ||
+    urlPath.startsWith('/api/media') ||
+    urlPath.startsWith('/api/digital-store/history') ||
+    urlPath.startsWith('/api/digital-store/orders/claim')
   );
 }
 

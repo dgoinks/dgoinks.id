@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { bootstrapTursoDatabase } from './src/db/bootstrap';
 import { getTursoConfigStatus } from './src/db/client';
 import { registerApiRoutes } from './src/server/registerApiRoutes';
+import { startDigiflazzCatalogScheduler } from './src/server/digiflazzService';
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -80,6 +81,7 @@ async function createAppServer() {
   }
 
   registerApiRoutes(app);
+  startDigiflazzCatalogScheduler();
 
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {

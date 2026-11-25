@@ -11,7 +11,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   NOTIFICATION_CATEGORIES,
   formatDeliveryStatusLabel,
@@ -68,6 +68,8 @@ const PRIORITY_TONE: Record<string, 'neutral' | 'info' | 'warning' | 'error'> = 
 export function NotificationCenterView({ onUnreadCountChange }: NotificationCenterViewProps) {
   const { language, bi } = useLocalizedCopy();
   const [subTab, setSubTab] = useState<NotifViewTab>('all');
+  const onUnreadCountChangeRef = useRef(onUnreadCountChange);
+  onUnreadCountChangeRef.current = onUnreadCountChange;
 
   // List state
   const [loading, setLoading] = useState(true);
@@ -137,18 +139,17 @@ export function NotificationCenterView({ onUnreadCountChange }: NotificationCent
       setItems(Array.isArray(json.items) ? json.items : []);
       setUnreadCount(nextUnread);
       setTotal(Number(json.total ?? 0));
-      onUnreadCountChange?.(nextUnread);
+      onUnreadCountChangeRef.current?.(nextUnread);
     } catch {
       setError(bi('Tidak dapat terhubung ke server notifikasi.', 'Unable to connect to notification service.'));
     } finally {
       setLoading(false);
     }
-  }, [subTab, categoryFilter, searchQuery, dateFrom, dateTo, page, onUnreadCountChange, bi]);
+  }, [subTab, categoryFilter, searchQuery, dateFrom, dateTo, page, bi]);
 
   const loadSettings = useCallback(async () => {
     if (subTab !== 'settings') return;
     setPrefLoading(true);
-    setSettingsFeedback(null);
     try {
       const res = await apiFetch('/api/communication-preferences', {
         credentials: 'same-origin',
@@ -168,6 +169,7 @@ export function NotificationCenterView({ onUnreadCountChange }: NotificationCent
 
   useEffect(() => {
     if (subTab === 'settings') {
+      setSettingsFeedback(null);
       loadSettings();
     } else {
       loadNotifications();

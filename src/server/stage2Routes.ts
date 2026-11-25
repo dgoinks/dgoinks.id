@@ -889,7 +889,10 @@ export function registerStage2Routes(app: Express) {
         });
         // Check consecutive recent failures for suspicious security alert
         if (matched?.id) {
-          const sinceIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+          const sinceSql = new Date(Date.now() - 15 * 60 * 1000)
+            .toISOString()
+            .replace('T', ' ')
+            .slice(0, 19);
           const failRows = await db
             .select({ id: auditLogs.id })
             .from(auditLogs)
@@ -897,7 +900,7 @@ export function registerStage2Routes(app: Express) {
               and(
                 eq(auditLogs.actorUserId, matched.id),
                 eq(auditLogs.action, 'login_failed'),
-                sql`${auditLogs.createdAt} >= ${sinceIso}`
+                sql`${auditLogs.createdAt} >= ${sinceSql}`
               )
             )
             .limit(6);

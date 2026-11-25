@@ -420,7 +420,7 @@ export function registerPrompt8CommRoutes(
             status: req.body.whatsappOptInConsent ? 'opted_in' : 'opted_out',
             source: 'user_portal_settings',
             ipAddress: clientIp,
-            userAgent,
+            notes: userAgent ? userAgent.slice(0, 150) : null,
             recordedAt: nowIso,
           });
         }
@@ -437,7 +437,7 @@ export function registerPrompt8CommRoutes(
             status: req.body.marketingEmailOptInConsent ? 'opted_in' : 'opted_out',
             source: 'user_portal_settings',
             ipAddress: clientIp,
-            userAgent,
+            notes: userAgent ? userAgent.slice(0, 150) : null,
             recordedAt: nowIso,
           });
         }
@@ -707,7 +707,12 @@ export function registerPrompt8CommRoutes(
               const existingEv = await db
                 .select({ id: webhookEvents.id })
                 .from(webhookEvents)
-                .where(eq(webhookEvents.idempotencyKey, idemKey))
+                .where(
+                  and(
+                    eq(webhookEvents.provider, 'whatsapp_cloud_api'),
+                    eq(webhookEvents.externalEventId, idemKey)
+                  )
+                )
                 .limit(1);
 
               if (existingEv.length > 0) {
@@ -715,15 +720,22 @@ export function registerPrompt8CommRoutes(
                 continue;
               }
 
+              const summaryJson = JSON.stringify({
+                id: providerMsgId,
+                status: rawStatus,
+                timestamp: st?.timestamp ?? null,
+              });
               await db.insert(webhookEvents).values({
                 id: crypto.randomUUID(),
                 provider: 'whatsapp_cloud_api',
-                eventType: `status_${mappedStatus.toLowerCase()}`,
-                externalEventId: providerMsgId,
-                idempotencyKey: idemKey,
-                signatureValid: true,
-                payloadJson: JSON.stringify({ id: providerMsgId, status: rawStatus, timestamp: st?.timestamp ?? null }),
-                processedAt: nowIso,
+                externalEventId: idemKey,
+                signatureVerified: true,
+                payloadHash: crypto.createHash('sha256').update(summaryJson).digest('hex'),
+                eventTimestamp: st?.timestamp ? String(st.timestamp) : null,
+                processingStatus: 'processed',
+                relatedMessageId: providerMsgId,
+                rawSummaryJson: summaryJson,
+                receivedAt: nowIso,
               });
 
               const queueRows = await db
@@ -798,22 +810,30 @@ export function registerPrompt8CommRoutes(
               const dup = await db
                 .select({ id: webhookEvents.id })
                 .from(webhookEvents)
-                .where(eq(webhookEvents.idempotencyKey, idemKey))
+                .where(
+                  and(
+                    eq(webhookEvents.provider, 'whatsapp_cloud_api'),
+                    eq(webhookEvents.externalEventId, idemKey)
+                  )
+                )
                 .limit(1);
               if (dup.length > 0) {
                 deduplicatedCount += 1;
                 continue;
               }
 
+              const optOutSummary = JSON.stringify({ id: msgId, from: maskPhoneForDisplay(fromPhone) });
               await db.insert(webhookEvents).values({
                 id: crypto.randomUUID(),
                 provider: 'whatsapp_cloud_api',
-                eventType: 'whatsapp_opt_out',
-                externalEventId: msgId,
-                idempotencyKey: idemKey,
-                signatureValid: true,
-                payloadJson: JSON.stringify({ id: msgId, from: maskPhoneForDisplay(fromPhone) }),
-                processedAt: nowIso,
+                externalEventId: idemKey,
+                signatureVerified: true,
+                payloadHash: crypto.createHash('sha256').update(optOutSummary).digest('hex'),
+                eventTimestamp: msg?.timestamp ? String(msg.timestamp) : null,
+                processingStatus: 'processed',
+                relatedMessageId: msgId,
+                rawSummaryJson: optOutSummary,
+                receivedAt: nowIso,
               });
 
               const allUsers = await db

@@ -18,6 +18,9 @@ import { PortalPage } from './pages/PortalPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { EnterpriseAdminPage } from './pages/EnterpriseAdminPage';
+import { DigitalStorePage } from './pages/DigitalStorePage';
+import { DigitalHistoryPage } from './pages/DigitalHistoryPage';
+import { DigitalPaymentOutcomePage } from './pages/DigitalPaymentOutcomePage';
 import type { CartItem, WishlistItemRecord } from './shared/commerce';
 import type {
   AppRoute,
@@ -54,6 +57,12 @@ const VALID_ROUTES = new Set<AppRoute>([
   'checkout',
   'track',
   'verify',
+  'digital-store',
+  'digital-store-history',
+  'digital-payment-pending',
+  'digital-payment-success',
+  'digital-payment-failed',
+  'digital-payment-expired',
 ]);
 
 const CART_STORAGE_KEY = 'dgoinks_cart_v1';
@@ -79,23 +88,85 @@ function loadStoredLanguage(): LanguageCode {
   }
 }
 
-function readRouteState(): { route: AppRoute; verifyToken: string } {
-  if (typeof window === 'undefined') return { route: 'home', verifyToken: '' };
-  const raw = window.location.hash.replace(/^#/, '');
-  if (raw.startsWith('verify/')) {
+function readRouteState(): {
+  route: AppRoute;
+  verifyToken: string;
+  digitalOrderId: string;
+  digitalGuestToken: string;
+} {
+  if (typeof window === 'undefined') {
+    return { route: 'home', verifyToken: '', digitalOrderId: '', digitalGuestToken: '' };
+  }
+  const rawHash = window.location.hash.replace(/^#/, '');
+  const [hashPathRaw, hashQueryRaw = ''] = rawHash.split('?');
+  const hashPath = hashPathRaw.replace(/^\/+/, '');
+  const searchParams = new URLSearchParams(hashQueryRaw || window.location.search);
+  const digitalOrderId = searchParams.get('order_id') || searchParams.get('orderNumber') || '';
+  const digitalGuestToken = searchParams.get('accessToken') || '';
+
+  if (hashPath.startsWith('verify/')) {
     return {
       route: 'verify',
-      verifyToken: decodeURIComponent(raw.slice('verify/'.length)),
+      verifyToken: decodeURIComponent(hashPath.slice('verify/'.length)),
+      digitalOrderId: '',
+      digitalGuestToken: '',
     };
   }
-  const route = raw as AppRoute;
-  return { route: VALID_ROUTES.has(route) ? route : 'home', verifyToken: '' };
+
+  const normalizedHashAlias: Record<string, AppRoute> = {
+    'digital-store': 'digital-store',
+    'digital-store/history': 'digital-store-history',
+    'digital-store-history': 'digital-store-history',
+    'digital-store/payment-pending': 'digital-payment-pending',
+    'digital-payment-pending': 'digital-payment-pending',
+    'digital-store/payment-success': 'digital-payment-success',
+    'digital-payment-success': 'digital-payment-success',
+    'digital-store/payment-failed': 'digital-payment-failed',
+    'digital-payment-failed': 'digital-payment-failed',
+    'digital-store/payment-expired': 'digital-payment-expired',
+    'digital-payment-expired': 'digital-payment-expired',
+  };
+
+  if (hashPath && normalizedHashAlias[hashPath]) {
+    return {
+      route: normalizedHashAlias[hashPath],
+      verifyToken: '',
+      digitalOrderId,
+      digitalGuestToken,
+    };
+  }
+
+  if (hashPath && VALID_ROUTES.has(hashPath as AppRoute)) {
+    return {
+      route: hashPath as AppRoute,
+      verifyToken: '',
+      digitalOrderId,
+      digitalGuestToken,
+    };
+  }
+
+  // Fallback to clean pathname routing (e.g. /digital-store, /digital-store/history, Midtrans finish URL)
+  const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  if (pathname && normalizedHashAlias[pathname]) {
+    return {
+      route: normalizedHashAlias[pathname],
+      verifyToken: '',
+      digitalOrderId,
+      digitalGuestToken,
+    };
+  }
+
+  return { route: 'home', verifyToken: '', digitalOrderId, digitalGuestToken };
 }
 
 export default function App() {
   const initialRouteState = readRouteState();
   const [activeRoute, setActiveRoute] = useState<AppRoute>(initialRouteState.route);
   const [verifyToken, setVerifyToken] = useState<string>(initialRouteState.verifyToken);
+  const [digitalOrderId, setDigitalOrderId] = useState<string>(initialRouteState.digitalOrderId);
+  const [digitalGuestToken, setDigitalGuestToken] = useState<string>(
+    initialRouteState.digitalGuestToken
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -295,8 +366,21 @@ export default function App() {
     if (route !== 'verify') {
       setVerifyToken('');
     }
+    if (!route.startsWith('digital-payment-')) {
+      setDigitalOrderId('');
+      setDigitalGuestToken('');
+    }
     if (typeof window !== 'undefined') {
-      window.location.hash = route === 'home' ? '' : route;
+      if (window.location.pathname !== '/') {
+        window.history.replaceState(null, '', '/');
+      }
+      const hashTarget =
+        route === 'home'
+          ? ''
+          : route === 'digital-store-history'
+            ? 'digital-store/history'
+            : route;
+      window.location.hash = hashTarget;
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, []);
@@ -316,6 +400,8 @@ export default function App() {
       const parsed = readRouteState();
       setActiveRoute(parsed.route);
       setVerifyToken(parsed.verifyToken);
+      setDigitalOrderId(parsed.digitalOrderId);
+      setDigitalGuestToken(parsed.digitalGuestToken);
       setMobileMenuOpen(false);
     };
     window.addEventListener('hashchange', onHashChange);
@@ -754,6 +840,33 @@ export default function App() {
 
         {activeRoute === 'track' ? (
           <TrackOrderPage authUser={authUser} onNavigate={navigateTo} />
+        ) : null}
+
+        {activeRoute === 'digital-store' ? (
+          <DigitalStorePage authUser={authUser} onNavigate={navigateTo} />
+        ) : null}
+
+        {activeRoute === 'digital-store-history' ? (
+          <DigitalHistoryPage authUser={authUser} onNavigate={navigateTo} />
+        ) : null}
+
+        {activeRoute === 'digital-payment-pending' ||
+        activeRoute === 'digital-payment-success' ||
+        activeRoute === 'digital-payment-failed' ||
+        activeRoute === 'digital-payment-expired' ? (
+          <DigitalPaymentOutcomePage
+            mode={
+              activeRoute.replace('digital-payment-', '') as
+                | 'pending'
+                | 'success'
+                | 'failed'
+                | 'expired'
+            }
+            authUser={authUser}
+            orderIdentifier={digitalOrderId}
+            guestAccessToken={digitalGuestToken}
+            onNavigate={navigateTo}
+          />
         ) : null}
       </main>
 

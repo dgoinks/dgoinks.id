@@ -28,11 +28,13 @@ import {
   Wallet,
   Warehouse,
   X,
+  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminActivityLogsView } from '../components/admin/AdminActivityLogsView';
 import { AdminBiAnalyticsView } from '../components/admin/AdminBiAnalyticsView';
 import { AdminCommunicationCenterView } from '../components/admin/AdminCommunicationCenterView';
+import { AdminDigitalStoreView } from '../components/admin/AdminDigitalStoreView';
 import { AdminGovernanceSystemView } from '../components/admin/AdminGovernanceSystemView';
 import { AdminOrdersView } from '../components/admin/AdminOrdersView';
 import { AdminOverviewView } from '../components/admin/AdminOverviewView';
@@ -101,6 +103,7 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   activity_logs: FileClock,
   notifications: Bell,
   communications: MessageSquare,
+  digital_store: Zap,
   settings: Settings,
 };
 
@@ -826,6 +829,14 @@ export function EnterpriseAdminPage({
 
           {currentId === 'communications' ? (
             <AdminCommunicationCenterView canManage={canDo('communications', 'manage')} />
+          ) : null}
+
+          {currentId === 'digital_store' ? (
+            <AdminDigitalStoreView
+              canManage={canDo('digital_store', 'manage')}
+              canUpdate={canDo('digital_store', 'update')}
+              canExport={canDo('digital_store', 'export')}
+            />
           ) : null}
 
           {currentId === 'audit_logs' ||

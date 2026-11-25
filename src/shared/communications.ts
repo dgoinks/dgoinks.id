@@ -37,6 +37,7 @@ export const NOTIFICATION_CATEGORIES = [
   'commission',
   'wallet',
   'settlement',
+  'finance',
   'security',
   'system',
   'marketing',
@@ -741,4 +742,37 @@ export function buildMediaUploadValidationError(detected: DetectedMediaSignature
     return 'File video maksimal 25 MB.';
   }
   return null;
+}
+
+export function formatDeliveryStatusLabel(status: string, language: 'id' | 'en' = 'id'): string {
+  const s = status.toUpperCase();
+  const labels: Record<string, { id: string; en: string }> = {
+    QUEUED: { id: 'Dalam Antrean', en: 'Queued' },
+    PROCESSING: { id: 'Diproses', en: 'Processing' },
+    SENT: { id: 'Terkirim ke Provider', en: 'Sent to Provider' },
+    DELIVERED: { id: 'Terkirim', en: 'Delivered' },
+    READ: { id: 'Dibaca', en: 'Read' },
+    FAILED: { id: 'Gagal', en: 'Failed' },
+    CANCELLED: { id: 'Dibatalkan', en: 'Cancelled' },
+  };
+  return labels[s]?.[language] ?? status;
+}
+
+export function formatNotificationCategoryLabel(category: string, language: 'id' | 'en' = 'id'): string {
+  const c = category.toLowerCase();
+  const labels: Record<string, { id: string; en: string }> = {
+    transactional: { id: 'Transaksional', en: 'Transactional' },
+    order: { id: 'Pesanan', en: 'Orders' },
+    payment: { id: 'Pembayaran', en: 'Payments' },
+    partner: { id: 'Kemitraan', en: 'Partnership' },
+    inventory: { id: 'Stok & Gudang', en: 'Inventory & Stock' },
+    commission: { id: 'Komisi', en: 'Commissions' },
+    wallet: { id: 'Dompet Mitra', en: 'Partner Wallet' },
+    settlement: { id: 'Settlement', en: 'Settlements' },
+    finance: { id: 'Keuangan & Rekonsiliasi', en: 'Finance & Reconciliation' },
+    security: { id: 'Keamanan', en: 'Security' },
+    system: { id: 'Sistem', en: 'System' },
+    marketing: { id: 'Promosi', en: 'Marketing' },
+  };
+  return labels[c]?.[language] ?? category;
 }

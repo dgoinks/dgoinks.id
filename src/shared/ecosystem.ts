@@ -13,7 +13,13 @@ export type AppRoute =
   | 'admin'
   | 'checkout'
   | 'track'
-  | 'verify';
+  | 'verify'
+  | 'digital-store'
+  | 'digital-store-history'
+  | 'digital-payment-pending'
+  | 'digital-payment-success'
+  | 'digital-payment-failed'
+  | 'digital-payment-expired';
 
 export type PartnershipTierCode =
   | 'reseller'

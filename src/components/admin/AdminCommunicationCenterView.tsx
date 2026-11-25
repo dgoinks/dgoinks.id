@@ -39,7 +39,7 @@ interface AdminCommunicationCenterViewProps {
   canManage?: boolean;
 }
 
-const INTEGRATION_TONE: Record<IntegrationStatus, 'success' | 'warning' | 'error' | 'neutral'> = {
+const INTEGRATION_TONE: Record<string, 'success' | 'warning' | 'error' | 'neutral'> = {
   CONFIGURED: 'success',
   NOT_CONFIGURED: 'warning',
   FAILED: 'error',

@@ -66,6 +66,20 @@ export function Footer({ language = 'id', onNavigate }: FooterProps) {
                 </a>
               </li>
               <li>
+                <a href="#digital-store" onClick={go('digital-store')} className="hover:text-[#4F9D45]">
+                  {nav.digitalStore}
+                </a>
+              </li>
+              <li>
+                <a
+                  href="#digital-store/history"
+                  onClick={go('digital-store-history')}
+                  className="hover:text-[#4F9D45]"
+                >
+                  {nav.digitalHistory}
+                </a>
+              </li>
+              <li>
                 <a href="#ingredients" onClick={go('ingredients')} className="hover:text-[#4F9D45]">
                   {f.ingredientsLink}
                 </a>

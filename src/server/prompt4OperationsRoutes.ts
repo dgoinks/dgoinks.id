@@ -859,7 +859,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           message: `Stok produk ${productId} pada ${whInfo?.warehouseName || warehouseId} tersisa ${resultSnapshot.afterAvailable} unit.`,
           relatedEntityType: 'inventory_balances',
           relatedRecordId: productId,
-          priority: isOut ? 'urgent' : 'high',
+          priority: isOut ? 'critical' : 'high',
           roleCodes: ['super_admin', 'admin', 'operations_manager', 'warehouse_manager'],
         });
 
@@ -873,7 +873,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
             message: `Stok produk ${productId} di ${whInfo.warehouseName} tinggal ${resultSnapshot.afterAvailable} unit.`,
             relatedEntityType: 'inventory_balances',
             relatedRecordId: productId,
-            priority: isOut ? 'urgent' : 'high',
+            priority: isOut ? 'critical' : 'high',
           });
         }
       }

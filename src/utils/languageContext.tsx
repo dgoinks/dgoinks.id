@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext } from 'react';
 import type { LanguageCode } from '../shared/i18n';
 
 interface LanguageContextValue {
@@ -21,6 +21,9 @@ export function useLanguage(): LanguageContextValue {
 export function useLocalizedCopy() {
   const { language, setLanguage } = useLanguage();
   const isId = language === 'id';
-  const bi = (idText: string, enText: string) => (isId ? idText : enText);
+  const bi = useCallback(
+    (idText: string, enText: string) => (isId ? idText : enText),
+    [isId]
+  );
   return { language, setLanguage, isId, bi };
 }

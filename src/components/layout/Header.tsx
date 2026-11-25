@@ -40,6 +40,7 @@ export function Header({
   const primaryNav: { route: AppRoute; label: string }[] = [
     { route: 'home', label: t.nav.home },
     { route: 'products', label: t.nav.products },
+    { route: 'digital-store', label: t.nav.digitalStore },
     { route: 'track', label: t.nav.trackOrder },
     { route: 'locations', label: t.nav.locations },
     { route: 'partnership', label: t.nav.partnership },
@@ -59,7 +60,7 @@ export function Header({
         aria-hidden="true"
         className="h-[3px] w-full bg-gradient-to-r from-[#28643B] via-[#A8D92F] to-[#63C6E8]"
       />
-      <div className="mx-auto flex h-[53px] lg:h-[61px] max-w-7xl items-center justify-between gap-4 sm:gap-6 px-3.5 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-[53px] lg:h-[61px] max-w-7xl items-center justify-between gap-3 sm:gap-5 px-3.5 sm:px-6 lg:px-8">
         {/* Zone 1: Brand Wordmark */}
         <a
           href="#home"
@@ -76,12 +77,15 @@ export function Header({
         {/* Zone 2: Concise Single-Line Navigation */}
         <nav
           aria-label={language === 'id' ? 'Navigasi utama' : 'Primary navigation'}
-          className="hidden lg:flex items-center gap-5 xl:gap-6"
+          className="hidden lg:flex items-center gap-4 xl:gap-5"
         >
           {primaryNav.map((item) => {
             const isActive =
               activeRoute === item.route ||
               (item.route === 'products' && activeRoute === 'ingredients') ||
+              (item.route === 'digital-store' &&
+                (activeRoute === 'digital-store-history' ||
+                  activeRoute.startsWith('digital-payment-'))) ||
               (item.route === 'contact' && activeRoute === 'faq');
             return (
               <a

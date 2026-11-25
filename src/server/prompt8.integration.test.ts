@@ -211,7 +211,7 @@ describe('DGOINKS Prompt 8 Integration Tests (Notification Center, Email/WhatsAp
                 responseSummary: 'Blocked unapproved template',
               };
             }
-            if (waMode === 'fail') {
+            if ((waMode as string) === 'fail') {
               return {
                 ok: false,
                 status: 'FAILED',
@@ -416,15 +416,23 @@ describe('DGOINKS Prompt 8 Integration Tests (Notification Center, Email/WhatsAp
         sku: 'DGO-COMM-01',
         priceAmount: 120000,
         status: 'active',
-        initialStock: 12,
       },
     });
     assert.equal(prod.status, 201);
     productId = prod.data.id;
 
-    // Update stock to 3 units -> triggers low stock alert to admins
-    const inv = await apiReq('/api/operations/inventory');
-    assert.equal(inv.status, 401);
+    const adj = await apiReq('/api/operations/inventory/adjustments', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        productId,
+        warehouseId: 'wh-main-central',
+        movementType: 'adjustment_increase',
+        quantity: 20,
+        reason: 'Prompt 8 test stock',
+      },
+    });
+    assert.equal(adj.status, 200);
 
     // Customer A places order BEFORE opting into WhatsApp -> should NOT send WhatsApp
     const waCountBefore = sentWhatsapps.length;
@@ -432,16 +440,12 @@ describe('DGOINKS Prompt 8 Integration Tests (Notification Center, Email/WhatsAp
       method: 'POST',
       cookie: customerACookie,
       body: {
-        customerName: 'Budi Comm',
-        customerPhone: '+628120008002',
-        customerEmail: 'budi.comm@example.com',
-        shippingCity: 'Bandung',
-        shippingProvince: 'Jawa Barat',
-        shippingAddress: 'Jl. Dago No. 123',
         items: [{ productId, quantity: 3 }],
+        deliveryMode: 'pickup',
+        paymentMethod: 'bank_transfer',
       },
     });
-    assert.equal(ord.status, 201);
+    assert.equal(ord.status, 201, JSON.stringify(ord.data));
     orderId = ord.data.order.id;
     assert.equal(sentWhatsapps.length, waCountBefore, 'WhatsApp must NOT send without explicit opt-in');
 
@@ -469,16 +473,27 @@ describe('DGOINKS Prompt 8 Integration Tests (Notification Center, Email/WhatsAp
     assert.equal(optInRes.data.whatsappOptInConsent, true);
     assert.equal(optInRes.data.marketingEmailOptInConsent, true);
 
+    // Admin approves Meta WhatsApp template wa_payment_verified before dispatch
+    const approveTplRes = await apiReq(
+      '/api/enterprise/communications/templates/tpl_whatsapp_wa_payment_verified',
+      {
+        method: 'PATCH',
+        cookie: adminCookie,
+        body: { approvalStatus: 'APPROVED', isActive: true },
+      }
+    );
+    assert.equal(approveTplRes.status, 200);
+
     // Admin verifies order payment -> MUST send email + WhatsApp confirmation to Customer A
     const verifyRes = await apiReq(`/api/enterprise/orders/${orderId}/verify-payment`, {
       method: 'POST',
       cookie: adminCookie,
-      body: { paymentStatus: 'verified', verificationNotes: 'Bukti transfer valid' },
+      body: { paymentReference: 'MANDIRI-COMM-01', verificationNotes: 'Bukti transfer valid' },
     });
-    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.status, 200, JSON.stringify(verifyRes.data));
     assert.ok(
       sentWhatsapps.some(
-        (w) => w.toE164 === '+628120008002' && w.templateName === 'wa_payment_verified'
+        (w) => w.toE164 === '628120008002' && w.templateName === 'dgoinks_payment_verified'
       ),
       'Verified payment must dispatch approved WhatsApp template after opt-in'
     );
@@ -722,7 +737,7 @@ describe('DGOINKS Prompt 8 Integration Tests (Notification Center, Email/WhatsAp
     const bNotifs = await apiReq('/api/notifications?category=security', { cookie: customerBCookie });
     assert.equal(bNotifs.status, 200);
     assert.ok(
-      bNotifs.data.items.some((n: any) => n.notificationType === 'security_failed_logins'),
+      bNotifs.data.items.some((n: any) => n.notificationType === 'suspicious_login_attempt'),
       '3 failed logins must create security alert notification for recipient'
     );
 

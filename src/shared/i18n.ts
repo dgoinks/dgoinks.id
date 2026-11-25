@@ -25,6 +25,8 @@ export interface SiteTranslations {
     register: string;
     portal: string;
     signOut: string;
+    digitalStore: string;
+    digitalHistory: string;
   };
   hero: {
     eyebrow: string;
@@ -131,6 +133,8 @@ const EN_TRANSLATIONS: SiteTranslations = {
     register: 'Register',
     portal: 'Portal',
     signOut: 'Sign Out',
+    digitalStore: 'Digital Store',
+    digitalHistory: 'Digital History',
   },
   hero: {
     eyebrow: 'DGOINKS · PT AINK JAYA SEJAHTERA',
@@ -329,6 +333,8 @@ const ID_TRANSLATIONS: SiteTranslations = {
     register: 'Daftar',
     portal: 'Portal',
     signOut: 'Keluar',
+    digitalStore: 'Digital Store',
+    digitalHistory: 'Riwayat Digital',
   },
   hero: {
     eyebrow: 'DGOINKS · PT AINK JAYA SEJAHTERA',
