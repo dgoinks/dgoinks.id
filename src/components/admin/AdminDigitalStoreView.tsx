@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatDigitalStatusLabel } from '../../shared/digitalStore';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { apiFetch } from '../../utils/sessionClient';
+import { DigiflazzSyncStatusPanel } from './DigiflazzSyncStatusPanel';
 
 async function parseJsonSafe(res: Response): Promise<Record<string, any>> {
   const text = await res.text();
@@ -397,6 +398,12 @@ export function AdminDigitalStoreView({
       {/* TAB: OVERVIEW & CONFIG */}
       {tab === 'overview' && overview ? (
         <div className="space-y-6">
+          <DigiflazzSyncStatusPanel
+            canManage={canManage}
+            defaultGuideOpen={true}
+            onAfterSync={loadAll}
+          />
+
           {/* Honest Gateway Status Cards */}
           <div className="grid gap-4 md:grid-cols-2">
             <div className="rounded-2xl border border-[#DCE8D0] bg-[#FFFFFF] p-5 space-y-2.5">

@@ -1551,6 +1551,33 @@ export function registerDigitalStoreRoutes(
       });
     }
 
+    const digiflazzEvent =
+      typeof req.headers['x-digiflazz-event'] === 'string'
+        ? req.headers['x-digiflazz-event'].trim().toLowerCase()
+        : '';
+    if (!refId && (digiflazzEvent === 'ping' || bodyObj.hook_id !== undefined)) {
+      await db
+        .insert(digiflazzWebhookEvents)
+        .values({
+          id: crypto.randomUUID(),
+          externalEventId: `ping:${payloadHash}:${crypto.randomUUID()}`,
+          refId: 'PING',
+          signatureVerified: true,
+          payloadHash,
+          providerStatus: 'PING',
+          processingStatus: 'ping_verified',
+          rawSummaryJson: JSON.stringify({ event: digiflazzEvent || 'ping' }),
+        })
+        .onConflictDoNothing();
+
+      return res.json({
+        ok: true,
+        event: 'ping',
+        signatureVerified: true,
+        message: 'Webhook Digiflazz terverifikasi (X-Hub-Signature valid) dan siap menerima update.',
+      });
+    }
+
     if (!refId) {
       return res.status(400).json({ ok: false, message: 'ref_id Digiflazz wajib ada.' });
     }
@@ -1798,6 +1825,121 @@ export function registerDigitalStoreRoutes(
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Gagal memuat ringkasan Digital Store.',
+        });
+      }
+    }
+  );
+
+  // 10b. Real-Time Digiflazz -> Turso Sync Status Monitor
+  app.get(
+    '/api/enterprise/digital-store/sync-status',
+    requireEnterprisePermission('digital_store', 'view'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const turso = getTursoConfigStatus();
+      try {
+        const baseUrl = resolveAppBaseUrl(req);
+        const [allProducts, syncLogs, webhookEvents, defaultMarkup] = await Promise.all([
+          db.select().from(digitalProducts),
+          db
+            .select()
+            .from(digitalCatalogSyncLogs)
+            .orderBy(desc(digitalCatalogSyncLogs.startedAt))
+            .limit(8),
+          db
+            .select({
+              id: digiflazzWebhookEvents.id,
+              refId: digiflazzWebhookEvents.refId,
+              signatureVerified: digiflazzWebhookEvents.signatureVerified,
+              providerStatus: digiflazzWebhookEvents.providerStatus,
+              rc: digiflazzWebhookEvents.rc,
+              processingStatus: digiflazzWebhookEvents.processingStatus,
+              receivedAt: digiflazzWebhookEvents.receivedAt,
+            })
+            .from(digiflazzWebhookEvents)
+            .orderBy(desc(digiflazzWebhookEvents.receivedAt))
+            .limit(5),
+          getActiveDefaultDigitalMarkup(db),
+        ]);
+
+        const now = new Date();
+        let eligibleSkus = 0;
+        let cutoffSkus = 0;
+        let disabledSkus = 0;
+
+        for (const p of allProducts) {
+          const rec: DigitalProductRecord = {
+            id: p.id,
+            categorySlug: p.categorySlug as DigitalCategorySlug,
+            buyerSkuCode: p.buyerSkuCode,
+            productName: p.productName,
+            brand: p.brand,
+            typeName: p.typeName,
+            sellerName: p.sellerName,
+            basePrice: p.basePrice,
+            markupAmount: defaultMarkup,
+            sellingPrice: p.basePrice + defaultMarkup,
+            buyerProductStatus: Boolean(p.buyerProductStatus),
+            sellerProductStatus: Boolean(p.sellerProductStatus),
+            isAdminEnabled: Boolean(p.isAdminEnabled),
+            unlimitedStock: Boolean(p.unlimitedStock),
+            stock: p.stock,
+            multi: Boolean(p.multi),
+            startCutOff: p.startCutOff,
+            endCutOff: p.endCutOff,
+            description: p.description,
+            requiresZoneId: Boolean(p.requiresZoneId),
+            inputSchemaJson: p.inputSchemaJson,
+            lastSyncedAt: p.lastSyncedAt,
+          };
+          if (!p.isAdminEnabled || !p.buyerProductStatus || !p.sellerProductStatus) {
+            disabledSkus += 1;
+          } else if (isProductInCutOff(rec, now)) {
+            cutoffSkus += 1;
+          } else if (isDigitalProductPubliclyEligible(rec, now)) {
+            eligibleSkus += 1;
+          }
+        }
+
+        const digiflazz = getDigiflazzConfigStatus();
+        const latestSync = syncLogs[0] ?? null;
+        const lastSuccessSync = syncLogs.find((l) => l.status === 'SUCCESS') ?? null;
+
+        return res.json({
+          ok: true,
+          checkedAt: now.toISOString(),
+          digiflazz,
+          turso: {
+            configured: turso.configured,
+            urlScheme: turso.urlScheme,
+            message: turso.message,
+          },
+          catalog: {
+            totalSkus: allProducts.length,
+            eligibleSkus,
+            cutoffSkus,
+            disabledSkus,
+            lastSyncedAt: lastSuccessSync?.completedAt ?? null,
+          },
+          latestSync,
+          recentSyncLogs: syncLogs,
+          webhook: {
+            payloadPath: '/api/webhooks/digiflazz',
+            payloadUrl: baseUrl ? `${baseUrl}/api/webhooks/digiflazz` : null,
+            signatureHeader: 'X-Hub-Signature',
+            supportedAlgorithms: ['sha1=<hmac_sha1_hex>', 'sha256=<hmac_sha256_hex>'],
+            secretEnvVar: 'DIGIFLAZZ_WEBHOOK_SECRET',
+            secretConfigured: digiflazz.webhookSecretConfigured,
+            recentEvents: webhookEvents,
+          },
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat status sinkronisasi Digiflazz.',
         });
       }
     }

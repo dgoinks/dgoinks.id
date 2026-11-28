@@ -44,6 +44,7 @@ import { AdminReconciliationView } from '../components/admin/AdminReconciliation
 import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
+import { DigiflazzSyncStatusPanel } from '../components/admin/DigiflazzSyncStatusPanel';
 import { BrandMark } from '../components/BrandMark';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
 import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel';
@@ -693,7 +694,15 @@ export function EnterpriseAdminPage({
         {/* Active Module Workspace */}
         <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {currentId === 'overview' ? (
-            <AdminOverviewView onNavigateSection={selectSection} />
+            <div className="space-y-6">
+              {canDo('digital_store', 'view') ? (
+                <DigiflazzSyncStatusPanel
+                  canManage={canDo('digital_store', 'manage')}
+                  onOpenDigitalStore={() => selectSection('digital_store')}
+                />
+              ) : null}
+              <AdminOverviewView onNavigateSection={selectSection} />
+            </div>
           ) : null}
 
           {currentId === 'bi_analytics' ? (

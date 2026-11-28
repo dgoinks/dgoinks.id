@@ -1041,4 +1041,65 @@ describe('DGOINKS Digital Store — Full Integration Suite', () => {
     assert.equal(backRes.data.ok, true);
     assert.equal(backRes.data.disabledCount, 1150);
   });
+
+  test('8. Exposes real-time sync-status endpoint with Turso metrics & webhook security details, and verifies signed Digiflazz ping event', async () => {
+    // Non-admin blocked
+    const denied = await apiReq('/api/enterprise/digital-store/sync-status', {
+      cookie: customerCookie,
+    });
+    assert.equal(denied.status, 403);
+
+    // Admin gets real-time sync status from Turso
+    const statusRes = await apiReq('/api/enterprise/digital-store/sync-status', {
+      cookie: adminCookie,
+    });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.data.ok, true);
+    assert.equal(statusRes.data.turso.configured, true);
+    assert.equal(statusRes.data.latestSync.status, 'SUCCESS');
+    assert.ok(Array.isArray(statusRes.data.recentSyncLogs));
+    assert.equal(statusRes.data.webhook.payloadPath, '/api/webhooks/digiflazz');
+    assert.equal(statusRes.data.webhook.signatureHeader, 'X-Hub-Signature');
+    assert.equal(statusRes.data.webhook.secretConfigured, true);
+
+    // Ping with invalid signature rejected (401)
+    const pingObj = { hook_id: 123456, zen: 'Digiflazz ping test' };
+    const pingRaw = JSON.stringify(pingObj);
+    const badPing = await apiReq('/api/webhooks/digiflazz', {
+      method: 'POST',
+      headers: {
+        'X-Digiflazz-Event': 'ping',
+        'X-Hub-Signature': 'sha1=0000000000000000000000000000000000000000',
+      },
+      body: pingObj,
+    });
+    assert.equal(badPing.status, 401);
+
+    // Ping with valid HMAC-SHA1 signature accepted (200) and recorded
+    const validSig = `sha1=${crypto
+      .createHmac('sha1', 'digiflazz_wh_secret')
+      .update(pingRaw, 'utf8')
+      .digest('hex')}`;
+    const okPing = await apiReq('/api/webhooks/digiflazz', {
+      method: 'POST',
+      headers: {
+        'X-Digiflazz-Event': 'ping',
+        'X-Hub-Signature': validSig,
+      },
+      body: pingObj,
+    });
+    assert.equal(okPing.status, 200);
+    assert.equal(okPing.data.ok, true);
+    assert.equal(okPing.data.event, 'ping');
+    assert.equal(okPing.data.signatureVerified, true);
+
+    const statusAfterPing = await apiReq('/api/enterprise/digital-store/sync-status', {
+      cookie: adminCookie,
+    });
+    assert.ok(
+      statusAfterPing.data.webhook.recentEvents.some(
+        (ev: any) => ev.refId === 'PING' && ev.signatureVerified === true
+      )
+    );
+  });
 });
