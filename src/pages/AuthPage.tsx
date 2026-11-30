@@ -141,15 +141,29 @@ export function AuthPage({
         credentials: 'same-origin',
         body: JSON.stringify(bodyPayload),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
 
-      if (!res.ok || !data.ok || !data.user) {
-        if (data.errors && typeof data.errors === 'object') {
+      if (!res.ok || !data?.ok || !data?.user) {
+        if (data?.errors && typeof data.errors === 'object') {
           setFieldErrors(data.errors);
         }
         setServerError(
-          data.message ??
-            bi('Permintaan autentikasi belum dapat diselesaikan.', 'Authentication request could not be completed.')
+          data?.message ??
+            (res.status >= 500
+              ? bi(
+                  `Server autentikasi mengembalikan galat HTTP ${res.status}. Pastikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN sudah aktif di server.`,
+                  `Authentication server returned HTTP ${res.status}. Please verify TURSO_DATABASE_URL and TURSO_AUTH_TOKEN on the server.`
+                )
+              : bi(
+                  'Permintaan autentikasi belum dapat diselesaikan.',
+                  'Authentication request could not be completed.'
+                ))
         );
         return;
       }

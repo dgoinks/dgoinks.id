@@ -109,7 +109,9 @@ export function loadGeneratedEcosystemSqlStatements(): string[] {
  * seeds roles & permissions idempotently, and safely backfills Member IDs for legacy rows
  * without ever modifying existing Member IDs or overwriting data.
  */
-export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
+export async function bootstrapTursoDatabase(options?: {
+  force?: boolean;
+}): Promise<BootstrapResult> {
   const config = getTursoConfigStatus();
   if (!config.configured) {
     return {
@@ -145,6 +147,50 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
     await client.execute('PRAGMA foreign_keys = ON');
 
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
+    const schemaSignature = crypto
+      .createHash('sha256')
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}`)
+      .digest('hex')
+      .slice(0, 20);
+
+    if (!options?.force) {
+      const quickTablesRes = await client.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+      );
+      const quickTables = quickTablesRes.rows.map((r) => String(r.name ?? '')).filter(Boolean);
+      const quickSet = new Set(quickTables);
+      const missingQuick = STAGE1_EXPECTED_TABLES.filter((t) => !quickSet.has(t));
+      if (
+        missingQuick.length === 0 &&
+        quickSet.has('system_settings') &&
+        quickSet.has('digital_products') &&
+        quickSet.has('notifications')
+      ) {
+        const versionRes = await client.execute({
+          sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key IN ('db.bootstrap_version', 'rbac.digital_store_seeded')`,
+          args: [],
+        });
+        const settingsMap = new Map(
+          versionRes.rows.map((r) => [String(r.setting_key ?? ''), String(r.value_json ?? '')])
+        );
+        if (
+          settingsMap.get('db.bootstrap_version') === JSON.stringify(schemaSignature) &&
+          settingsMap.has('rbac.digital_store_seeded')
+        ) {
+          return {
+            configured: true,
+            connected: true,
+            synced: true,
+            statementsExecuted: 0,
+            rolesSeeded: true,
+            existingTables: quickTables,
+            missingTablesAfterSync: [],
+            message: `Connected to Turso (${quickTables.length} tables verified).`,
+          };
+        }
+      }
+    }
+
     let executed = 0;
 
     // Order table creation so parent tables exist before dependent foreign keys,
@@ -691,6 +737,15 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
     const existingTables = tablesAfterRes.rows.map((r) => String(r.name ?? '')).filter(Boolean);
     const existingSet = new Set(existingTables);
     const missingTablesAfterSync = STAGE1_EXPECTED_TABLES.filter((t) => !existingSet.has(t));
+
+    if (missingTablesAfterSync.length === 0) {
+      await client.execute({
+        sql: `INSERT INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES ('set_db_bootstrap_version', 'system', 'db.bootstrap_version', ?, 0)
+              ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`,
+        args: [JSON.stringify(schemaSignature)],
+      });
+    }
 
     return {
       configured: true,

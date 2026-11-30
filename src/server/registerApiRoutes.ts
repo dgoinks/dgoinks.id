@@ -95,7 +95,7 @@ export function registerApiRoutes(
   });
 
   app.post('/api/db/sync', async (_req: Request, res: Response) => {
-    const result = await bootstrapTursoDatabase();
+    const result = await bootstrapTursoDatabase({ force: true });
     const statusCode = !result.configured || !result.connected ? 503 : 200;
     return res.status(statusCode).json(result);
   });

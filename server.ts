@@ -1,11 +1,10 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import type { Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { bootstrapTursoDatabase } from './src/db/bootstrap';
 import { getTursoConfigStatus } from './src/db/client';
-import { registerApiRoutes } from './src/server/registerApiRoutes';
+import { createDgoinksApp } from './src/server/createApp';
 import { startDigiflazzCatalogScheduler } from './src/server/digiflazzService';
 
 function parseCliFlag(flag: string): string | undefined {
@@ -73,54 +72,8 @@ export class ErrorOverlay extends HTMLElement {}
 `.trim();
 
 async function createAppServer() {
-  const app = express();
-  app.set('trust proxy', 1);
-  const defaultJsonParser = express.json({
-    limit: '1mb',
-    verify: (req, _res, buf) => {
-      (req as Request & { rawBody?: Buffer }).rawBody = buf;
-    },
-  });
-  app.use((req, res, next) => {
-    if (req.path === '/api/media/upload' || req.path === '/api/operations/uploads/product-image') {
-      return next();
-    }
-    return defaultJsonParser(req, res, next);
-  });
+  const { app, bootstrapPromise } = createDgoinksApp();
 
-  const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads');
-  const productUploadsDir = path.join(uploadsDir, 'products');
-  if (!fs.existsSync(productUploadsDir)) {
-    fs.mkdirSync(productUploadsDir, { recursive: true });
-  }
-  app.use('/uploads', express.static(uploadsDir, { maxAge: '7d' }));
-
-  // Start Turso schema/seed synchronization immediately without blocking port 3000 bind.
-  // API endpoints (except /api/health) await settlement so cold-start requests stay race-free.
-  let bootstrapSettled = false;
-  const bootstrapPromise = bootstrapTursoDatabase()
-    .then((startupSync) => {
-      if (startupSync.configured) {
-        console.log(`Turso auto-sync: ${startupSync.message}`);
-      }
-      return startupSync;
-    })
-    .catch((err) => {
-      console.error('Turso auto-sync error:', err);
-      return null;
-    })
-    .finally(() => {
-      bootstrapSettled = true;
-    });
-
-  app.use('/api', async (req, _res, next) => {
-    if (!bootstrapSettled && req.path !== '/health') {
-      await bootstrapPromise;
-    }
-    next();
-  });
-
-  registerApiRoutes(app);
   bootstrapPromise.finally(() => {
     startDigiflazzCatalogScheduler();
   });
@@ -144,6 +97,7 @@ async function createAppServer() {
     });
     app.use(vite.middlewares);
   } else {
+    const express = (await import('express')).default;
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {

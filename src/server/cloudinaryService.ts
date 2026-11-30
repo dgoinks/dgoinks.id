@@ -258,9 +258,16 @@ export async function uploadMediaAsset(input: MediaUploadInput): Promise<MediaUp
   }
 
   const subdir = input.localSubdir || 'media';
-  const uploadDir = path.resolve(process.cwd(), 'public', 'uploads', subdir);
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
+  let uploadDir = path.resolve(process.cwd(), 'public', 'uploads', subdir);
+  try {
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
+  } catch {
+    uploadDir = path.resolve('/tmp', 'dgoinks-uploads', subdir);
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
   }
   const filename = `${crypto.randomUUID()}.${detected.ext}`;
   const absPath = path.join(uploadDir, filename);
