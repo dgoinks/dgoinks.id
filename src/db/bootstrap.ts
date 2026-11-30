@@ -164,7 +164,8 @@ export async function bootstrapTursoDatabase(options?: {
         missingQuick.length === 0 &&
         quickSet.has('system_settings') &&
         quickSet.has('digital_products') &&
-        quickSet.has('notifications')
+        quickSet.has('notifications') &&
+        quickSet.has('auth_connection_diagnostics')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key IN ('db.bootstrap_version', 'rbac.digital_store_seeded')`,

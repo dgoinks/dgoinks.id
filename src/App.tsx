@@ -37,9 +37,29 @@ import {
   normalizeLanguageCode,
   type LanguageCode,
 } from './shared/i18n';
+import type { DatabaseConnectionSnapshot } from './shared/dbDiagnostics';
 import { resolveEffectiveUnitPrice } from './shared/operations';
 import { LanguageContext } from './utils/languageContext';
 import { apiFetch, clearClientSessionToken } from './utils/sessionClient';
+
+const INITIAL_DB_SNAPSHOT: DatabaseConnectionSnapshot = {
+  status: 'checking',
+  configured: false,
+  connected: false,
+  authServerReachable: true,
+  category: 'ok',
+  errorCode: null,
+  latencyMs: null,
+  tableCount: 0,
+  missingTableCount: 0,
+  urlScheme: null,
+  runtime: 'node',
+  checkedAt: new Date().toISOString(),
+  message: 'Checking database connectivity...',
+  userGuidanceId: 'Sedang memeriksa status koneksi server autentikasi dan database Turso...',
+  userGuidanceEn: 'Checking authentication server and Turso database connectivity...',
+  recentErrorCount: 0,
+};
 
 const VALID_ROUTES = new Set<AppRoute>([
   'home',
@@ -195,6 +215,9 @@ export default function App() {
   const [wishlistLoading, setWishlistLoading] = useState(false);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   const [portalInitialTab, setPortalInitialTab] = useState<string | undefined>(undefined);
+  const [dbDiagnostics, setDbDiagnostics] =
+    useState<DatabaseConnectionSnapshot>(INITIAL_DB_SNAPSHOT);
+  const [dbChecking, setDbChecking] = useState(true);
 
   const handleChangeLanguage = useCallback((nextLang: LanguageCode) => {
     setLanguage(nextLang);
@@ -467,9 +490,153 @@ export default function App() {
     }
   }, []);
 
+  const refreshDatabaseStatus = useCallback(
+    async (mode: 'poll' | 'probe' = 'poll'): Promise<DatabaseConnectionSnapshot> => {
+      setDbChecking(true);
+      const checkedAt = new Date().toISOString();
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineSnap: DatabaseConnectionSnapshot = {
+          status: 'disconnected',
+          configured: dbConfigured,
+          connected: false,
+          authServerReachable: false,
+          category: 'network_unreachable',
+          errorCode: 'BROWSER_OFFLINE',
+          latencyMs: null,
+          tableCount: 0,
+          missingTableCount: 0,
+          urlScheme: null,
+          runtime: 'node',
+          checkedAt,
+          message: 'Browser is offline.',
+          userGuidanceId:
+            'Koneksi internet perangkat Anda sedang terputus (offline). Masalah login bukan berasal dari kata sandi.',
+          userGuidanceEn:
+            'Your device internet connection is offline. Sign-in failures are due to network connectivity, not credentials.',
+          recentErrorCount: 0,
+        };
+        setDbDiagnostics(offlineSnap);
+        setDbChecking(false);
+        return offlineSnap;
+      }
+
+      try {
+        const endpoint =
+          mode === 'probe' ? '/api/diagnostics/turso/probe' : '/api/diagnostics/turso';
+        const res = await fetch(endpoint, {
+          method: mode === 'probe' ? 'POST' : 'GET',
+          cache: 'no-store',
+        });
+        const rawText = await res.text();
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
+
+        if (!res.ok || !data || typeof data.status !== 'string') {
+          const fallbackSnap: DatabaseConnectionSnapshot = {
+            status: 'disconnected',
+            configured: dbConfigured,
+            connected: false,
+            authServerReachable: res.status < 500,
+            category: 'server_error',
+            errorCode: `HTTP_${res.status}`,
+            latencyMs: null,
+            tableCount: 0,
+            missingTableCount: 0,
+            urlScheme: null,
+            runtime: 'node',
+            checkedAt,
+            message: `Diagnostic endpoint returned HTTP ${res.status}.`,
+            userGuidanceId: `Endpoint API /api/diagnostics/turso merespons HTTP ${res.status}. Pastikan rute serverless API aktif dan konfigurasi server lengkap.`,
+            userGuidanceEn: `Diagnostic API returned HTTP ${res.status}. Verify serverless API routes and server configuration.`,
+            recentErrorCount: 1,
+          };
+          setDbDiagnostics(fallbackSnap);
+          setDbChecking(false);
+          return fallbackSnap;
+        }
+
+        const liveSnap: DatabaseConnectionSnapshot = {
+          status: data.status,
+          configured: Boolean(data.configured),
+          connected: Boolean(data.connected),
+          authServerReachable: Boolean(data.authServerReachable ?? true),
+          category: data.category ?? 'ok',
+          errorCode: data.errorCode ?? null,
+          latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : null,
+          tableCount: Number(data.tableCount ?? 0),
+          missingTableCount: Number(data.missingTableCount ?? 0),
+          urlScheme: data.urlScheme ?? null,
+          runtime: data.runtime === 'vercel' ? 'vercel' : 'node',
+          checkedAt: data.checkedAt ?? checkedAt,
+          message: data.message ?? 'Connected to Turso Cloud Database.',
+          userGuidanceId:
+            data.userGuidanceId ?? 'Server autentikasi dan database Turso terhubung normal.',
+          userGuidanceEn:
+            data.userGuidanceEn ?? 'Authentication server and Turso database are connected normally.',
+          recentErrorCount: Number(data.recentErrorCount ?? 0),
+        };
+        setDbDiagnostics(liveSnap);
+        setDbChecking(false);
+        return liveSnap;
+      } catch {
+        const netFailSnap: DatabaseConnectionSnapshot = {
+          status: 'disconnected',
+          configured: dbConfigured,
+          connected: false,
+          authServerReachable: false,
+          category: 'network_unreachable',
+          errorCode: 'API_UNREACHABLE',
+          latencyMs: null,
+          tableCount: 0,
+          missingTableCount: 0,
+          urlScheme: null,
+          runtime: 'node',
+          checkedAt,
+          message: 'Unable to reach DGOINKS backend diagnostic endpoint.',
+          userGuidanceId:
+            'Browser gagal menjangkau API server DGOINKS. Periksa koneksi jaringan Anda atau status deployment backend.',
+          userGuidanceEn:
+            'Browser could not reach the DGOINKS backend API. Check your network connection or backend deployment status.',
+          recentErrorCount: 1,
+        };
+        setDbDiagnostics(netFailSnap);
+        setDbChecking(false);
+        return netFailSnap;
+      }
+    },
+    [dbConfigured]
+  );
+
   useEffect(() => {
     loadPlatformData();
-  }, [loadPlatformData]);
+    void refreshDatabaseStatus('poll');
+  }, [loadPlatformData, refreshDatabaseStatus]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      void refreshDatabaseStatus('poll');
+    };
+    const onOffline = () => {
+      void refreshDatabaseStatus('poll');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    const intervalId = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshDatabaseStatus('poll');
+      }
+    }, 45000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.clearInterval(intervalId);
+    };
+  }, [refreshDatabaseStatus]);
 
   const loadWishlist = useCallback(async () => {
     if (!authUser) {
@@ -778,6 +945,9 @@ export default function App() {
             mode={activeRoute}
             hasAdminAccount={hasAdminAccount}
             dbConfigured={catalogLoading ? true : dbConfigured}
+            dbDiagnostics={dbDiagnostics}
+            dbChecking={dbChecking}
+            onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
             onNavigate={(nextRoute) => {
               const target =
                 nextRoute === 'portal' ? postAuthRedirect : nextRoute;
@@ -866,7 +1036,15 @@ export default function App() {
         ) : null}
       </main>
 
-      <Footer language={language} onNavigate={navigateTo} />
+      <Footer
+        language={language}
+        onNavigate={navigateTo}
+        dbDiagnostics={dbDiagnostics}
+        dbChecking={dbChecking}
+        onRefreshDatabaseStatus={() => {
+          void refreshDatabaseStatus('probe');
+        }}
+      />
 
       <MobileBottomNav
         activeRoute={activeRoute}

@@ -75,6 +75,7 @@ import {
 } from './notificationEngine';
 import { recordDirectReferralRelationshipInTx } from './prompt6FinanceRoutes';
 import { sanitizeActivityMetadata } from '../shared/communications';
+import { recordTursoConnectionDiagnostic } from './dbDiagnosticsService';
 
 export type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -434,9 +435,19 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
   const config = getTursoConfigStatus();
   const db = getDb();
   if (!config.configured || !db) {
+    const diag = await recordTursoConnectionDiagnostic({
+      source: 'auth_session_check',
+      error: config.message,
+      statusOverride: 'not_configured',
+      clientIp: getRequestClientKey(req),
+    });
     return res.status(503).json({
       ok: false,
       message: config.message,
+      diagnosticCategory: diag.category,
+      errorCode: diag.errorCode,
+      guidanceId: diag.guidanceId,
+      guidanceEn: diag.guidanceEn,
     });
   }
 
@@ -451,9 +462,19 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
     req.authUser = user;
     return next();
   } catch (err) {
+    const diag = await recordTursoConnectionDiagnostic({
+      source: 'auth_session_check',
+      error: err,
+      statusOverride: 'error',
+      clientIp: getRequestClientKey(req),
+    });
     return res.status(500).json({
       ok: false,
-      message: err instanceof Error ? err.message : 'Unable to verify session.',
+      message: diag.safeMessage,
+      diagnosticCategory: diag.category,
+      errorCode: diag.errorCode,
+      guidanceId: diag.guidanceId,
+      guidanceEn: diag.guidanceEn,
     });
   }
 }
@@ -478,11 +499,20 @@ export function registerStage2Routes(app: Express) {
     const config = getTursoConfigStatus();
     const db = getDb();
     if (!config.configured || !db) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_me',
+        error: config.message,
+        statusOverride: 'not_configured',
+        clientIp: getRequestClientKey(req),
+      });
       return res.json({
         configured: false,
+        connected: false,
         authenticated: false,
         hasAdminAccount: false,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
         user: null,
       });
     }
@@ -494,17 +524,27 @@ export function registerStage2Routes(app: Express) {
       ]);
       return res.json({
         configured: true,
+        connected: true,
         authenticated: Boolean(user),
         hasAdminAccount: adminCount > 0,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
         user,
       });
-    } catch {
+    } catch (err) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_me',
+        error: err,
+        statusOverride: 'error',
+        clientIp: getRequestClientKey(req),
+      });
       return res.json({
         configured: true,
+        connected: false,
         authenticated: false,
         hasAdminAccount: false,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
         user: null,
       });
     }
@@ -514,7 +554,20 @@ export function registerStage2Routes(app: Express) {
     const config = getTursoConfigStatus();
     const db = getDb();
     if (!config.configured || !db) {
-      return res.status(503).json({ ok: false, message: config.message });
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_bootstrap_admin',
+        error: config.message,
+        statusOverride: 'not_configured',
+        clientIp: getRequestClientKey(req),
+      });
+      return res.status(503).json({
+        ok: false,
+        message: config.message,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
+      });
     }
 
     try {
@@ -612,9 +665,19 @@ export function registerStage2Routes(app: Express) {
         message: `Initial Super Admin account (${memberId}) created in Turso and signed in.`,
       });
     } catch (err) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_bootstrap_admin',
+        error: err,
+        statusOverride: 'error',
+        clientIp: getRequestClientKey(req),
+      });
       return res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : 'Unable to create initial administrator.',
+        message: diag.safeMessage,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
       });
     }
   });
@@ -623,7 +686,20 @@ export function registerStage2Routes(app: Express) {
     const config = getTursoConfigStatus();
     const db = getDb();
     if (!config.configured || !db) {
-      return res.status(503).json({ ok: false, message: config.message });
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_register',
+        error: config.message,
+        statusOverride: 'not_configured',
+        clientIp: getRequestClientKey(req),
+      });
+      return res.status(503).json({
+        ok: false,
+        message: config.message,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
+      });
     }
 
     const clientKey = getRequestClientKey(req);
@@ -812,9 +888,19 @@ export function registerStage2Routes(app: Express) {
           : `Member account ${memberId} created. Email verification remains pending until outbound email delivery is configured.`,
       });
     } catch (err) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_register',
+        error: err,
+        statusOverride: 'error',
+        clientIp: getRequestClientKey(req),
+      });
       return res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : 'Registration failed.',
+        message: diag.safeMessage,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
       });
     }
   });
@@ -823,7 +909,20 @@ export function registerStage2Routes(app: Express) {
     const config = getTursoConfigStatus();
     const db = getDb();
     if (!config.configured || !db) {
-      return res.status(503).json({ ok: false, message: config.message });
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_login',
+        error: config.message,
+        statusOverride: 'not_configured',
+        clientIp: getRequestClientKey(req),
+      });
+      return res.status(503).json({
+        ok: false,
+        message: config.message,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
+      });
     }
 
     const clientKey = getRequestClientKey(req);
@@ -985,9 +1084,19 @@ export function registerStage2Routes(app: Express) {
         message: 'Signed in successfully.',
       });
     } catch (err) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_login',
+        error: err,
+        statusOverride: 'error',
+        clientIp: getRequestClientKey(req),
+      });
       return res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : 'Sign-in failed.',
+        message: diag.safeMessage,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
       });
     }
   });
@@ -1123,7 +1232,20 @@ export function registerStage2Routes(app: Express) {
     const config = getTursoConfigStatus();
     const db = getDb();
     if (!config.configured || !db) {
-      return res.status(503).json({ ok: false, message: config.message });
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_forgot_password',
+        error: config.message,
+        statusOverride: 'not_configured',
+        clientIp: getRequestClientKey(req),
+      });
+      return res.status(503).json({
+        ok: false,
+        message: config.message,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
+      });
     }
 
     const clientKey = getRequestClientKey(req);
@@ -1195,9 +1317,19 @@ export function registerStage2Routes(app: Express) {
           : 'Outbound email transport (SMTP / Resend) is not configured in this environment, so no reset email was sent. Contact PT AINK JAYA SEJAHTERA administration or configure email delivery.',
       });
     } catch (err) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_forgot_password',
+        error: err,
+        statusOverride: 'error',
+        clientIp: getRequestClientKey(req),
+      });
       return res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : 'Unable to process password reset request.',
+        message: diag.safeMessage,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
       });
     }
   });
@@ -1206,7 +1338,20 @@ export function registerStage2Routes(app: Express) {
     const config = getTursoConfigStatus();
     const db = getDb();
     if (!config.configured || !db) {
-      return res.status(503).json({ ok: false, message: config.message });
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_reset_password',
+        error: config.message,
+        statusOverride: 'not_configured',
+        clientIp: getRequestClientKey(req),
+      });
+      return res.status(503).json({
+        ok: false,
+        message: config.message,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
+      });
     }
 
     const payload = {
@@ -1298,9 +1443,19 @@ export function registerStage2Routes(app: Express) {
         message: 'Your password has been reset and previous sessions invalidated. Please sign in.',
       });
     } catch (err) {
+      const diag = await recordTursoConnectionDiagnostic({
+        source: 'auth_reset_password',
+        error: err,
+        statusOverride: 'error',
+        clientIp: getRequestClientKey(req),
+      });
       return res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : 'Unable to reset password.',
+        message: diag.safeMessage,
+        diagnosticCategory: diag.category,
+        errorCode: diag.errorCode,
+        guidanceId: diag.guidanceId,
+        guidanceEn: diag.guidanceEn,
       });
     }
   });

@@ -1,5 +1,9 @@
 import { createClient, type Client } from '@libsql/client';
 import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
+import {
+  classifyTursoError,
+  type TursoDiagnosticCategory,
+} from '../shared/dbDiagnostics';
 import * as schema from './schema';
 
 export interface TursoConfigStatus {
@@ -164,32 +168,53 @@ export interface FastTursoHealthReport {
   connected: boolean;
   tableCount: number;
   missingStage1Tables: string[];
+  latencyMs: number | null;
+  category: TursoDiagnosticCategory;
+  errorCode: string | null;
+  urlScheme: string | null;
   message: string;
+  guidanceId: string;
+  guidanceEn: string;
 }
 
 /**
  * Lightweight 2-query Turso connectivity & schema readiness check for /api/health and client hydration.
  */
 export async function getFastTursoHealthReport(): Promise<FastTursoHealthReport> {
+  const startedAt = Date.now();
   const status = getTursoConfigStatus();
   if (!status.configured) {
+    const classified = classifyTursoError(status.message, status);
     return {
       configured: false,
       connected: false,
       tableCount: 0,
       missingStage1Tables: STAGE1_EXPECTED_TABLES,
+      latencyMs: null,
+      category: classified.category,
+      errorCode: classified.errorCode,
+      urlScheme: status.urlScheme,
       message: status.message,
+      guidanceId: classified.guidanceId,
+      guidanceEn: classified.guidanceEn,
     };
   }
 
   const client = getTursoClient();
   if (!client) {
+    const classified = classifyTursoError('Unable to initialize @libsql/client.', status);
     return {
       configured: false,
       connected: false,
       tableCount: 0,
       missingStage1Tables: STAGE1_EXPECTED_TABLES,
+      latencyMs: null,
+      category: classified.category,
+      errorCode: classified.errorCode,
+      urlScheme: status.urlScheme,
       message: 'Unable to initialize @libsql/client.',
+      guidanceId: classified.guidanceId,
+      guidanceEn: classified.guidanceEn,
     };
   }
 
@@ -198,24 +223,57 @@ export async function getFastTursoHealthReport(): Promise<FastTursoHealthReport>
     const tablesRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
     );
+    const latencyMs = Math.max(1, Date.now() - startedAt);
     const existingNames = new Set(
       tablesRes.rows.map((r) => String(r.name ?? '')).filter(Boolean)
     );
     const missingStage1Tables = STAGE1_EXPECTED_TABLES.filter((t) => !existingNames.has(t));
+    if (missingStage1Tables.length > 0) {
+      return {
+        configured: true,
+        connected: true,
+        tableCount: existingNames.size,
+        missingStage1Tables,
+        latencyMs,
+        category: 'schema_incomplete',
+        errorCode: 'SQLITE_SCHEMA_MISSING',
+        urlScheme: status.urlScheme,
+        message: `Connected to Turso, but ${missingStage1Tables.length} core tables are missing.`,
+        guidanceId:
+          'Turso terhubung, tetapi sebagian tabel inti belum tersedia. Jalankan sinkronisasi database otomatis.',
+        guidanceEn:
+          'Turso is connected, but some core tables are missing. Run automatic database synchronization.',
+      };
+    }
+
     return {
       configured: true,
       connected: true,
       tableCount: existingNames.size,
       missingStage1Tables,
+      latencyMs,
+      category: 'ok',
+      errorCode: null,
+      urlScheme: status.urlScheme,
       message: 'Connected to Turso Cloud Database.',
+      guidanceId: 'Server autentikasi dan database Turso terhubung normal.',
+      guidanceEn: 'Authentication server and Turso database are connected normally.',
     };
   } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const classified = classifyTursoError(err, status);
     return {
       configured: true,
       connected: false,
       tableCount: 0,
       missingStage1Tables: STAGE1_EXPECTED_TABLES,
-      message: err instanceof Error ? err.message : 'Failed to connect to Turso database.',
+      latencyMs,
+      category: classified.category,
+      errorCode: classified.errorCode,
+      urlScheme: status.urlScheme,
+      message: classified.safeMessage,
+      guidanceId: classified.guidanceId,
+      guidanceEn: classified.guidanceEn,
     };
   }
 }

@@ -2067,5 +2067,27 @@ export const guestTransactionAccess = sqliteTable(
   (table) => [index('guest_tx_access_ordnum_idx').on(table.orderNumber)]
 );
 
-
-
+export const authConnectionDiagnostics = sqliteTable(
+  'auth_connection_diagnostics',
+  {
+    id: text('id').primaryKey(),
+    source: text('source').notNull().default('auth_flow'),
+    status: text('status').notNull(), // connected | degraded | error | not_configured
+    errorCategory: text('error_category').notNull().default('none'),
+    errorCode: text('error_code'),
+    diagnosticMessage: text('diagnostic_message').notNull(),
+    latencyMs: integer('latency_ms'),
+    urlScheme: text('url_scheme'),
+    tableCount: integer('table_count').notNull().default(0),
+    missingTablesJson: text('missing_tables_json'),
+    runtimeEnv: text('runtime_env').notNull().default('node'),
+    clientIp: text('client_ip'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('auth_conn_diag_created_idx').on(table.createdAt),
+    index('auth_conn_diag_status_idx').on(table.status, table.errorCategory),
+  ]
+);

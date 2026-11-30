@@ -37,7 +37,11 @@ import { resolveEffectiveUnitPrice } from '../shared/operations';
 import { registerPrompt3Routes } from './prompt3Routes';
 import { registerPrompt4CatalogRoutes } from './prompt4CatalogRoutes';
 import { registerPrompt4OperationsRoutes } from './prompt4OperationsRoutes';
-import { registerStage2Routes, resolveSessionUser } from './stage2Routes';
+import { registerStage2Routes, requireAdmin, resolveSessionUser } from './stage2Routes';
+import {
+  listRecentTursoDiagnostics,
+  runTursoDiagnosticProbe,
+} from './dbDiagnosticsService';
 import { registerStage3Routes } from './stage3Routes';
 import { registerWishlistRoutes } from './wishlistRoutes';
 import { registerEnterpriseAdminRoutes } from './enterpriseAdminRoutes';
@@ -72,8 +76,55 @@ export function registerApiRoutes(
         connected: report.connected,
         tableCount: report.tableCount,
         missingStage1Tables: report.missingStage1Tables,
+        latencyMs: report.latencyMs,
+        category: report.category,
+        errorCode: report.errorCode,
         message: report.message,
       },
+    });
+  });
+
+  // 1b. Real-time Turso & Auth Server Diagnostic Endpoints
+  app.get('/api/diagnostics/turso', async (req: Request, res: Response) => {
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.ip) || null;
+    const snapshot = await runTursoDiagnosticProbe({
+      source: 'diagnostic_status_poll',
+      logOnSuccess: false,
+      clientIp,
+    });
+    return res.json({
+      ok: true,
+      ...snapshot,
+    });
+  });
+
+  app.post('/api/diagnostics/turso/probe', async (req: Request, res: Response) => {
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.ip) || null;
+    const snapshot = await runTursoDiagnosticProbe({
+      source: 'manual_diagnostic_probe',
+      logOnSuccess: true,
+      clientIp,
+    });
+    return res.json({
+      ok: true,
+      ...snapshot,
+    });
+  });
+
+  app.get('/api/diagnostics/turso/logs', requireAdmin, async (req: Request, res: Response) => {
+    const limitParam = Number(req.query.limit ?? 25);
+    const entries = await listRecentTursoDiagnostics(
+      Number.isFinite(limitParam) ? limitParam : 25
+    );
+    return res.json({
+      ok: true,
+      items: entries,
     });
   });
 

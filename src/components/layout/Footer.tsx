@@ -1,13 +1,24 @@
+import type { DatabaseConnectionSnapshot } from '../../shared/dbDiagnostics';
 import type { AppRoute } from '../../shared/ecosystem';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
 import { BrandMark } from '../BrandMark';
+import { DatabaseStatusIndicator } from '../DatabaseStatusIndicator';
 
 interface FooterProps {
   language?: LanguageCode;
   onNavigate: (route: AppRoute) => void;
+  dbDiagnostics?: DatabaseConnectionSnapshot;
+  dbChecking?: boolean;
+  onRefreshDatabaseStatus?: () => void;
 }
 
-export function Footer({ language = 'id', onNavigate }: FooterProps) {
+export function Footer({
+  language = 'id',
+  onNavigate,
+  dbDiagnostics,
+  dbChecking = false,
+  onRefreshDatabaseStatus,
+}: FooterProps) {
   const f = getSiteTranslations(language).footer;
   const nav = getSiteTranslations(language).nav;
 
@@ -129,11 +140,22 @@ export function Footer({ language = 'id', onNavigate }: FooterProps) {
           </div>
         </div>
 
-        <div className="mt-10 flex flex-col gap-2 border-t border-[#DCE8D0] pt-6 text-xs text-[#5A695E] sm:flex-row sm:items-center sm:justify-between">
-          <p>
-            © {new Date().getFullYear()} {f.rightsReserved}
-          </p>
-          <p>{f.bottomValues}</p>
+        <div className="mt-10 flex flex-col gap-3 border-t border-[#DCE8D0] pt-6 text-xs text-[#5A695E] md:flex-row md:items-center md:justify-between">
+          <div className="space-y-1">
+            <p>
+              © {new Date().getFullYear()} {f.rightsReserved}
+            </p>
+            <p>{f.bottomValues}</p>
+          </div>
+
+          {dbDiagnostics ? (
+            <DatabaseStatusIndicator
+              snapshot={dbDiagnostics}
+              checking={dbChecking}
+              onRefresh={onRefreshDatabaseStatus}
+              variant="footer"
+            />
+          ) : null}
         </div>
       </div>
     </footer>

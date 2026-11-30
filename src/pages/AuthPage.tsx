@@ -1,5 +1,10 @@
-import { KeyRound, Lock, Shield, ShieldCheck, UserCheck } from 'lucide-react';
+import { AlertTriangle, KeyRound, Lock, RefreshCw, Shield, ShieldCheck, UserCheck, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import {
+  buildAuthErrorDisplayModel,
+  type AuthErrorDisplayModel,
+  type DatabaseConnectionSnapshot,
+} from '../shared/dbDiagnostics';
 import {
   getLocalizedRoleArchitecture,
   type AppRoute,
@@ -10,6 +15,7 @@ import {
   validatePrompt3RegistrationInput,
   validateResetPasswordInput,
 } from '../shared/portal';
+import { DatabaseStatusIndicator } from '../components/DatabaseStatusIndicator';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { TextField } from '../components/ui/FormFields';
@@ -20,6 +26,9 @@ interface AuthPageProps {
   mode: 'login' | 'register';
   hasAdminAccount: boolean;
   dbConfigured: boolean;
+  dbDiagnostics?: DatabaseConnectionSnapshot;
+  dbChecking?: boolean;
+  onRefreshDatabaseStatus?: () => Promise<DatabaseConnectionSnapshot | null>;
   onNavigate: (route: AppRoute) => void;
   onAuthenticated: (user: AuthenticatedUser) => void;
 }
@@ -28,6 +37,9 @@ export function AuthPage({
   mode,
   hasAdminAccount,
   dbConfigured,
+  dbDiagnostics,
+  dbChecking = false,
+  onRefreshDatabaseStatus,
   onNavigate,
   onAuthenticated,
 }: AuthPageProps) {
@@ -56,13 +68,13 @@ export function AuthPage({
   } | null>(null);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [serverError, setServerError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<AuthErrorDisplayModel | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     setAuthTab(mode);
     setFieldErrors({});
-    setServerError(null);
+    setAuthError(null);
   }, [mode]);
 
   const effectiveTab = authTab === 'bootstrap' && hasAdminAccount ? mode : authTab;
@@ -71,7 +83,7 @@ export function AuthPage({
 
   const switchTab = (next: 'login' | 'register' | 'bootstrap') => {
     setFieldErrors({});
-    setServerError(null);
+    setAuthError(null);
     setShowRecovery(false);
     setAuthTab(next);
     if (next === 'login' || next === 'register') {
@@ -82,7 +94,7 @@ export function AuthPage({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFieldErrors({});
-    setServerError(null);
+    setAuthError(null);
 
     if (isRegister || isBootstrap) {
       const check = validatePrompt3RegistrationInput({
@@ -153,17 +165,22 @@ export function AuthPage({
         if (data?.errors && typeof data.errors === 'object') {
           setFieldErrors(data.errors);
         }
-        setServerError(
-          data?.message ??
-            (res.status >= 500
-              ? bi(
-                  `Server autentikasi mengembalikan galat HTTP ${res.status}. Pastikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN sudah aktif di server.`,
-                  `Authentication server returned HTTP ${res.status}. Please verify TURSO_DATABASE_URL and TURSO_AUTH_TOKEN on the server.`
-                )
-              : bi(
-                  'Permintaan autentikasi belum dapat diselesaikan.',
-                  'Authentication request could not be completed.'
-                ))
+        const isServerOrDbFailure = res.status >= 500 || !data;
+        const liveSnapshot =
+          isServerOrDbFailure && !data?.diagnosticCategory && onRefreshDatabaseStatus
+            ? await onRefreshDatabaseStatus()
+            : dbDiagnostics ?? null;
+
+        setAuthError(
+          buildAuthErrorDisplayModel({
+            httpStatus: res.status,
+            serverMessage: data?.message ?? null,
+            diagnosticCategory: data?.diagnosticCategory ?? null,
+            errorCode: data?.errorCode ?? null,
+            guidanceId: data?.guidanceId ?? null,
+            guidanceEn: data?.guidanceEn ?? null,
+            liveSnapshot,
+          })
         );
         return;
       }
@@ -174,8 +191,15 @@ export function AuthPage({
       onAuthenticated(data.user as AuthenticatedUser);
       onNavigate('portal');
     } catch {
-      setServerError(
-        bi('Gagal terhubung ke server autentikasi DGOINKS.', 'Unable to reach the DGOINKS authentication server.')
+      const liveSnapshot = onRefreshDatabaseStatus
+        ? await onRefreshDatabaseStatus()
+        : dbDiagnostics ?? null;
+      setAuthError(
+        buildAuthErrorDisplayModel({
+          networkException: true,
+          navigatorOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          liveSnapshot,
+        })
       );
     } finally {
       setSubmitting(false);
@@ -313,6 +337,17 @@ export function AuthPage({
                         'Sign in using your Email Address or official Member ID (e.g. ID00001).'
                       )}
               </p>
+
+              {dbDiagnostics ? (
+                <DatabaseStatusIndicator
+                  snapshot={dbDiagnostics}
+                  checking={dbChecking}
+                  onRefresh={() => {
+                    void onRefreshDatabaseStatus?.();
+                  }}
+                  variant="banner"
+                />
+              ) : null}
 
               {/* Mode Switch Tabs */}
               <div
@@ -601,12 +636,50 @@ export function AuthPage({
                     </>
                   )}
 
-                  {serverError ? (
+                  {authError ? (
                     <div
                       role="alert"
-                      className="rounded-[12px] border border-[#F4CCD1] bg-[#FCEEEF] px-4 py-3 text-xs leading-relaxed text-[#9F303F]"
+                      data-testid="auth-error-banner"
+                      className={`rounded-[12px] border px-4 py-3 text-xs leading-relaxed ${
+                        authError.kind === 'authentication_error'
+                          ? 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                          : 'border-[#F5D6A7] bg-[#FEF7EC] text-[#8F5810]'
+                      }`}
                     >
-                      {serverError}
+                      <div className="flex items-start gap-2.5">
+                        {authError.kind === 'network_error' ? (
+                          <WifiOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                        )}
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <p className="font-semibold">
+                            {language === 'en' ? authError.titleEn : authError.titleId}
+                          </p>
+                          <p>{language === 'en' ? authError.detailEn : authError.detailId}</p>
+                          {authError.diagnosticCode ? (
+                            <p className="font-mono text-[11px] opacity-90">
+                              {bi('Kode', 'Code')}: {authError.diagnosticCode}
+                            </p>
+                          ) : null}
+                          {authError.kind !== 'authentication_error' && onRefreshDatabaseStatus ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onRefreshDatabaseStatus();
+                              }}
+                              disabled={dbChecking}
+                              className="mt-1.5 inline-flex items-center gap-1.5 rounded-[8px] border border-current/25 bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-semibold text-[#17211B] hover:bg-[#FAFFF4] disabled:opacity-60 cursor-pointer"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${dbChecking ? 'animate-spin' : ''}`}
+                                aria-hidden="true"
+                              />
+                              {bi('Uji Koneksi Server & Turso', 'Test Server & Turso Connection')}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
                     </div>
                   ) : null}
 
