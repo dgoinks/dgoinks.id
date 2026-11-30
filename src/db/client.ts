@@ -159,6 +159,67 @@ function quoteIdentifier(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
+export interface FastTursoHealthReport {
+  configured: boolean;
+  connected: boolean;
+  tableCount: number;
+  missingStage1Tables: string[];
+  message: string;
+}
+
+/**
+ * Lightweight 2-query Turso connectivity & schema readiness check for /api/health and client hydration.
+ */
+export async function getFastTursoHealthReport(): Promise<FastTursoHealthReport> {
+  const status = getTursoConfigStatus();
+  if (!status.configured) {
+    return {
+      configured: false,
+      connected: false,
+      tableCount: 0,
+      missingStage1Tables: STAGE1_EXPECTED_TABLES,
+      message: status.message,
+    };
+  }
+
+  const client = getTursoClient();
+  if (!client) {
+    return {
+      configured: false,
+      connected: false,
+      tableCount: 0,
+      missingStage1Tables: STAGE1_EXPECTED_TABLES,
+      message: 'Unable to initialize @libsql/client.',
+    };
+  }
+
+  try {
+    await client.execute('SELECT 1');
+    const tablesRes = await client.execute(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+    );
+    const existingNames = new Set(
+      tablesRes.rows.map((r) => String(r.name ?? '')).filter(Boolean)
+    );
+    const missingStage1Tables = STAGE1_EXPECTED_TABLES.filter((t) => !existingNames.has(t));
+    return {
+      configured: true,
+      connected: true,
+      tableCount: existingNames.size,
+      missingStage1Tables,
+      message: 'Connected to Turso Cloud Database.',
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      connected: false,
+      tableCount: 0,
+      missingStage1Tables: STAGE1_EXPECTED_TABLES,
+      message: err instanceof Error ? err.message : 'Failed to connect to Turso database.',
+    };
+  }
+}
+
 /**
  * Non-destructive inspection of the existing Turso database.
  * Inspects tables, columns, foreign keys, and row counts without altering any data.

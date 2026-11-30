@@ -7,6 +7,7 @@ import {
 } from '../db/bootstrap';
 import {
   getDb,
+  getFastTursoHealthReport,
   getTursoConfigStatus,
   inspectExistingDatabase,
 } from '../db/client';
@@ -60,31 +61,18 @@ export function registerApiRoutes(
     digitalStore?: DigitalStoreRouteOptions;
   }
 ) {
-  // 1. Health & Turso connectivity status
+  // 1. Health & Turso connectivity status (fast 2-query check)
   app.get('/api/health', async (_req: Request, res: Response) => {
-    const config = getTursoConfigStatus();
-    if (!config.configured) {
-      return res.json({
-        ok: true,
-        service: 'dgoinks-platform',
-        turso: {
-          configured: false,
-          connected: false,
-          message: config.message,
-        },
-      });
-    }
-
-    const report = await inspectExistingDatabase();
+    const report = await getFastTursoHealthReport();
     return res.json({
       ok: true,
       service: 'dgoinks-platform',
       turso: {
         configured: report.configured,
         connected: report.connected,
-        tableCount: report.tables.length,
+        tableCount: report.tableCount,
         missingStage1Tables: report.missingStage1Tables,
-        message: report.error ?? 'Connected to Turso Cloud Database.',
+        message: report.message,
       },
     });
   });

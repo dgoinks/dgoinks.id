@@ -426,8 +426,8 @@ export default function App() {
           // Non-fatal auth hydration error handled below
         });
 
-      const [inspectRes, catRes, prodRes, locRes, faqRes] = await Promise.all([
-        fetch('/api/db/inspect'),
+      const [healthRes, catRes, prodRes, locRes, faqRes] = await Promise.all([
+        fetch('/api/health'),
         fetch('/api/categories'),
         fetch('/api/products'),
         fetch('/api/locations'),
@@ -435,31 +435,27 @@ export default function App() {
         authPromise,
       ]);
 
-      const inspectData = await inspectRes.json();
+      const healthData = await healthRes.json();
+      const tursoStatus = healthData?.turso ?? {};
       const catData = await catRes.json();
       const prodData = await prodRes.json();
       const locData = await locRes.json();
       const faqData = await faqRes.json();
 
       setSystemStatus({
-        tursoConfigured: Boolean(inspectData.configured),
-        tursoConnected: Boolean(inspectData.connected),
-        existingTableCount: Array.isArray(inspectData.tables) ? inspectData.tables.length : 0,
-        missingStage1Count: Array.isArray(inspectData.missingStage1Tables)
-          ? inspectData.missingStage1Tables.length
+        tursoConfigured: Boolean(tursoStatus.configured),
+        tursoConnected: Boolean(tursoStatus.connected),
+        existingTableCount: Number(tursoStatus.tableCount ?? 0),
+        missingStage1Count: Array.isArray(tursoStatus.missingStage1Tables)
+          ? tursoStatus.missingStage1Tables.length
           : 0,
-        message: inspectData.error ?? 'Connected to Turso Cloud Database.',
-        tables: Array.isArray(inspectData.tables)
-          ? inspectData.tables.map((t: any) => ({
-              name: String(t.name),
-              rowCount: Number(t.rowCount ?? 0),
-            }))
-          : [],
+        message: tursoStatus.message ?? 'Connected to Turso Cloud Database.',
+        tables: [],
       });
 
       setDbConfigured(Boolean(prodData.configured));
       setDbTableReady(Boolean(prodData.tableReady));
-      setDbMessage(prodData.message ?? inspectData.error);
+      setDbMessage(prodData.message ?? tursoStatus.message);
       setCategories(Array.isArray(catData.items) ? catData.items : []);
       setProducts(Array.isArray(prodData.items) ? prodData.items : []);
       setLocations(Array.isArray(locData.items) ? locData.items : []);
@@ -710,7 +706,7 @@ export default function App() {
             locations={locations}
             dbFaqs={dbFaqs}
             dbConfigured={dbConfigured}
-            tursoConnected={Boolean(systemStatus?.tursoConnected)}
+            tursoConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
           />
         ) : null}
 
@@ -722,8 +718,8 @@ export default function App() {
             categories={categories}
             loading={catalogLoading}
             error={catalogError}
-            dbConfigured={dbConfigured}
-            dbConnected={Boolean(systemStatus?.tursoConnected)}
+            dbConfigured={catalogLoading ? true : dbConfigured}
+            dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
             dbTableReady={dbTableReady}
             dbMessage={dbMessage}
             authUser={authUser}
