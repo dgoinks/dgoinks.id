@@ -37,6 +37,7 @@ import { Card } from '../ui/Card';
 import { SelectField, TextAreaField, TextField } from '../ui/FormFields';
 import { EmptyState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
+import { ResellerPricingRulesPanel } from './ResellerPricingRulesPanel';
 
 interface ProductImageItem {
   id: string;
@@ -123,6 +124,7 @@ export function CatalogOperationsPanel({
   const [categoryFilter, setCategoryFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [catalogView, setCatalogView] = useState<'catalog' | 'reseller_pricing'>('catalog');
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   // Category state
@@ -672,7 +674,45 @@ export function CatalogOperationsPanel({
         </Card>
       </div>
 
+      {/* View Mode Switcher: Catalog vs 3-Tier Reseller Pricing */}
+      <div className="inline-flex max-w-full overflow-x-auto rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
+        <button
+          type="button"
+          onClick={() => setCatalogView('catalog')}
+          className={`whitespace-nowrap rounded-[8px] px-3.5 py-2 font-semibold cursor-pointer ${
+            catalogView === 'catalog'
+              ? 'bg-[#DDF2C5] text-[#28643B]'
+              : 'text-[#5A695E] hover:text-[#17211B]'
+          }`}
+        >
+          {bi('Katalog Produk & Varian', 'Product Catalog & Variants')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setCatalogView('reseller_pricing')}
+          className={`whitespace-nowrap rounded-[8px] px-3.5 py-2 font-semibold cursor-pointer ${
+            catalogView === 'reseller_pricing'
+              ? 'bg-[#DDF2C5] text-[#28643B]'
+              : 'text-[#5A695E] hover:text-[#17211B]'
+          }`}
+        >
+          {bi('Harga Reseller 3-Lapis', '3-Tier Reseller Pricing')}
+        </button>
+      </div>
+
+      {catalogView === 'reseller_pricing' ? (
+        <ResellerPricingRulesPanel
+          canEditPricing={canEditPricing}
+          onSaved={async () => {
+            await loadCatalog();
+            await onPublicDataChanged();
+          }}
+        />
+      ) : null}
+
       {/* Main Products Table Card */}
+      {catalogView === 'catalog' ? (
+        <>
       <Card padding="lg">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -1033,6 +1073,8 @@ export function CatalogOperationsPanel({
           )}
         </div>
       </Card>
+        </>
+      ) : null}
 
       {/* Floating Batch Action Bar */}
       {selectedIds.length > 0 ? (

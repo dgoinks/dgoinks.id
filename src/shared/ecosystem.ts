@@ -13,13 +13,7 @@ export type AppRoute =
   | 'admin'
   | 'checkout'
   | 'track'
-  | 'verify'
-  | 'digital-store'
-  | 'digital-store-history'
-  | 'digital-payment-pending'
-  | 'digital-payment-success'
-  | 'digital-payment-failed'
-  | 'digital-payment-expired';
+  | 'verify';
 
 export type PartnershipTierCode =
   | 'reseller'
@@ -251,6 +245,9 @@ export interface PartnerProfileSummary {
   latitude: string | null;
   longitude: string | null;
   approvedAt: string | null;
+  bankName?: string | null;
+  bankAccountNumber?: string | null;
+  bankAccountHolder?: string | null;
 }
 
 export interface AuthenticatedUser {

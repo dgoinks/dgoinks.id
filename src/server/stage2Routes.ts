@@ -76,6 +76,7 @@ import {
 import { recordDirectReferralRelationshipInTx } from './prompt6FinanceRoutes';
 import { sanitizeActivityMetadata } from '../shared/communications';
 import { recordTursoConnectionDiagnostic } from './dbDiagnosticsService';
+import { ensureResellerWarehouse } from './inventoryHelpers';
 
 export type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -330,6 +331,9 @@ export async function loadAuthenticatedUserById(
           operatingHours: pp.operatingHours,
           latitude: pp.latitude,
           longitude: pp.longitude,
+          bankName: pp.bankName,
+          bankAccountNumber: pp.bankAccountNumber,
+          bankAccountHolder: pp.bankAccountHolder,
           approvedAt: pp.approvedAt,
         }
       : null,
@@ -1989,14 +1993,26 @@ export function registerStage2Routes(app: Express) {
       const reviewStatus = String(req.body?.reviewStatus ?? '');
       const reviewNotes = String(req.body?.reviewNotes ?? '').trim() || null;
 
-      if (!['pending_review', 'under_review', 'approved', 'rejected'].includes(reviewStatus)) {
+      if (
+        ![
+          'application_submitted',
+          'pending_review',
+          'under_review',
+          'revision_required',
+          'approved',
+          'rejected',
+        ].includes(reviewStatus)
+      ) {
         return res.status(400).json({ ok: false, message: 'Invalid reviewStatus value.' });
       }
 
-      if (reviewStatus === 'rejected' && !reviewNotes) {
+      if ((reviewStatus === 'rejected' || reviewStatus === 'revision_required') && !reviewNotes) {
         return res.status(400).json({
           ok: false,
-          message: 'Please include a decision reason when rejecting a partner application.',
+          message:
+            reviewStatus === 'revision_required'
+              ? 'Please include clear revision notes when requesting application revisions.'
+              : 'Please include a decision reason when rejecting a partner application.',
         });
       }
 
@@ -2092,12 +2108,23 @@ export function registerStage2Routes(app: Express) {
               }
 
               const existingPartner = await tx
-                .select({ id: partnerProfiles.id })
+                .select({
+                  id: partnerProfiles.id,
+                  partnerCode: partnerProfiles.partnerCode,
+                  publicAddress: partnerProfiles.publicAddress,
+                })
                 .from(partnerProfiles)
                 .where(eq(partnerProfiles.userId, targetUser.id))
                 .limit(1);
 
+              let provisionedPartnerId: string;
+              let provisionedPartnerCode: string;
+              let provisionedPublicAddress: string | null = null;
+
               if (existingPartner.length > 0) {
+                provisionedPartnerId = existingPartner[0].id;
+                provisionedPartnerCode = existingPartner[0].partnerCode;
+                provisionedPublicAddress = existingPartner[0].publicAddress;
                 await tx
                   .update(partnerProfiles)
                   .set({
@@ -2113,10 +2140,12 @@ export function registerStage2Routes(app: Express) {
                   })
                   .where(eq(partnerProfiles.id, existingPartner[0].id));
               } else {
+                provisionedPartnerId = crypto.randomUUID();
+                provisionedPartnerCode = generatePartnerCode(tierCode);
                 await tx.insert(partnerProfiles).values({
-                  id: crypto.randomUUID(),
+                  id: provisionedPartnerId,
                   userId: targetUser.id,
-                  partnerCode: generatePartnerCode(tierCode),
+                  partnerCode: provisionedPartnerCode,
                   partnerTier: tierCode,
                   businessName: application.companyOrStoreName,
                   contactPerson: application.applicantName,
@@ -2126,6 +2155,18 @@ export function registerStage2Routes(app: Express) {
                   isPublicListed: false,
                   approvedByUserId: actor.id,
                   approvedAt: nowIso,
+                });
+              }
+
+              if (tierCode === 'reseller') {
+                await ensureResellerWarehouse(tx, {
+                  id: provisionedPartnerId,
+                  partnerCode: provisionedPartnerCode,
+                  businessName: application.companyOrStoreName,
+                  contactPerson: application.applicantName,
+                  phoneWhatsapp: application.phoneWhatsapp,
+                  cityProvince: application.cityProvince,
+                  publicAddress: provisionedPublicAddress,
                 });
               }
             }
@@ -2200,6 +2241,7 @@ export function registerStage2Routes(app: Express) {
 
         return res.json({
           ok: true,
+          reviewStatus,
           provisionedUserAccount,
           message:
             reviewStatus === 'approved'

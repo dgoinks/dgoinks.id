@@ -22,13 +22,14 @@ export const PRICE_TIER_LABELS: Record<PriceTierType, string> = {
   institutional: 'Strategic / Institutional Tier',
 };
 
-export const WAREHOUSE_TYPES = ['main', 'distributor', 'dgoinks_hub', 'other'] as const;
+export const WAREHOUSE_TYPES = ['main', 'distributor', 'dgoinks_hub', 'reseller', 'other'] as const;
 export type WarehouseType = (typeof WAREHOUSE_TYPES)[number];
 
 export const WAREHOUSE_TYPE_LABELS: Record<WarehouseType, string> = {
   main: 'Main Warehouse (HQ)',
   distributor: 'Distributor Warehouse',
   dgoinks_hub: 'DGOINKS Hub Stock Point',
+  reseller: 'Reseller Own-Stock Inventory',
   other: 'Partner / Auxiliary Storage',
 };
 

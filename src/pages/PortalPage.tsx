@@ -140,12 +140,18 @@ export function PortalPage({
     roleCode === 'procurement_officer' ||
     roleCode === 'order_manager';
 
+  const isApprovedReseller =
+    user?.partnerProfile?.partnerTier === 'reseller' &&
+    user?.partnerProfile?.verificationStatus === 'approved';
+
   const [activeTab, setActiveTab] = useState<PortalTab>(
     initialTab === 'notifications'
       ? 'notifications'
       : isStaffOps
         ? 'operations_dashboard'
-        : 'overview'
+        : isApprovedReseller
+          ? 'role_workspace'
+          : 'overview'
   );
 
   useEffect(() => {
@@ -153,8 +159,10 @@ export function PortalPage({
       setActiveTab('notifications');
     } else if (isStaffOps && activeTab === 'overview') {
       setActiveTab('operations_dashboard');
+    } else if (isApprovedReseller && activeTab === 'overview') {
+      setActiveTab('role_workspace');
     }
-  }, [initialTab, isStaffOps]);
+  }, [initialTab, isStaffOps, isApprovedReseller]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addresses, setAddresses] = useState<AddressRecord[]>([]);
@@ -320,7 +328,10 @@ export function PortalPage({
         id: 'fulfillment',
         label: bi('Antrean Pemenuhan Hub', 'Hub Fulfillment Queue'),
         Icon: Truck,
-        visible: !isStaffOps && isVerifiedPartner,
+        visible:
+          !isStaffOps &&
+          isVerifiedPartner &&
+          user.partnerProfile?.partnerTier !== 'reseller',
       },
       {
         id: 'admin_applications',
@@ -529,6 +540,8 @@ export function PortalPage({
                     applications={myApplications}
                     partnerInventory={partnerInventory}
                     onNavigate={onNavigate}
+                    onUserUpdated={(updated) => onUserUpdated(updated)}
+                    onPublicDataChanged={handlePublicRefresh}
                     onSwitchPortalTab={(tab) => setActiveTab(tab)}
                   />
                 ) : null}

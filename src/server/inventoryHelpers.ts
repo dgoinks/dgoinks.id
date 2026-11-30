@@ -1,0 +1,390 @@
+import crypto from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
+import {
+  inventoryBalances,
+  inventoryMovements,
+  inventoryStocks,
+  stockReservations,
+  warehouses,
+} from '../db/schema';
+import { resolveStockOwnerFromWarehouse } from '../shared/resellerHybrid';
+import type { DbInstance } from './stage2Routes';
+
+export type DbTx = Parameters<Parameters<DbInstance['transaction']>[0]>[0];
+
+export async function upsertBalanceAndSyncLegacyStock(
+  tx: DbTx,
+  params: {
+    productId: string;
+    variantId: string | null;
+    warehouseId: string;
+    availableDelta?: number;
+    reservedDelta?: number;
+    incomingDelta?: number;
+    outgoingDelta?: number;
+    reorderThreshold?: number;
+  }
+): Promise<{ beforeAvailable: number; afterAvailable: number }> {
+  const variantKey = params.variantId || '__BASE__';
+  const existing = await tx
+    .select()
+    .from(inventoryBalances)
+    .where(
+      and(
+        eq(inventoryBalances.productId, params.productId),
+        eq(inventoryBalances.variantKey, variantKey),
+        eq(inventoryBalances.warehouseId, params.warehouseId)
+      )
+    )
+    .limit(1);
+
+  const nowIso = new Date().toISOString();
+  const availDelta = params.availableDelta ?? 0;
+  const resDelta = params.reservedDelta ?? 0;
+  const incDelta = params.incomingDelta ?? 0;
+  const outDelta = params.outgoingDelta ?? 0;
+
+  let beforeAvailable = 0;
+  let afterAvailable = 0;
+
+  if (existing.length === 0) {
+    if (availDelta < 0) {
+      throw new Error(
+        'Insufficient available stock for this operation. Negative stock is prohibited.'
+      );
+    }
+    afterAvailable = availDelta;
+    await tx.insert(inventoryBalances).values({
+      id: crypto.randomUUID(),
+      productId: params.productId,
+      variantId: params.variantId,
+      variantKey,
+      warehouseId: params.warehouseId,
+      quantityAvailable: Math.max(0, availDelta),
+      quantityReserved: Math.max(0, resDelta),
+      quantityIncoming: Math.max(0, incDelta),
+      quantityOutgoing: Math.max(0, outDelta),
+      reorderThreshold: params.reorderThreshold ?? 10,
+      updatedAt: nowIso,
+    });
+  } else {
+    const row = existing[0];
+    beforeAvailable = row.quantityAvailable;
+    afterAvailable = row.quantityAvailable + availDelta;
+    if (afterAvailable < 0) {
+      throw new Error(
+        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
+      );
+    }
+    await tx
+      .update(inventoryBalances)
+      .set({
+        quantityAvailable: afterAvailable,
+        quantityReserved: Math.max(0, row.quantityReserved + resDelta),
+        quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
+        quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
+        reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
+        updatedAt: nowIso,
+      })
+      .where(eq(inventoryBalances.id, row.id));
+  }
+
+  // Keep inventory_stocks synchronized for company/Hub/distributor storefront checkout
+  // Private reseller-owned warehouses stay strictly isolated in inventory_balances
+  const whRows = await tx
+    .select({
+      id: warehouses.id,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+    })
+    .from(warehouses)
+    .where(eq(warehouses.id, params.warehouseId))
+    .limit(1);
+
+  if (whRows.length > 0 && whRows[0].warehouseType !== 'reseller') {
+    const wh = whRows[0];
+    const totalProdRows = await tx
+      .select({
+        avail: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+        resv: sql<number>`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`,
+      })
+      .from(inventoryBalances)
+      .where(
+        and(
+          eq(inventoryBalances.productId, params.productId),
+          eq(inventoryBalances.warehouseId, params.warehouseId)
+        )
+      );
+
+    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
+    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
+    const locLabel = wh.partnerProfileId ? wh.name : 'Central Warehouse';
+
+    const stockRows = await tx
+      .select({ id: inventoryStocks.id })
+      .from(inventoryStocks)
+      .where(
+        and(
+          eq(inventoryStocks.productId, params.productId),
+          eq(inventoryStocks.locationLabel, locLabel)
+        )
+      )
+      .limit(1);
+
+    if (stockRows.length > 0) {
+      await tx
+        .update(inventoryStocks)
+        .set({
+          quantityAvailable: totalAvail,
+          quantityReserved: totalResv,
+          updatedAt: nowIso,
+        })
+        .where(eq(inventoryStocks.id, stockRows[0].id));
+    } else {
+      await tx.insert(inventoryStocks).values({
+        id: crypto.randomUUID(),
+        productId: params.productId,
+        partnerProfileId: wh.partnerProfileId,
+        locationLabel: locLabel,
+        quantityAvailable: totalAvail,
+        quantityReserved: totalResv,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  return { beforeAvailable, afterAvailable };
+}
+
+export async function ensureResellerWarehouse(
+  txOrDb: DbTx | DbInstance,
+  partner: {
+    id: string;
+    partnerCode: string;
+    businessName: string;
+    contactPerson: string;
+    phoneWhatsapp: string;
+    cityProvince: string;
+    publicAddress?: string | null;
+  }
+): Promise<{
+  id: string;
+  code: string;
+  name: string;
+  warehouseType: string;
+  partnerProfileId: string | null;
+  cityProvince: string;
+}> {
+  const existing = await txOrDb
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+      cityProvince: warehouses.cityProvince,
+    })
+    .from(warehouses)
+    .where(
+      and(
+        eq(warehouses.partnerProfileId, partner.id),
+        eq(warehouses.warehouseType, 'reseller')
+      )
+    )
+    .limit(1);
+
+  if (existing.length > 0) {
+    return existing[0];
+  }
+
+  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
+  const whCode = `WH-RSL-${sanitizedCode || crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const whId = `wh-rsl-${partner.id}`;
+  const whName = `${partner.businessName} — Own Stock`;
+
+  await txOrDb
+    .insert(warehouses)
+    .values({
+      id: whId,
+      code: whCode,
+      name: whName,
+      warehouseType: 'reseller',
+      partnerProfileId: partner.id,
+      address: partner.publicAddress || partner.cityProvince,
+      cityProvince: partner.cityProvince,
+      contactPerson: partner.contactPerson,
+      phone: partner.phoneWhatsapp,
+      status: 'active',
+    })
+    .onConflictDoNothing();
+
+  const created = await txOrDb
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+      cityProvince: warehouses.cityProvince,
+    })
+    .from(warehouses)
+    .where(eq(warehouses.id, whId))
+    .limit(1);
+
+  if (created.length > 0) {
+    return created[0];
+  }
+
+  // Fallback query by partnerProfileId + warehouseType in case id collided with pre-existing row
+  const fallback = await txOrDb
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+      cityProvince: warehouses.cityProvince,
+    })
+    .from(warehouses)
+    .where(
+      and(
+        eq(warehouses.partnerProfileId, partner.id),
+        eq(warehouses.warehouseType, 'reseller')
+      )
+    )
+    .limit(1);
+
+  return fallback[0];
+}
+
+export async function getWarehouseOwnerMeta(
+  txOrDb: DbTx | DbInstance,
+  warehouseId: string
+): Promise<{ stockOwnerType: string; stockOwnerPartnerId: string | null }> {
+  const rows = await txOrDb
+    .select({
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+    })
+    .from(warehouses)
+    .where(eq(warehouses.id, warehouseId))
+    .limit(1);
+
+  if (rows.length === 0) {
+    return { stockOwnerType: 'company', stockOwnerPartnerId: null };
+  }
+  return resolveStockOwnerFromWarehouse(rows[0]);
+}
+
+export async function releaseOrderStockReservationsTx(
+  tx: DbTx,
+  params: {
+    orderId: string;
+    orderNumber: string;
+    fallbackWarehouseId: string;
+    items: Array<{ productId: string; variantId: string | null; quantity: number; fulfillmentWarehouseId?: string | null }>;
+    actorUserId: string | null;
+    reason?: string;
+  }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const activeReservations = await tx
+    .select()
+    .from(stockReservations)
+    .where(and(eq(stockReservations.orderId, params.orderId), eq(stockReservations.status, 'active')));
+
+  const entries =
+    activeReservations.length > 0
+      ? activeReservations.map((r) => ({
+          productId: r.productId,
+          variantId: r.variantId,
+          warehouseId: r.warehouseId,
+          quantity: r.quantityReserved,
+        }))
+      : params.items.map((item) => ({
+          productId: item.productId,
+          variantId: item.variantId,
+          warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
+          quantity: item.quantity,
+        }));
+
+  for (const entry of entries) {
+    const ownerMeta = await getWarehouseOwnerMeta(tx, entry.warehouseId);
+    const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      availableDelta: entry.quantity,
+      reservedDelta: -entry.quantity,
+    });
+
+    await tx.insert(inventoryMovements).values({
+      id: crypto.randomUUID(),
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      movementType: 'adjustment_increase',
+      quantityDelta: entry.quantity,
+      quantityBefore: beforeAvailable,
+      quantityAfter: afterAvailable,
+      referenceType: 'order',
+      referenceId: params.orderId,
+      stockOwnerType: ownerMeta.stockOwnerType,
+      stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+      reason:
+        params.reason ||
+        `Released reserved stock upon order ${params.orderNumber} cancellation`,
+      actorUserId: params.actorUserId,
+    });
+  }
+
+  await tx
+    .update(stockReservations)
+    .set({ status: 'released', updatedAt: nowIso })
+    .where(and(eq(stockReservations.orderId, params.orderId), eq(stockReservations.status, 'active')));
+}
+
+export async function commitOrderStockReservationsTx(
+  tx: DbTx,
+  params: {
+    orderId: string;
+    fallbackWarehouseId: string;
+    items: Array<{ productId: string; variantId: string | null; quantity: number; fulfillmentWarehouseId?: string | null }>;
+  }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const activeReservations = await tx
+    .select()
+    .from(stockReservations)
+    .where(and(eq(stockReservations.orderId, params.orderId), eq(stockReservations.status, 'active')));
+
+  const entries =
+    activeReservations.length > 0
+      ? activeReservations.map((r) => ({
+          productId: r.productId,
+          variantId: r.variantId,
+          warehouseId: r.warehouseId,
+          quantity: r.quantityReserved,
+        }))
+      : params.items.map((item) => ({
+          productId: item.productId,
+          variantId: item.variantId,
+          warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
+          quantity: item.quantity,
+        }));
+
+  for (const entry of entries) {
+    await upsertBalanceAndSyncLegacyStock(tx, {
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      reservedDelta: -entry.quantity,
+    });
+  }
+
+  await tx
+    .update(stockReservations)
+    .set({ status: 'committed', updatedAt: nowIso })
+    .where(and(eq(stockReservations.orderId, params.orderId), eq(stockReservations.status, 'active')));
+}

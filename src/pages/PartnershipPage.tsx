@@ -1,11 +1,14 @@
-import { CheckCircle2, Info, ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Clock, Info, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  formatPartnerTierLabel,
   getLocalizedPartnershipTiers,
   type AuthenticatedUser,
+  type PartnerApplicationRecord,
   type PartnershipTierCode,
 } from '../shared/ecosystem';
 import {
+  formatReviewStatusLabel,
   getLocalizedPartnerCategoryFields,
   validatePrompt3PartnerApplication,
   type Prompt3PartnerApplicationInput,
@@ -15,6 +18,7 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { SelectField, TextAreaField, TextField } from '../components/ui/FormFields';
 import { DatabaseStatusBanner } from '../components/ui/StateViews';
+import { StatusBadge } from '../components/ui/StatusBadge';
 import { useLocalizedCopy } from '../utils/languageContext';
 import { apiFetch } from '../utils/sessionClient';
 
@@ -68,6 +72,38 @@ export function PartnershipPage({
     message: string;
   } | null>(null);
 
+  const [myApps, setMyApps] = useState<PartnerApplicationRecord[]>([]);
+  const [reviseCompany, setReviseCompany] = useState('');
+  const [reviseCity, setReviseCity] = useState('');
+  const [reviseDistrict, setReviseDistrict] = useState('');
+  const [revisePhone, setRevisePhone] = useState('');
+  const [reviseSummary, setReviseSummary] = useState('');
+  const [resubmitting, setResubmitting] = useState(false);
+
+  const loadMyApplications = useCallback(async () => {
+    if (!authUser) {
+      setMyApps([]);
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/partners/applications/me', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: PartnerApplicationRecord[] = Array.isArray(data.items) ? data.items : [];
+      setMyApps(list);
+      const revApp = list.find((a) => a.reviewStatus === 'revision_required');
+      if (revApp) {
+        setReviseCompany(revApp.companyOrStoreName);
+        setReviseCity(revApp.cityProvince);
+        setReviseDistrict(revApp.district ?? '');
+        setRevisePhone(revApp.phoneWhatsapp);
+        setReviseSummary(revApp.businessSummary);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, [authUser]);
+
   useEffect(() => {
     if (initialTier) {
       setForm((prev) => ({ ...prev, partnershipTier: initialTier }));
@@ -85,7 +121,8 @@ export function PartnershipPage({
         cityProvince: prev.cityProvince || authUser.customerProfile?.preferredCity || '',
       }));
     }
-  }, [authUser]);
+    loadMyApplications();
+  }, [authUser, loadMyApplications]);
 
   const handleSelectTier = (tierCode: PartnershipTierCode) => {
     setForm((prev) => ({
@@ -160,6 +197,7 @@ export function PartnershipPage({
         acceptTerms: false,
         businessDetails: {},
       });
+      await loadMyApplications();
     } catch {
       setSubmitFeedback({
         type: 'error',
@@ -170,6 +208,42 @@ export function PartnershipPage({
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const latestApp = myApps[0] ?? null;
+
+  const handleResubmitRevision = async (e: React.FormEvent, appId: string) => {
+    e.preventDefault();
+    setResubmitting(true);
+    setSubmitFeedback(null);
+    try {
+      const res = await apiFetch(`/api/partners/applications/${appId}/resubmit`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          companyOrStoreName: reviseCompany,
+          cityProvince: reviseCity,
+          district: reviseDistrict,
+          phoneWhatsapp: revisePhone,
+          businessSummary: reviseSummary,
+        }),
+      });
+      const data = await res.json();
+      setSubmitFeedback({
+        type: res.ok ? 'success' : 'error',
+        message:
+          data.message ??
+          (res.ok
+            ? bi('Revisi pengajuan berhasil dikirim kembali.', 'Revision resubmitted.')
+            : bi('Gagal mengirim ulang revisi.', 'Unable to resubmit revision.')),
+      });
+      if (res.ok) {
+        await loadMyApplications();
+      }
+    } finally {
+      setResubmitting(false);
     }
   };
 
@@ -193,6 +267,127 @@ export function PartnershipPage({
             )}
           </p>
         </div>
+
+        {/* Signed-in Single Account Lifecycle Tracker */}
+        {authUser ? (
+          <Card padding="lg" className="mt-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-[#28643B]">
+                  {bi('Perjalanan Akun Tunggal', 'Single-Account Partnership Journey')} ·{' '}
+                  <span className="font-mono">{authUser.memberId}</span>
+                </p>
+                <h2 className="mt-0.5 font-display text-lg font-bold text-[#17211B]">
+                  {bi(
+                    'CUSTOMER → PENGAJUAN → PENINJAUAN → KEPUTUSAN → AKTIF',
+                    'CUSTOMER → APPLICATION SUBMITTED → UNDER REVIEW → DECISION → ACTIVE'
+                  )}
+                </h2>
+                <p className="mt-0.5 text-xs text-[#5A695E]">
+                  {bi(
+                    'ID Member Anda tetap sama sepanjang proses. Penolakan atau permintaan revisi tidak akan menghapus akun pelanggan Anda.',
+                    'Your Member ID stays unchanged throughout the process. Rejections or revision requests never delete your customer account.'
+                  )}
+                </p>
+              </div>
+              {latestApp ? (
+                <StatusBadge
+                  tone={
+                    latestApp.reviewStatus === 'approved'
+                      ? 'success'
+                      : latestApp.reviewStatus === 'rejected'
+                        ? 'error'
+                        : latestApp.reviewStatus === 'under_review'
+                          ? 'info'
+                          : 'warning'
+                  }
+                  label={formatReviewStatusLabel(latestApp.reviewStatus, language)}
+                />
+              ) : (
+                <StatusBadge tone="neutral" label={bi('Customer Terdaftar', 'Registered Customer')} />
+              )}
+            </div>
+
+            {latestApp ? (
+              <div className="mt-4 space-y-3 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[#17211B]">
+                    {latestApp.companyOrStoreName} ·{' '}
+                    {formatPartnerTierLabel(latestApp.partnershipTier, language)}
+                  </span>
+                  <span className="tabular-nums text-[#5A695E]">
+                    {latestApp.createdAt.slice(0, 10)}
+                  </span>
+                </div>
+                {latestApp.reviewNotes ? (
+                  <p className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] p-2.5 text-[#17211B]">
+                    <strong>{bi('Catatan Admin:', 'Admin Notes:')}</strong> {latestApp.reviewNotes}
+                  </p>
+                ) : null}
+
+                {latestApp.reviewStatus === 'revision_required' ? (
+                  <form
+                    onSubmit={(e) => handleResubmitRevision(e, latestApp.id)}
+                    className="mt-3 space-y-3 rounded-[12px] border border-[#E7CB97] bg-[#FFF8EB] p-4"
+                  >
+                    <div className="flex items-center gap-2 font-semibold text-[#8F5810]">
+                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {bi(
+                          'Pengajuan Memerlukan Revisi — Perbarui & Kirim Ulang',
+                          'Revision Required — Update & Resubmit'
+                        )}
+                      </span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <TextField
+                        id="revise-company"
+                        label={bi('Nama Toko / Usaha', 'Company / Store Name')}
+                        value={reviseCompany}
+                        onChange={(e) => setReviseCompany(e.target.value)}
+                      />
+                      <TextField
+                        id="revise-phone"
+                        label={bi('WhatsApp / HP', 'WhatsApp / Phone')}
+                        value={revisePhone}
+                        onChange={(e) => setRevisePhone(e.target.value)}
+                      />
+                      <TextField
+                        id="revise-city"
+                        label={bi('Kota & Provinsi', 'City & Province')}
+                        value={reviseCity}
+                        onChange={(e) => setReviseCity(e.target.value)}
+                      />
+                      <TextField
+                        id="revise-district"
+                        label={bi('Kecamatan', 'District')}
+                        value={reviseDistrict}
+                        onChange={(e) => setReviseDistrict(e.target.value)}
+                      />
+                    </div>
+                    <TextAreaField
+                      id="revise-summary"
+                      label={bi('Ringkasan Usaha Revisi', 'Revised Business Summary')}
+                      rows={3}
+                      value={reviseSummary}
+                      onChange={(e) => setReviseSummary(e.target.value)}
+                    />
+                    <div className="flex justify-end">
+                      <Button type="submit" variant="primary" size="sm" disabled={resubmitting}>
+                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {resubmitting
+                            ? bi('Mengirim Ulang...', 'Resubmitting...')
+                            : bi('Kirim Ulang Revisi untuk Peninjauan', 'Resubmit Revision for Review')}
+                        </span>
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
+              </div>
+            ) : null}
+          </Card>
+        ) : null}
 
         {/* Governance Rule Banner */}
         <div className="mt-6 rounded-[16px] border border-[#B9DBA0] bg-[#DDF2C5] px-5 py-4 text-sm text-[#28643B]">

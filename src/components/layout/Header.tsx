@@ -40,7 +40,6 @@ export function Header({
   const primaryNav: { route: AppRoute; label: string }[] = [
     { route: 'home', label: t.nav.home },
     { route: 'products', label: t.nav.products },
-    { route: 'digital-store', label: t.nav.digitalStore },
     { route: 'track', label: t.nav.trackOrder },
     { route: 'locations', label: t.nav.locations },
     { route: 'partnership', label: t.nav.partnership },
@@ -83,9 +82,6 @@ export function Header({
             const isActive =
               activeRoute === item.route ||
               (item.route === 'products' && activeRoute === 'ingredients') ||
-              (item.route === 'digital-store' &&
-                (activeRoute === 'digital-store-history' ||
-                  activeRoute.startsWith('digital-payment-'))) ||
               (item.route === 'contact' && activeRoute === 'faq');
             return (
               <a

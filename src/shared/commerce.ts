@@ -75,6 +75,18 @@ export interface OrderItemRecord {
   unitPriceAmount: number;
   quantity: number;
   lineTotalAmount: number;
+  fulfillmentSourceType?: string | null;
+  fulfillmentWarehouseId?: string | null;
+  fulfillmentPartnerId?: string | null;
+  fulfillmentSourceLabel?: string | null;
+  companyBasePriceSnapshot?: number | null;
+  resellerPriceSnapshot?: number | null;
+  actualSellingPriceSnapshot?: number | null;
+  estimatedGrossProfit?: number | null;
+  shippingCostShare?: number | null;
+  fulfillmentStatus?: string | null;
+  courierName?: string | null;
+  trackingNumber?: string | null;
 }
 
 export interface PaymentRecord {
@@ -142,6 +154,9 @@ export interface OrderRecord {
   currency: string;
   priceTierSnapshot?: string | null;
   notes: string | null;
+  resellerPartnerId?: string | null;
+  fulfillmentMode?: string | null;
+  estimatedGrossProfit?: number | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItemRecord[];

@@ -36,8 +36,10 @@ import { OrderInvoiceModal } from '../commerce/OrderInvoiceSection';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { TextField } from '../ui/FormFields';
+import { formatFulfillmentSourceLabel } from '../../shared/resellerHybrid';
 import { EmptyState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
+import { ResellerStockOrdersQueuePanel } from './ResellerStockOrdersQueuePanel';
 
 interface ReturnRow {
   id: string;
@@ -93,7 +95,7 @@ export function OrderOperationsPanel({
   onPublicDataChanged,
 }: OrderOperationsPanelProps) {
   const { language, bi } = useLocalizedCopy();
-  const [section, setSection] = useState<'orders' | 'returns'>('orders');
+  const [section, setSection] = useState<'orders' | 'returns' | 'reseller_pos'>('orders');
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
@@ -311,6 +313,18 @@ export function OrderOperationsPanel({
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{bi('Retur & Pemeriksaan', 'Returns & Inspection')} ({returnsList.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('reseller_pos')}
+              className={`whitespace-nowrap inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 font-semibold cursor-pointer ${
+                section === 'reseller_pos'
+                  ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs'
+                  : 'text-[#5A695E]'
+              }`}
+            >
+              <Package className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{bi('PO Stok Reseller', 'Reseller Stock POs')}</span>
             </button>
           </div>
         </div>
@@ -562,6 +576,10 @@ export function OrderOperationsPanel({
         </Card>
       ) : null}
 
+      {!loading && section === 'reseller_pos' ? (
+        <ResellerStockOrdersQueuePanel onPublicDataChanged={onPublicDataChanged} />
+      ) : null}
+
       {/* Modal: Order Operations & Fulfillment Inspector */}
       {activeOrder ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#17211B]/45 p-3 sm:p-4 backdrop-blur-[1px]">
@@ -596,12 +614,20 @@ export function OrderOperationsPanel({
               {/* Items & Totals */}
               <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 space-y-2">
                 {activeOrder.items.map((it) => (
-                  <div key={it.id} className="flex items-center justify-between gap-2">
-                    <span>
-                      <strong>{it.quantity}×</strong> {it.productNameSnapshot}{' '}
-                      {it.variantNameSnapshot ? `(${it.variantNameSnapshot})` : ''}
-                      {it.skuSnapshot ? ` · ${it.skuSnapshot}` : ''}
-                    </span>
+                  <div key={it.id} className="flex items-start justify-between gap-2">
+                    <div>
+                      <span>
+                        <strong>{it.quantity}×</strong> {it.productNameSnapshot}{' '}
+                        {it.variantNameSnapshot ? `(${it.variantNameSnapshot})` : ''}
+                        {it.skuSnapshot ? ` · ${it.skuSnapshot}` : ''}
+                      </span>
+                      {it.fulfillmentSourceType ? (
+                        <p className="text-[11px] text-[#28643B]">
+                          {formatFulfillmentSourceLabel(it.fulfillmentSourceType, language)}
+                          {it.fulfillmentSourceLabel ? ` · ${it.fulfillmentSourceLabel}` : ''}
+                        </p>
+                      ) : null}
+                    </div>
                     <span className="font-semibold tabular-nums shrink-0">
                       {formatCurrencyAmount(it.lineTotalAmount, activeOrder.currency)}
                     </span>

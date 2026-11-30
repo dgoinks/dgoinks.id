@@ -59,6 +59,10 @@ import {
   cancelOrReverseOrderCommissions,
   evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
+import {
+  commitOrderStockReservationsTx,
+  releaseOrderStockReservationsTx,
+} from './inventoryHelpers';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -98,6 +102,9 @@ async function hydrateOrders(
     totalAmount: number;
     currency: string;
     notes: string | null;
+    resellerPartnerId?: string | null;
+    fulfillmentMode?: string | null;
+    estimatedGrossProfit?: number | null;
     createdAt: string;
     updatedAt: string;
   }>
@@ -182,6 +189,9 @@ async function hydrateOrders(
     totalAmount: row.totalAmount,
     currency: row.currency,
     notes: row.notes,
+    resellerPartnerId: row.resellerPartnerId ?? null,
+    fulfillmentMode: row.fulfillmentMode ?? null,
+    estimatedGrossProfit: row.estimatedGrossProfit ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     items: itemsByOrder.get(row.id) ?? [],
@@ -251,15 +261,17 @@ export function registerStage3Routes(app: Express) {
           operatingHours: 'Mon–Sat 08:30–17:00 WIB',
           stockByProductId: centralStockByProduct,
         },
-        ...approvedPartners.map((p) => ({
-          partnerProfileId: p.id,
-          locationLabel: `${p.businessName} (${p.partnerCode})`,
-          cityProvince: p.cityProvince,
-          partnerTier: p.partnerTier as PartnershipTierCode,
-          publicAddress: p.publicAddress,
-          operatingHours: p.operatingHours,
-          stockByProductId: partnerStockMap.get(p.id) ?? {},
-        })),
+        ...approvedPartners
+          .filter((p) => p.partnerTier !== 'reseller')
+          .map((p) => ({
+            partnerProfileId: p.id,
+            locationLabel: `${p.businessName} (${p.partnerCode})`,
+            cityProvince: p.cityProvince,
+            partnerTier: p.partnerTier as PartnershipTierCode,
+            publicAddress: p.publicAddress,
+            operatingHours: p.operatingHours,
+            stockByProductId: partnerStockMap.get(p.id) ?? {},
+          })),
       ];
 
       return res.json({ configured: true, items: options });
@@ -1104,26 +1116,14 @@ export function registerStage3Routes(app: Express) {
         });
 
         if (isStockReservedStatus(order.orderStatus as OrderStatus)) {
-          for (const item of items) {
-            const stockWhere = order.fulfillmentPartnerId
-              ? and(
-                  eq(inventoryStocks.productId, item.productId),
-                  eq(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
-                )
-              : and(
-                  eq(inventoryStocks.productId, item.productId),
-                  isNull(inventoryStocks.partnerProfileId)
-                );
-
-            await tx
-              .update(inventoryStocks)
-              .set({
-                quantityAvailable: sql`${inventoryStocks.quantityAvailable} + ${item.quantity}`,
-                quantityReserved: sql`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
-                updatedAt: new Date().toISOString(),
-              })
-              .where(stockWhere);
-          }
+          await releaseOrderStockReservationsTx(tx, {
+            orderId,
+            orderNumber: order.orderNumber,
+            fallbackWarehouseId: order.warehouseId || 'wh-main-central',
+            items,
+            actorUserId: user.id,
+            reason: `Cancelled by buyer via Order Tracking (${order.orderNumber})`,
+          });
         }
       });
 
@@ -1324,46 +1324,20 @@ export function registerStage3Routes(app: Express) {
           const wasReserved = isStockReservedStatus(currentStatus);
 
           if (wasReserved && nextOrderStatus === 'cancelled') {
-            for (const item of items) {
-              const stockWhere = order.fulfillmentPartnerId
-                ? and(
-                    eq(inventoryStocks.productId, item.productId),
-                    eq(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
-                  )
-                : and(
-                    eq(inventoryStocks.productId, item.productId),
-                    isNull(inventoryStocks.partnerProfileId)
-                  );
-
-              await tx
-                .update(inventoryStocks)
-                .set({
-                  quantityAvailable: sql`${inventoryStocks.quantityAvailable} + ${item.quantity}`,
-                  quantityReserved: sql`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
-                  updatedAt: new Date().toISOString(),
-                })
-                .where(stockWhere);
-            }
+            await releaseOrderStockReservationsTx(tx, {
+              orderId,
+              orderNumber: order.orderNumber,
+              fallbackWarehouseId: order.warehouseId || 'wh-main-central',
+              items,
+              actorUserId: user.id,
+              reason: `Cancelled via Fulfillment Manager (${order.orderNumber})`,
+            });
           } else if (wasReserved && isStockCommittedStatus(nextOrderStatus)) {
-            for (const item of items) {
-              const stockWhere = order.fulfillmentPartnerId
-                ? and(
-                    eq(inventoryStocks.productId, item.productId),
-                    eq(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
-                  )
-                : and(
-                    eq(inventoryStocks.productId, item.productId),
-                    isNull(inventoryStocks.partnerProfileId)
-                  );
-
-              await tx
-                .update(inventoryStocks)
-                .set({
-                  quantityReserved: sql`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
-                  updatedAt: new Date().toISOString(),
-                })
-                .where(stockWhere);
-            }
+            await commitOrderStockReservationsTx(tx, {
+              orderId,
+              fallbackWarehouseId: order.warehouseId || 'wh-main-central',
+              items,
+            });
           }
         }
 

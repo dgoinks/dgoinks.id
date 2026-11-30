@@ -90,7 +90,7 @@ export function AdminApplicationsPanel({ onPublicDataChanged }: AdminApplication
 
   const handleReviewApplication = async (
     id: string,
-    reviewStatus: 'under_review' | 'approved' | 'rejected'
+    reviewStatus: 'under_review' | 'revision_required' | 'approved' | 'rejected'
   ) => {
     setFeedback(null);
     const res = await apiFetch(`/api/admin/applications/${id}`, {
@@ -197,7 +197,7 @@ export function AdminApplicationsPanel({ onPublicDataChanged }: AdminApplication
             </p>
           </div>
           <div className="flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-[10px] bg-[#F1F3F2] p-1">
-            {['all', 'pending_review', 'under_review', 'approved', 'rejected'].map((st) => (
+            {['all', 'application_submitted', 'pending_review', 'under_review', 'revision_required', 'approved', 'rejected'].map((st) => (
               <button
                 key={st}
                 type="button"
@@ -314,6 +314,13 @@ export function AdminApplicationsPanel({ onPublicDataChanged }: AdminApplication
                       >
                         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{bi('Dalam Peninjauan', 'Under Review')}</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleReviewApplication(app.id, 'revision_required')}
+                      >
+                        <span>{bi('Minta Revisi', 'Request Revision')}</span>
                       </Button>
                       <Button
                         variant="primary"

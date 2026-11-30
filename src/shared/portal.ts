@@ -365,12 +365,17 @@ export function maskEmailForVerificationDisplay(email: string): string {
 export function formatReviewStatusLabel(status: string, lang: 'id' | 'en' = 'en'): string {
   if (lang === 'id') {
     switch (status) {
+      case 'application_submitted':
       case 'pending_review':
-        return 'Menunggu Tinjauan';
+        return 'Pengajuan Diterima';
       case 'under_review':
         return 'Sedang Ditinjau';
+      case 'revision_required':
+        return 'Perlu Revisi';
       case 'approved':
         return 'Disetujui';
+      case 'active':
+        return 'Aktif';
       case 'rejected':
         return 'Ditolak';
       default:
@@ -378,12 +383,17 @@ export function formatReviewStatusLabel(status: string, lang: 'id' | 'en' = 'en'
     }
   }
   switch (status) {
+    case 'application_submitted':
     case 'pending_review':
-      return 'Pending Review';
+      return 'Application Submitted';
     case 'under_review':
       return 'Under Review';
+    case 'revision_required':
+      return 'Revision Required';
     case 'approved':
       return 'Approved';
+    case 'active':
+      return 'Active';
     case 'rejected':
       return 'Rejected';
     default:

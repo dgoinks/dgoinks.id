@@ -35,8 +35,6 @@ export function MobileMenu({
     { route: 'home', label: t.nav.home },
     { route: 'about', label: t.nav.about },
     { route: 'products', label: t.footer.catalogLink },
-    { route: 'digital-store', label: t.nav.digitalStore },
-    { route: 'digital-store-history', label: t.nav.digitalHistory },
     { route: 'track', label: t.nav.trackOrder },
     { route: 'ingredients', label: t.nav.ingredients },
     { route: 'locations', label: t.footer.locationsLink },
@@ -50,7 +48,7 @@ export function MobileMenu({
       id="mobile-navigation-drawer"
       className="max-h-[calc(100dvh-132px)] overflow-y-auto border-t border-[#DCE8D0] bg-[#FAFFF4] px-4 py-3.5 pb-6 lg:hidden shadow-xl"
     >
-      {/* Elementor-style Mobile Quick Grid Tiles */}
+      {/* Mobile Quick Grid Tiles */}
       <div className="mb-3 grid grid-cols-2 gap-2.5">
         <button
           type="button"
@@ -62,10 +60,10 @@ export function MobileMenu({
         </button>
         <button
           type="button"
-          onClick={() => onSelect('digital-store')}
+          onClick={() => onSelect('partnership')}
           className="flex min-h-[48px] items-center justify-between rounded-[14px] border border-[#174B3D]/25 bg-[#EAF6E5] px-3.5 py-2.5 text-left text-xs font-bold text-[#174B3D] cursor-pointer"
         >
-          <span>{t.nav.digitalStore}</span>
+          <span>{t.nav.partnership}</span>
           <span className="h-2.5 w-2.5 rounded-full bg-[#174B3D]" aria-hidden="true" />
         </button>
       </div>

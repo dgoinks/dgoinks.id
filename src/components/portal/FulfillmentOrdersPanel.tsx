@@ -19,6 +19,7 @@ import { Card } from '../ui/Card';
 import { EmptyState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
 import { apiFetch } from '../../utils/sessionClient';
+import { ResellerStockOrdersQueuePanel } from './ResellerStockOrdersQueuePanel';
 
 type OrderFilter = 'all' | 'action' | 'in_progress' | 'completed' | 'cancelled';
 
@@ -69,6 +70,7 @@ export function FulfillmentOrdersPanel({
 }: FulfillmentOrdersPanelProps) {
   const { language, bi } = useLocalizedCopy();
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [queueMode, setQueueMode] = useState<'customer_orders' | 'reseller_pos'>('customer_orders');
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<OrderFilter>('all');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -136,6 +138,40 @@ export function FulfillmentOrdersPanel({
 
   return (
     <div className="space-y-5">
+      <div className="inline-flex max-w-full overflow-x-auto rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
+        <button
+          type="button"
+          onClick={() => setQueueMode('customer_orders')}
+          className={`whitespace-nowrap rounded-[8px] px-3.5 py-2 font-semibold cursor-pointer ${
+            queueMode === 'customer_orders'
+              ? 'bg-[#DDF2C5] text-[#28643B]'
+              : 'text-[#5A695E] hover:text-[#17211B]'
+          }`}
+        >
+          {bi('Pesanan Pelanggan & Dropship', 'Customer & Dropship Orders')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setQueueMode('reseller_pos')}
+          className={`whitespace-nowrap rounded-[8px] px-3.5 py-2 font-semibold cursor-pointer ${
+            queueMode === 'reseller_pos'
+              ? 'bg-[#DDF2C5] text-[#28643B]'
+              : 'text-[#5A695E] hover:text-[#17211B]'
+          }`}
+        >
+          {bi('PO Stok Reseller (Own Stock)', 'Reseller Stock POs')}
+        </button>
+      </div>
+
+      {queueMode === 'reseller_pos' ? (
+        <ResellerStockOrdersQueuePanel
+          onPublicDataChanged={async () => {
+            await loadQueue();
+            await onPublicDataChanged();
+          }}
+        />
+      ) : (
+        <>
       {feedback ? (
         <div
           role="status"
@@ -352,6 +388,8 @@ export function FulfillmentOrdersPanel({
           )}
         </div>
       </Card>
+        </>
+      )}
     </div>
   );
 }

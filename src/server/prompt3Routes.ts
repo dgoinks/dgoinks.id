@@ -415,7 +415,7 @@ export function registerPrompt3Routes(app: Express) {
         const duplicateOpen = openCheck.find(
           (row) =>
             row.partnershipTier === payload.partnershipTier &&
-            ['pending_review', 'under_review'].includes(row.reviewStatus)
+            ['application_submitted', 'pending_review', 'under_review'].includes(row.reviewStatus)
         );
         if (duplicateOpen) {
           return res.status(409).json({
@@ -532,6 +532,130 @@ export function registerPrompt3Routes(app: Express) {
 
   app.post('/api/partners/applications', handlePartnerApplicationSubmit);
   app.post('/api/partners/apply', handlePartnerApplicationSubmit);
+
+  app.patch(
+    '/api/partners/applications/:id/resubmit',
+    requireAuth,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const user = req.authUser!;
+      const appId = String(req.params.id ?? '').trim();
+
+      try {
+        const rows = await db
+          .select()
+          .from(partnerApplications)
+          .where(eq(partnerApplications.id, appId))
+          .limit(1);
+
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Partner application not found.' });
+        }
+
+        const existing = rows[0];
+        const isOwner =
+          existing.userId === user.id ||
+          existing.email.toLowerCase() === user.email.toLowerCase();
+        if (!isOwner) {
+          return res.status(403).json({
+            ok: false,
+            message: 'You are not authorized to revise this partnership application.',
+          });
+        }
+
+        if (existing.reviewStatus !== 'revision_required') {
+          return res.status(400).json({
+            ok: false,
+            message: 'Only applications in "Revision Required" status can be resubmitted.',
+          });
+        }
+
+        const companyOrStoreName =
+          String(req.body?.companyOrStoreName ?? existing.companyOrStoreName).trim();
+        const cityProvince = String(req.body?.cityProvince ?? existing.cityProvince).trim();
+        const district = String(req.body?.district ?? existing.district ?? '').trim();
+        const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? existing.phoneWhatsapp).trim();
+        const businessSummary = String(
+          req.body?.businessSummary ?? existing.businessSummary
+        ).trim();
+        const businessDetailsRaw =
+          req.body?.businessDetails && typeof req.body.businessDetails === 'object'
+            ? JSON.stringify(req.body.businessDetails)
+            : existing.businessDetailsJson;
+
+        if (companyOrStoreName.length < 2 || businessSummary.length < 10 || cityProvince.length < 2) {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Nama usaha/toko, kota/provinsi, dan ringkasan bisnis minimal 10 karakter wajib dilengkapi.',
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        await db.transaction(async (tx) => {
+          await tx
+            .update(partnerApplications)
+            .set({
+              userId: existing.userId ?? user.id,
+              companyOrStoreName,
+              cityProvince,
+              district,
+              phoneWhatsapp,
+              businessSummary,
+              businessDetailsJson: businessDetailsRaw,
+              reviewStatus: 'under_review',
+              reviewNotes: null,
+            })
+            .where(eq(partnerApplications.id, appId));
+
+          await tx.insert(partnerApprovalHistory).values({
+            id: crypto.randomUUID(),
+            applicationId: appId,
+            fromStatus: 'revision_required',
+            toStatus: 'under_review',
+            decisionReason: 'Applicant revised and resubmitted the partnership application.',
+            actorUserId: user.id,
+            actorEmail: user.email,
+          });
+        });
+
+        await writeAuditLog(
+          db,
+          user.id,
+          'partner_application_resubmitted',
+          'partner_applications',
+          appId,
+          {
+            tier: existing.partnershipTier,
+            memberId: user.memberId,
+            updatedAt: nowIso,
+          }
+        );
+
+        await emitAdminNotification(db, {
+          category: 'partner_application',
+          title: `Revised Partner Application (${existing.partnershipTier})`,
+          message: `${companyOrStoreName} revised and resubmitted their ${existing.partnershipTier} partnership application.`,
+          severity: 'info',
+          targetEntity: 'partner_applications',
+          targetId: appId,
+          createdByUserId: user.id,
+        });
+
+        return res.json({
+          ok: true,
+          reviewStatus: 'under_review',
+          message:
+            'Revisi pengajuan kemitraan berhasil dikirim kembali untuk ditinjau administrator.',
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Unable to resubmit partner application.',
+        });
+      }
+    }
+  );
 
   app.get('/api/partners/applications/me', requireAuth, async (req: AuthedRequest, res: Response) => {
     const db = getDb()!;

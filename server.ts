@@ -5,7 +5,6 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { getTursoConfigStatus } from './src/db/client';
 import { createDgoinksApp } from './src/server/createApp';
-import { startDigiflazzCatalogScheduler } from './src/server/digiflazzService';
 
 function parseCliFlag(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -72,11 +71,7 @@ export class ErrorOverlay extends HTMLElement {}
 `.trim();
 
 async function createAppServer() {
-  const { app, bootstrapPromise } = createDgoinksApp();
-
-  bootstrapPromise.finally(() => {
-    startDigiflazzCatalogScheduler();
-  });
+  const { app } = createDgoinksApp();
 
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {

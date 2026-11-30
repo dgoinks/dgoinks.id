@@ -3,7 +3,6 @@ import {
   ClipboardCheck,
   MapPin,
   Package,
-  ShoppingBag,
   Store,
   Truck,
   Users,
@@ -24,12 +23,15 @@ import { useLocalizedCopy } from '../../utils/languageContext';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { StatusBadge } from '../ui/StatusBadge';
+import { ResellerHybridWorkspace } from './ResellerHybridWorkspace';
 
 interface RoleDashboardsProps {
   user: AuthenticatedUser;
   applications: PartnerApplicationRecord[];
   partnerInventory: InventoryStockRecord[];
   onNavigate: (route: AppRoute) => void;
+  onUserUpdated?: (user: AuthenticatedUser) => void;
+  onPublicDataChanged?: () => Promise<void>;
   onSwitchPortalTab: (
     tab: 'overview' | 'orders' | 'partner_directory' | 'fulfillment'
   ) => void;
@@ -40,6 +42,8 @@ export function RoleDashboardView({
   applications,
   partnerInventory,
   onNavigate,
+  onUserUpdated,
+  onPublicDataChanged,
   onSwitchPortalTab,
 }: RoleDashboardsProps) {
   const { language, bi } = useLocalizedCopy();
@@ -50,93 +54,22 @@ export function RoleDashboardView({
   );
 
   const latestApp = applications[0] ?? null;
+
+  if (dashboardKind === 'reseller') {
+    return (
+      <ResellerHybridWorkspace
+        user={user}
+        onNavigate={onNavigate}
+        onUserUpdated={onUserUpdated}
+        onPublicDataChanged={onPublicDataChanged}
+      />
+    );
+  }
+
   const totalPartnerStock = partnerInventory.reduce(
     (sum, item) => sum + item.quantityAvailable,
     0
   );
-
-  if (dashboardKind === 'reseller') {
-    return (
-      <div className="space-y-6" data-testid="dashboard-reseller">
-        <Card padding="lg">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold text-[#28643B]">
-                {bi('Ruang Kerja Reseller', 'Reseller Workspace')} · {user.memberId}
-              </p>
-              <h2 className="mt-1 font-display text-2xl font-bold text-[#17211B]">
-                {user.partnerProfile?.businessName}
-              </h2>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi('Kode Mitra:', 'Partner Code:')}{' '}
-                <span className="font-mono font-semibold text-[#28643B]">
-                  {user.partnerProfile?.partnerCode}
-                </span>
-                {' · '}
-                {user.partnerProfile?.cityProvince}
-              </p>
-            </div>
-            <StatusBadge tone="success" label={bi('Reseller Disetujui', 'Approved Reseller')} />
-          </div>
-
-          <div className="mt-6 grid gap-4 sm:grid-cols-3">
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">{bi('Akses Katalog', 'Catalog Access')}</p>
-              <p className="mt-1 font-display text-lg font-bold text-[#17211B]">
-                {bi('Aktif', 'Active')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi(
-                  'Deskripsi produk alami terverifikasi dan struktur harga ritel resmi.',
-                  'Verified natural product descriptions and retail pricing.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">{bi('Unit Stok Lokal', 'Local Stock Units')}</p>
-              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#28643B]">
-                {totalPartnerStock}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi(
-                  `Tercatat pada ${partnerInventory.length} SKU`,
-                  `Recorded across ${partnerInventory.length} SKUs`
-                )}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">
-                {bi('Referral Member Langsung', 'Direct Member Referrals')}
-              </p>
-              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#17211B]">
-                {user.directReferralCount}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi('Catatan atribusi langsung saja (tanpa MLM)', 'Attribution record only (no MLM)')}
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-6 flex flex-wrap gap-3">
-            <Button variant="primary" size="sm" onClick={() => onNavigate('products')}>
-              <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-              <span>{bi('Lihat Katalog Resmi', 'Browse Official Catalog')}</span>
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => onSwitchPortalTab('orders')}>
-              <span>{bi('Lihat Pesanan Saya', 'View My Orders')}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onSwitchPortalTab('partner_directory')}
-            >
-              <span>{bi('Kelola Direktori Ritel', 'Manage Retail Directory')}</span>
-            </Button>
-          </div>
-        </Card>
-      </div>
-    );
-  }
 
   if (dashboardKind === 'dgoinks_hub') {
     return (

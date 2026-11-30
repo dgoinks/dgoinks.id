@@ -1015,327 +1015,6 @@ function buildMediaUploadValidationError(detected, bytes) {
   return null;
 }
 
-// src/shared/digitalStore.ts
-var DIGITAL_CATEGORY_SLUGS = ["pulsa", "data", "pln", "game"];
-var DIGITAL_STORE_CATEGORIES = [
-  {
-    slug: "pulsa",
-    name: "Pulsa Semua Operator",
-    shortLabel: "Pulsa",
-    description: "Isi ulang pulsa reguler semua operator seluler Indonesia langsung dari daftar harga aktif.",
-    iconKey: "smartphone",
-    sortOrder: 1
-  },
-  {
-    slug: "data",
-    name: "Paket Data Semua Operator",
-    shortLabel: "Paket Data",
-    description: "Kuota internet harian, mingguan, dan bulanan resmi sesuai ketersediaan SKU.",
-    iconKey: "wifi",
-    sortOrder: 2
-  },
-  {
-    slug: "pln",
-    name: "Token Listrik PLN",
-    shortLabel: "Token Listrik",
-    description: "Token listrik prabayar PLN menggunakan ID Pelanggan atau Nomor Meter resmi.",
-    iconKey: "zap",
-    sortOrder: 3
-  },
-  {
-    slug: "game",
-    name: "Voucher Game",
-    shortLabel: "Voucher Game",
-    description: "Top up diamond, voucher, dan kredit game dengan format ID sesuai masing-masing game.",
-    iconKey: "gamepad",
-    sortOrder: 4
-  }
-];
-var DEFAULT_DIGITAL_MARKUP_IDR = 500;
-var MAX_DIGITAL_ORDER_QUANTITY = 20;
-var ALLOWED_ORDER_TRANSITIONS = {
-  CREATED: ["WAITING_PAYMENT", "PAYMENT_PENDING", "PAYMENT_VERIFIED", "EXPIRED", "FAILED"],
-  WAITING_PAYMENT: ["PAYMENT_PENDING", "PAYMENT_VERIFIED", "EXPIRED", "FAILED"],
-  PAYMENT_PENDING: ["PAYMENT_VERIFIED", "EXPIRED", "FAILED"],
-  PAYMENT_VERIFIED: ["PROCESSING", "MANUAL_REVIEW", "FAILED", "REFUND_PENDING"],
-  PROCESSING: ["SUCCESS", "FAILED", "MANUAL_REVIEW"],
-  SUCCESS: [],
-  FAILED: ["MANUAL_REVIEW", "REFUND_PENDING"],
-  EXPIRED: [],
-  MANUAL_REVIEW: ["PROCESSING", "SUCCESS", "FAILED", "REFUND_PENDING", "REFUNDED"],
-  REFUND_PENDING: ["REFUNDED", "MANUAL_REVIEW"],
-  REFUNDED: []
-};
-function canTransitionDigitalOrderStatus(fromStatus, toStatus) {
-  if (fromStatus === toStatus) return true;
-  return (ALLOWED_ORDER_TRANSITIONS[fromStatus] ?? []).includes(toStatus);
-}
-function mapDigiflazzCategoryToStoreSlug(rawCategory, rawProductName) {
-  const cat = String(rawCategory ?? "").trim().toLowerCase();
-  const prod = String(rawProductName ?? "").trim().toLowerCase();
-  if (cat === "pulsa" || cat.includes("pulsa")) {
-    return "pulsa";
-  }
-  if (cat === "data" || cat.includes("paket data") || cat.includes("kuota") || cat === "internet") {
-    return "data";
-  }
-  if (cat === "pln" || cat.includes("listrik") || cat.includes("token pln")) {
-    if (prod.includes("pascabayar") || cat.includes("pascabayar")) return null;
-    return "pln";
-  }
-  if (cat === "games" || cat === "game" || cat.includes("voucher game") || cat.includes("game")) {
-    return "game";
-  }
-  return null;
-}
-function parseCutOffMinutes(raw) {
-  if (!raw) return null;
-  const match = String(raw).trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!match) return null;
-  const hh = Number(match[1]);
-  const mm = Number(match[2]);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
-  return hh * 60 + mm;
-}
-function isProductInCutOff(product, nowDate = /* @__PURE__ */ new Date()) {
-  const startMin = parseCutOffMinutes(product.startCutOff);
-  const endMin = parseCutOffMinutes(product.endCutOff);
-  if (startMin === null || endMin === null) return false;
-  if (startMin === endMin) return false;
-  const wibMs = nowDate.getTime() + 7 * 60 * 60 * 1e3;
-  const wibDate = new Date(wibMs);
-  const currentMin = wibDate.getUTCHours() * 60 + wibDate.getUTCMinutes();
-  if (startMin < endMin) {
-    return currentMin >= startMin && currentMin <= endMin;
-  }
-  return currentMin >= startMin || currentMin <= endMin;
-}
-function isDigitalProductPubliclyEligible(product, nowDate = /* @__PURE__ */ new Date()) {
-  if (!product.isAdminEnabled) return false;
-  if (!product.buyerProductStatus || !product.sellerProductStatus) return false;
-  if (!product.buyerSkuCode || !product.buyerSkuCode.trim()) return false;
-  if (!Number.isFinite(product.basePrice) || product.basePrice <= 0) return false;
-  if (!Number.isFinite(product.sellingPrice) || product.sellingPrice < product.basePrice) return false;
-  if (!product.unlimitedStock && product.stock !== null && product.stock <= 0) return false;
-  if (isProductInCutOff(product, nowDate)) return false;
-  return true;
-}
-function computeDigitalOrderPricing(params) {
-  const unitBasePrice = Math.round(Number(params.unitBasePrice));
-  const unitMarkupAmount = Math.round(
-    Number(params.unitMarkupAmount ?? DEFAULT_DIGITAL_MARKUP_IDR)
-  );
-  const quantity = Math.floor(Number(params.quantity ?? 1));
-  const paymentGatewayFee = Math.max(0, Math.round(Number(params.paymentGatewayFee ?? 0)));
-  if (!Number.isFinite(unitBasePrice) || unitBasePrice <= 0) {
-    throw new Error("Harga modal produk digital harus lebih besar dari 0.");
-  }
-  if (!Number.isFinite(unitMarkupAmount) || unitMarkupAmount < 0) {
-    throw new Error("Kebijakan markup tidak boleh negatif.");
-  }
-  if (!Number.isFinite(quantity) || quantity < 1 || quantity > MAX_DIGITAL_ORDER_QUANTITY) {
-    throw new Error(`Jumlah unit pembelian harus antara 1 hingga ${MAX_DIGITAL_ORDER_QUANTITY}.`);
-  }
-  const unitSellingPrice = unitBasePrice + unitMarkupAmount;
-  const totalBaseCost = unitBasePrice * quantity;
-  const totalMarkupAmount = unitMarkupAmount * quantity;
-  const grossAmount = unitSellingPrice * quantity;
-  const netMarginAmount = totalMarkupAmount - paymentGatewayFee;
-  return {
-    unitBasePrice,
-    unitMarkupAmount,
-    unitSellingPrice,
-    quantity,
-    totalBaseCost,
-    totalMarkupAmount,
-    grossAmount,
-    paymentGatewayFee,
-    netMarginAmount
-  };
-}
-var INDONESIAN_PREFIX_OPERATORS = [
-  {
-    brand: "TELKOMSEL",
-    prefixes: ["0811", "0812", "0813", "0821", "0822", "0823", "0851", "0852", "0853"]
-  },
-  {
-    brand: "INDOSAT",
-    prefixes: ["0814", "0815", "0816", "0855", "0856", "0857", "0858"]
-  },
-  {
-    brand: "XL",
-    prefixes: ["0817", "0818", "0819", "0859", "0877", "0878"]
-  },
-  {
-    brand: "AXIS",
-    prefixes: ["0831", "0832", "0833", "0838"]
-  },
-  {
-    brand: "TRI",
-    prefixes: ["0895", "0896", "0897", "0898", "0899"]
-  },
-  {
-    brand: "SMARTFREN",
-    prefixes: [
-      "0881",
-      "0882",
-      "0883",
-      "0884",
-      "0885",
-      "0886",
-      "0887",
-      "0888",
-      "0889"
-    ]
-  }
-];
-function normalizeIndonesianMobileLocal(raw) {
-  const digits = String(raw ?? "").replace(/\D+/g, "");
-  if (digits.startsWith("628")) {
-    return `0${digits.slice(2)}`;
-  }
-  if (digits.startsWith("8") && digits.length >= 9 && digits.length <= 13) {
-    return `0${digits}`;
-  }
-  return digits;
-}
-function detectIndonesianOperatorFromPhone(localPhone) {
-  const normalized = normalizeIndonesianMobileLocal(localPhone);
-  if (normalized.length < 4) return null;
-  const p4 = normalized.slice(0, 4);
-  for (const entry of INDONESIAN_PREFIX_OPERATORS) {
-    if (entry.prefixes.includes(p4)) {
-      return entry.brand;
-    }
-  }
-  return null;
-}
-function doesBrandMatchDetectedOperator(skuBrand, detectedOperator) {
-  if (!skuBrand || !detectedOperator) return true;
-  const b = skuBrand.trim().toUpperCase();
-  if (detectedOperator === "TELKOMSEL") {
-    return b.includes("TELKOMSEL") || b.includes("BY.U") || b.includes("BYU");
-  }
-  if (detectedOperator === "INDOSAT") {
-    return b.includes("INDOSAT") || b.includes("IM3");
-  }
-  if (detectedOperator === "TRI") {
-    return b === "TRI" || b.includes("THREE") || b.includes("3");
-  }
-  return b.includes(detectedOperator);
-}
-function inferGameRequiresZoneId(brand, desc15) {
-  const text2 = `${brand ?? ""} ${desc15 ?? ""}`.toUpperCase();
-  return text2.includes("MOBILE LEGENDS") || text2.includes("MLBB") || text2.includes("GENSHIN") || text2.includes("HONKAI") || text2.includes("TOWER OF FANTASY") || text2.includes("RAGNAROK") || text2.includes("ZONE ID") || text2.includes("SERVER ID");
-}
-function resolveDigitalInputSchema(categorySlug, brand, explicitRequiresZoneId, desc15) {
-  if (categorySlug === "pulsa" || categorySlug === "data") {
-    return {
-      categorySlug,
-      primaryFieldKey: "phone",
-      primaryLabel: "Nomor HP Tujuan",
-      primaryPlaceholder: "Contoh: 081234567890",
-      primaryHelper: "Masukkan nomor HP aktif Indonesia (awalan 08 atau +628, 10\u201314 digit).",
-      requiresZoneId: false
-    };
-  }
-  if (categorySlug === "pln") {
-    return {
-      categorySlug,
-      primaryFieldKey: "plnCustomerId",
-      primaryLabel: "ID Pelanggan / Nomor Meter PLN",
-      primaryPlaceholder: "Contoh: 14123456789 (11\u201312 digit)",
-      primaryHelper: "Masukkan 11 digit Nomor Meter atau 12 digit ID Pelanggan PLN prabayar (bukan nomor HP).",
-      requiresZoneId: false
-    };
-  }
-  const needsZone = Boolean(explicitRequiresZoneId || inferGameRequiresZoneId(brand, desc15));
-  return {
-    categorySlug: "game",
-    primaryFieldKey: "gameUserId",
-    primaryLabel: "User ID / Player ID",
-    primaryPlaceholder: needsZone ? "Contoh: 123456789" : "Masukkan User ID akun game",
-    primaryHelper: needsZone ? "Masukkan User ID sesuai profil di dalam game." : "Masukkan User ID / Tag ID yang tertera pada akun game Anda.",
-    requiresZoneId: needsZone,
-    zoneLabel: needsZone ? "Zone ID / Server ID" : void 0,
-    zonePlaceholder: needsZone ? "Contoh: 1234" : void 0,
-    zoneHelper: needsZone ? "Diperlukan oleh produk game ini (tanpa tanda kurung)." : void 0
-  };
-}
-function validateDigitalCustomerInput(params) {
-  const errors = {};
-  const { categorySlug, brand, requiresZoneId, description, input } = params;
-  if (categorySlug === "pulsa" || categorySlug === "data") {
-    const rawPhone = String(input.phone ?? "").trim();
-    const normalized = normalizeIndonesianMobileLocal(rawPhone);
-    if (!normalized) {
-      errors.phone = "Nomor HP tujuan wajib diisi.";
-    } else if (!/^08\d{8,12}$/.test(normalized)) {
-      errors.phone = "Format nomor HP Indonesia tidak valid (harus 08xx, 10\u201314 digit).";
-    }
-    const detectedOperator = /^08\d{8,12}$/.test(normalized) ? detectIndonesianOperatorFromPhone(normalized) : null;
-    if (!errors.phone && detectedOperator && brand && !doesBrandMatchDetectedOperator(brand, detectedOperator)) {
-      errors.phone = `Awalan nomor ${normalized.slice(0, 4)} terdeteksi sebagai ${detectedOperator}, tidak cocok dengan produk ${brand}.`;
-    }
-    return {
-      valid: Object.keys(errors).length === 0,
-      normalizedCustomerNo: normalized,
-      maskedCustomerNo: maskDigitalCustomerNo(normalized, categorySlug),
-      detectedOperator,
-      errors
-    };
-  }
-  if (categorySlug === "pln") {
-    const rawPln = String(input.plnCustomerId ?? "").trim().replace(/\s+/g, "");
-    if (!rawPln) {
-      errors.plnCustomerId = "ID Pelanggan / Nomor Meter PLN wajib diisi.";
-    } else if (!/^\d{11,12}$/.test(rawPln)) {
-      errors.plnCustomerId = "ID Pelanggan / Nomor Meter PLN harus tepat 11 atau 12 digit angka.";
-    } else if (rawPln.startsWith("08")) {
-      errors.plnCustomerId = "Gunakan ID Pelanggan / Nomor Meter PLN, bukan nomor HP (08xx).";
-    }
-    return {
-      valid: Object.keys(errors).length === 0,
-      normalizedCustomerNo: rawPln,
-      maskedCustomerNo: maskDigitalCustomerNo(rawPln, "pln"),
-      detectedOperator: "PLN",
-      errors
-    };
-  }
-  const needsZone = Boolean(requiresZoneId || inferGameRequiresZoneId(brand, description));
-  const rawUserId = String(input.gameUserId ?? "").trim();
-  const rawZoneId = String(input.gameZoneId ?? "").trim();
-  if (!rawUserId) {
-    errors.gameUserId = "User ID akun game wajib diisi.";
-  } else if (!/^[a-zA-Z0-9_#-]{3,32}$/.test(rawUserId)) {
-    errors.gameUserId = "User ID hanya boleh berisi huruf, angka, #, _, atau - (3\u201332 karakter).";
-  }
-  if (needsZone) {
-    if (!rawZoneId) {
-      errors.gameZoneId = "Zone ID / Server ID wajib diisi untuk produk game ini.";
-    } else if (!/^[a-zA-Z0-9_-]{1,16}$/.test(rawZoneId)) {
-      errors.gameZoneId = "Zone ID / Server ID tidak valid (1\u201316 karakter alfanumerik).";
-    }
-  }
-  const combined = needsZone && rawZoneId ? `${rawUserId}${rawZoneId}` : rawUserId;
-  return {
-    valid: Object.keys(errors).length === 0,
-    normalizedCustomerNo: combined,
-    maskedCustomerNo: maskDigitalCustomerNo(combined, "game"),
-    detectedOperator: brand ?? "GAME",
-    errors
-  };
-}
-function maskDigitalCustomerNo(customerNo, _categorySlug) {
-  const s = String(customerNo ?? "").trim();
-  if (!s) return "\u2014";
-  if (s.length <= 4) return "****";
-  if (s.length <= 7) {
-    return `${s.slice(0, 2)}${"*".repeat(s.length - 4)}${s.slice(-2)}`;
-  }
-  return `${s.slice(0, 4)}${"*".repeat(Math.max(3, s.length - 7))}${s.slice(-3)}`;
-}
-
 // src/shared/enterpriseAdmin.ts
 var ENTERPRISE_MODULES = [
   "dashboard",
@@ -1365,7 +1044,6 @@ var ENTERPRISE_MODULES = [
   "activity_logs",
   "notifications",
   "communications",
-  "digital_store",
   "settings"
 ];
 var ENTERPRISE_ACTIONS = [
@@ -1569,13 +1247,6 @@ var ENTERPRISE_MODULE_DEFINITIONS = [
     actions: ["view", "create", "update", "manage"]
   },
   {
-    key: "digital_store",
-    label: "Digital Store Management",
-    group: "PRODUCT & OPERATIONS",
-    description: "Digiflazz prepaid catalog sync, Rp500 markup configuration, Midtrans & Digiflazz transaction monitoring, and reconciliation.",
-    actions: ["view", "create", "update", "approve", "export", "manage"]
-  },
-  {
     key: "settings",
     label: "System Settings",
     group: "SYSTEM MANAGEMENT",
@@ -1722,10 +1393,7 @@ var BASELINE_ROLE_GRANTS = [
       { moduleKey: "reports", actionKey: "view" },
       { moduleKey: "reports", actionKey: "export" },
       { moduleKey: "notifications", actionKey: "view" },
-      { moduleKey: "notifications", actionKey: "update" },
-      { moduleKey: "digital_store", actionKey: "view" },
-      { moduleKey: "digital_store", actionKey: "approve" },
-      { moduleKey: "digital_store", actionKey: "export" }
+      { moduleKey: "notifications", actionKey: "update" }
     ]
   },
   {
@@ -1743,9 +1411,7 @@ var BASELINE_ROLE_GRANTS = [
       { moduleKey: "partners", actionKey: "view" },
       { moduleKey: "distributors", actionKey: "view" },
       { moduleKey: "hubs", actionKey: "view" },
-      { moduleKey: "resellers", actionKey: "view" },
-      { moduleKey: "digital_store", actionKey: "view" },
-      { moduleKey: "digital_store", actionKey: "export" }
+      { moduleKey: "resellers", actionKey: "view" }
     ]
   },
   {
@@ -1768,7 +1434,6 @@ var BASELINE_ROLE_GRANTS = [
       { moduleKey: "inventory", actionKey: "view" },
       { moduleKey: "purchase_orders", actionKey: "view" },
       { moduleKey: "orders", actionKey: "view" },
-      { moduleKey: "digital_store", actionKey: "view" },
       { moduleKey: "commissions", actionKey: "view" },
       { moduleKey: "finance", actionKey: "view" },
       { moduleKey: "audit_logs", actionKey: "view" },
@@ -2323,18 +1988,6 @@ __export(schema_exports, {
   communicationIntegrations: () => communicationIntegrations,
   contactInquiries: () => contactInquiries,
   customerProfiles: () => customerProfiles,
-  digiflazzTransactions: () => digiflazzTransactions,
-  digiflazzWebhookEvents: () => digiflazzWebhookEvents,
-  digitalCatalogSyncLogs: () => digitalCatalogSyncLogs,
-  digitalMarkupSettings: () => digitalMarkupSettings,
-  digitalOrderStatusHistory: () => digitalOrderStatusHistory,
-  digitalOrders: () => digitalOrders,
-  digitalPaymentRecords: () => digitalPaymentRecords,
-  digitalProductCategories: () => digitalProductCategories,
-  digitalProductPriceSnapshots: () => digitalProductPriceSnapshots,
-  digitalProducts: () => digitalProducts,
-  digitalRefundRecords: () => digitalRefundRecords,
-  digitalTransactionAuditLogs: () => digitalTransactionAuditLogs,
   faqs: () => faqs,
   financeModuleSettings: () => financeModuleSettings,
   financialAuditLogs: () => financialAuditLogs,
@@ -2342,14 +1995,12 @@ __export(schema_exports, {
   fulfillments: () => fulfillments,
   goodsReceiptItems: () => goodsReceiptItems,
   goodsReceipts: () => goodsReceipts,
-  guestTransactionAccess: () => guestTransactionAccess,
   inventoryBalances: () => inventoryBalances,
   inventoryMovements: () => inventoryMovements,
   inventoryStocks: () => inventoryStocks,
   mediaAssets: () => mediaAssets,
   memberSequences: () => memberSequences,
   memberVerificationTokens: () => memberVerificationTokens,
-  midtransWebhookEvents: () => midtransWebhookEvents,
   notificationDeliveryLogs: () => notificationDeliveryLogs,
   notificationPreferences: () => notificationPreferences,
   notificationQueue: () => notificationQueue,
@@ -2377,6 +2028,10 @@ __export(schema_exports, {
   reconciliationFindingHistory: () => reconciliationFindingHistory,
   reconciliationFindings: () => reconciliationFindings,
   referralRelationships: () => referralRelationships,
+  resellerCustomers: () => resellerCustomers,
+  resellerPricingRules: () => resellerPricingRules,
+  resellerStockOrderItems: () => resellerStockOrderItems,
+  resellerStockOrders: () => resellerStockOrders,
   returnItems: () => returnItems,
   returns: () => returns,
   rolePermissions: () => rolePermissions,
@@ -2515,6 +2170,9 @@ var partnerProfiles = sqliteTable("partner_profiles", {
   longitude: text("longitude"),
   approvedByUserId: text("approved_by_user_id"),
   approvedAt: text("approved_at"),
+  bankName: text("bank_name"),
+  bankAccountNumber: text("bank_account_number"),
+  bankAccountHolder: text("bank_account_holder"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
 });
@@ -2664,7 +2322,7 @@ var warehouses = sqliteTable("warehouses", {
   code: text("code").notNull().unique(),
   name: text("name").notNull(),
   warehouseType: text("warehouse_type").notNull().default("main"),
-  // main | distributor | dgoinks_hub | other
+  // main | distributor | dgoinks_hub | reseller | other
   partnerProfileId: text("partner_profile_id").references(() => partnerProfiles.id, {
     onDelete: "set null"
   }),
@@ -2727,6 +2385,9 @@ var inventoryMovements = sqliteTable("inventory_movements", {
   // purchase_order | goods_receipt | stock_transfer | order | return | manual_adjustment
   referenceId: text("reference_id"),
   idempotencyKey: text("idempotency_key").unique(),
+  stockOwnerType: text("stock_owner_type"),
+  // company | distributor | dgoinks_hub | reseller
+  stockOwnerPartnerId: text("stock_owner_partner_id"),
   reason: text("reason").notNull(),
   actorUserId: text("actor_user_id").references(() => users.id, { onDelete: "set null" }),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
@@ -2870,6 +2531,12 @@ var orders = sqliteTable("orders", {
   currency: text("currency").notNull().default("IDR"),
   idempotencyKey: text("idempotency_key").unique(),
   notes: text("notes"),
+  resellerPartnerId: text("reseller_partner_id"),
+  resellerCustomerId: text("reseller_customer_id"),
+  fulfillmentMode: text("fulfillment_mode"),
+  // standard | own_stock | dropship | hybrid
+  estimatedGrossProfit: integer("estimated_gross_profit"),
+  sourceConfirmationNote: text("source_confirmation_note"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
 });
@@ -2883,7 +2550,20 @@ var orderItems = sqliteTable("order_items", {
   productNameSnapshot: text("product_name_snapshot").notNull(),
   unitPriceAmount: integer("unit_price_amount").notNull(),
   quantity: integer("quantity").notNull(),
-  lineTotalAmount: integer("line_total_amount").notNull()
+  lineTotalAmount: integer("line_total_amount").notNull(),
+  fulfillmentSourceType: text("fulfillment_source_type"),
+  // reseller_own_stock | dropship_hub | dropship_central
+  fulfillmentWarehouseId: text("fulfillment_warehouse_id"),
+  fulfillmentPartnerId: text("fulfillment_partner_id"),
+  fulfillmentSourceLabel: text("fulfillment_source_label"),
+  companyBasePriceSnapshot: integer("company_base_price_snapshot"),
+  resellerPriceSnapshot: integer("reseller_price_snapshot"),
+  actualSellingPriceSnapshot: integer("actual_selling_price_snapshot"),
+  estimatedGrossProfit: integer("estimated_gross_profit"),
+  shippingCostShare: integer("shipping_cost_share"),
+  fulfillmentStatus: text("fulfillment_status"),
+  courierName: text("courier_name"),
+  trackingNumber: text("tracking_number")
 });
 var orderStatusHistory = sqliteTable("order_status_history", {
   id: text("id").primaryKey(),
@@ -3668,321 +3348,104 @@ var mediaAssets = sqliteTable(
     index("media_assets_owner_idx").on(table.ownerUserId)
   ]
 );
-var digitalProductCategories = sqliteTable("digital_product_categories", {
-  id: text("id").primaryKey(),
-  slug: text("slug").notNull().unique(),
-  // pulsa | data | pln | game
-  name: text("name").notNull(),
-  description: text("description"),
-  iconKey: text("icon_key").notNull().default("smartphone"),
-  sortOrder: integer("sort_order").notNull().default(0),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
-});
-var digitalMarkupSettings = sqliteTable("digital_markup_settings", {
-  id: text("id").primaryKey(),
-  settingKey: text("setting_key").notNull().unique(),
-  // default_unit_markup
-  categorySlug: text("category_slug"),
-  markupAmount: integer("markup_amount").notNull().default(500),
-  currency: text("currency").notNull().default("IDR"),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  notes: text("notes"),
-  updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
-  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
-});
-var digitalCatalogSyncLogs = sqliteTable(
-  "digital_catalog_sync_logs",
+var resellerPricingRules = sqliteTable(
+  "reseller_pricing_rules",
   {
     id: text("id").primaryKey(),
-    triggerType: text("trigger_type").notNull().default("manual"),
-    // manual | scheduled
-    triggeredByUserId: text("triggered_by_user_id").references(() => users.id, {
-      onDelete: "set null"
-    }),
-    status: text("status").notNull().default("STARTED"),
-    // STARTED | SUCCESS | FAILED | NOT_CONFIGURED
-    totalFetched: integer("total_fetched").notNull().default(0),
-    upsertedCount: integer("upserted_count").notNull().default(0),
-    disabledCount: integer("disabled_count").notNull().default(0),
-    cutoffCount: integer("cutoff_count").notNull().default(0),
-    errorMessage: text("error_message"),
-    durationMs: integer("duration_ms"),
-    startedAt: text("started_at").notNull().default(sql`(datetime('now'))`),
-    completedAt: text("completed_at")
-  },
-  (table) => [index("digital_sync_logs_started_idx").on(table.startedAt)]
-);
-var digitalProducts = sqliteTable(
-  "digital_products",
-  {
-    id: text("id").primaryKey(),
-    categoryId: text("category_id").notNull().references(() => digitalProductCategories.id, { onDelete: "restrict" }),
-    categorySlug: text("category_slug").notNull(),
-    // pulsa | data | pln | game
-    buyerSkuCode: text("buyer_sku_code").notNull().unique(),
-    productName: text("product_name").notNull(),
-    brand: text("brand").notNull(),
-    typeName: text("type_name"),
-    sellerName: text("seller_name"),
-    basePrice: integer("base_price").notNull(),
-    markupAmount: integer("markup_amount").notNull().default(500),
-    sellingPrice: integer("selling_price").notNull(),
-    buyerProductStatus: integer("buyer_product_status", { mode: "boolean" }).notNull().default(true),
-    sellerProductStatus: integer("seller_product_status", { mode: "boolean" }).notNull().default(true),
-    isAdminEnabled: integer("is_admin_enabled", { mode: "boolean" }).notNull().default(true),
-    unlimitedStock: integer("unlimited_stock", { mode: "boolean" }).notNull().default(true),
-    stock: integer("stock"),
-    multi: integer("multi", { mode: "boolean" }).notNull().default(false),
-    startCutOff: text("start_cut_off"),
-    endCutOff: text("end_cut_off"),
-    description: text("description"),
-    requiresZoneId: integer("requires_zone_id", { mode: "boolean" }).notNull().default(false),
-    inputSchemaJson: text("input_schema_json"),
-    lastSyncedAt: text("last_synced_at"),
-    rawHash: text("raw_hash"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [
-    index("digital_products_cat_brand_idx").on(table.categorySlug, table.brand),
-    index("digital_products_active_idx").on(
-      table.isAdminEnabled,
-      table.buyerProductStatus,
-      table.sellerProductStatus
-    )
-  ]
-);
-var digitalProductPriceSnapshots = sqliteTable(
-  "digital_product_price_snapshots",
-  {
-    id: text("id").primaryKey(),
-    digitalProductId: text("digital_product_id").notNull().references(() => digitalProducts.id, { onDelete: "cascade" }),
-    buyerSkuCode: text("buyer_sku_code").notNull(),
-    basePrice: integer("base_price").notNull(),
-    markupAmount: integer("markup_amount").notNull(),
-    sellingPrice: integer("selling_price").notNull(),
-    buyerProductStatus: integer("buyer_product_status", { mode: "boolean" }).notNull().default(true),
-    sellerProductStatus: integer("seller_product_status", { mode: "boolean" }).notNull().default(true),
-    syncLogId: text("sync_log_id").references(() => digitalCatalogSyncLogs.id, {
-      onDelete: "set null"
-    }),
-    capturedAt: text("captured_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("digital_price_snapshots_prod_idx").on(table.digitalProductId, table.capturedAt)]
-);
-var digitalOrders = sqliteTable(
-  "digital_orders",
-  {
-    id: text("id").primaryKey(),
-    orderNumber: text("order_number").notNull().unique(),
-    idempotencyKey: text("idempotency_key").unique(),
-    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
-    buyerRoleCode: text("buyer_role_code").notNull().default("guest_customer"),
-    isGuest: integer("is_guest", { mode: "boolean" }).notNull().default(true),
-    guestEmail: text("guest_email"),
-    guestPhone: text("guest_phone"),
-    categorySlug: text("category_slug").notNull(),
-    digitalProductId: text("digital_product_id").notNull().references(() => digitalProducts.id, { onDelete: "restrict" }),
-    buyerSkuCode: text("buyer_sku_code").notNull(),
-    productName: text("product_name").notNull(),
-    brand: text("brand").notNull(),
-    customerNo: text("customer_no").notNull(),
-    customerNoMasked: text("customer_no_masked").notNull(),
-    customerInputJson: text("customer_input_json").notNull().default("{}"),
-    quantity: integer("quantity").notNull().default(1),
-    unitBasePrice: integer("unit_base_price").notNull(),
-    unitMarkupAmount: integer("unit_markup_amount").notNull().default(500),
-    unitSellingPrice: integer("unit_selling_price").notNull(),
-    totalBaseCost: integer("total_base_cost").notNull(),
-    totalMarkupAmount: integer("total_markup_amount").notNull(),
-    grossAmount: integer("gross_amount").notNull(),
-    paymentGatewayFee: integer("payment_gateway_fee").notNull().default(0),
-    netMarginAmount: integer("net_margin_amount").notNull().default(0),
+    productId: text("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+    variantId: text("variant_id").references(() => productVariants.id, { onDelete: "cascade" }),
+    variantKey: text("variant_key").notNull().default("__BASE__"),
+    companyBasePrice: integer("company_base_price"),
+    resellerSpecialPrice: integer("reseller_special_price"),
+    recommendedRetailPrice: integer("recommended_retail_price"),
+    minSellingPrice: integer("min_selling_price"),
+    maxSellingPrice: integer("max_selling_price"),
     currency: text("currency").notNull().default("IDR"),
-    status: text("status").notNull().default("CREATED"),
-    paymentStatus: text("payment_status").notNull().default("UNPAID"),
-    fulfillmentStatus: text("fulfillment_status").notNull().default("PENDING"),
-    midtransOrderId: text("midtrans_order_id").notNull().unique(),
-    digiflazzRefId: text("digiflazz_ref_id").notNull().unique(),
-    serialNumber: text("serial_number"),
-    failureReason: text("failure_reason"),
-    reconciledAt: text("reconciled_at"),
-    claimedByUserId: text("claimed_by_user_id").references(() => users.id, { onDelete: "set null" }),
-    claimedAt: text("claimed_at"),
-    expiresAt: text("expires_at"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [uniqueIndex("reseller_pricing_rules_uidx").on(table.productId, table.variantKey)]
+);
+var resellerCustomers = sqliteTable(
+  "reseller_customers",
+  {
+    id: text("id").primaryKey(),
+    resellerPartnerId: text("reseller_partner_id").notNull().references(() => partnerProfiles.id, { onDelete: "cascade" }),
+    fullName: text("full_name").notNull(),
+    phoneWhatsapp: text("phone_whatsapp").notNull(),
+    email: text("email"),
+    streetLine: text("street_line").notNull(),
+    district: text("district"),
+    city: text("city").notNull(),
+    province: text("province").notNull(),
+    postalCode: text("postal_code"),
+    notes: text("notes"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [index("reseller_customers_partner_idx").on(table.resellerPartnerId, table.createdAt)]
+);
+var resellerStockOrders = sqliteTable(
+  "reseller_stock_orders",
+  {
+    id: text("id").primaryKey(),
+    poNumber: text("po_number").notNull().unique(),
+    resellerPartnerId: text("reseller_partner_id").notNull().references(() => partnerProfiles.id, { onDelete: "cascade" }),
+    resellerUserId: text("reseller_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    sourceWarehouseId: text("source_warehouse_id").notNull().references(() => warehouses.id),
+    sourcePartnerId: text("source_partner_id").references(() => partnerProfiles.id, {
+      onDelete: "set null"
+    }),
+    sourceTier: text("source_tier").notNull().default("hq"),
+    // hq | distributor | dgoinks_hub
+    targetResellerWarehouseId: text("target_reseller_warehouse_id").notNull().references(() => warehouses.id),
+    status: text("status").notNull().default("pending_payment"),
+    // pending_payment | payment_pending_verification | paid_verified | dispatched | received | cancelled
+    paymentMethod: text("payment_method").notNull().default("bank_transfer"),
+    paymentReference: text("payment_reference"),
+    paymentStatus: text("payment_status").notNull().default("unpaid"),
+    // unpaid | pending_verification | paid
+    subtotalAmount: integer("subtotal_amount").notNull().default(0),
+    shippingCostAmount: integer("shipping_cost_amount").notNull().default(0),
+    totalAmount: integer("total_amount").notNull().default(0),
+    currency: text("currency").notNull().default("IDR"),
+    courierName: text("courier_name"),
+    trackingNumber: text("tracking_number"),
+    notes: text("notes"),
+    paidAt: text("paid_at"),
+    dispatchedAt: text("dispatched_at"),
+    receivedAt: text("received_at"),
+    confirmedByUserId: text("confirmed_by_user_id").references(() => users.id, {
+      onDelete: "set null"
+    }),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
     updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
   },
   (table) => [
-    index("digital_orders_user_created_idx").on(table.userId, table.createdAt),
-    index("digital_orders_status_idx").on(table.status, table.paymentStatus, table.fulfillmentStatus),
-    index("digital_orders_cat_idx").on(table.categorySlug, table.createdAt)
+    index("reseller_stock_orders_partner_idx").on(table.resellerPartnerId, table.createdAt),
+    index("reseller_stock_orders_status_idx").on(table.status, table.paymentStatus)
   ]
 );
-var digitalOrderStatusHistory = sqliteTable(
-  "digital_order_status_history",
+var resellerStockOrderItems = sqliteTable(
+  "reseller_stock_order_items",
   {
     id: text("id").primaryKey(),
-    digitalOrderId: text("digital_order_id").notNull().references(() => digitalOrders.id, { onDelete: "cascade" }),
-    fromStatus: text("from_status"),
-    toStatus: text("to_status").notNull(),
-    actorType: text("actor_type").notNull().default("system"),
-    actorId: text("actor_id"),
-    notes: text("notes"),
-    metadataJson: text("metadata_json"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
+    stockOrderId: text("stock_order_id").notNull().references(() => resellerStockOrders.id, { onDelete: "cascade" }),
+    productId: text("product_id").notNull().references(() => products.id),
+    variantId: text("variant_id").references(() => productVariants.id, { onDelete: "set null" }),
+    variantKey: text("variant_key").notNull().default("__BASE__"),
+    productNameSnapshot: text("product_name_snapshot").notNull(),
+    variantNameSnapshot: text("variant_name_snapshot"),
+    skuSnapshot: text("sku_snapshot"),
+    companyBasePriceSnapshot: integer("company_base_price_snapshot"),
+    resellerPriceSnapshot: integer("reseller_price_snapshot").notNull(),
+    quantityOrdered: integer("quantity_ordered").notNull(),
+    quantityReceived: integer("quantity_received").notNull().default(0),
+    lineTotalAmount: integer("line_total_amount").notNull()
   },
-  (table) => [index("digital_status_hist_order_idx").on(table.digitalOrderId, table.createdAt)]
-);
-var digitalPaymentRecords = sqliteTable(
-  "digital_payment_records",
-  {
-    id: text("id").primaryKey(),
-    digitalOrderId: text("digital_order_id").notNull().references(() => digitalOrders.id, { onDelete: "cascade" }),
-    midtransOrderId: text("midtrans_order_id").notNull().unique(),
-    midtransTransactionId: text("midtrans_transaction_id"),
-    snapToken: text("snap_token"),
-    snapRedirectUrl: text("snap_redirect_url"),
-    isProduction: integer("is_production", { mode: "boolean" }).notNull().default(false),
-    grossAmount: integer("gross_amount").notNull(),
-    gatewayFeeAmount: integer("gateway_fee_amount").notNull().default(0),
-    paymentType: text("payment_type"),
-    transactionStatus: text("transaction_status").notNull().default("pending"),
-    fraudStatus: text("fraud_status"),
-    statusCode: text("status_code"),
-    settlementTime: text("settlement_time"),
-    expiryTime: text("expiry_time"),
-    verifiedByWebhook: integer("verified_by_webhook", { mode: "boolean" }).notNull().default(false),
-    verifiedByStatusApi: integer("verified_by_status_api", { mode: "boolean" }).notNull().default(false),
-    rawResponseJson: text("raw_response_json"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("digital_payment_records_ord_idx").on(table.digitalOrderId)]
-);
-var digiflazzTransactions = sqliteTable(
-  "digiflazz_transactions",
-  {
-    id: text("id").primaryKey(),
-    digitalOrderId: text("digital_order_id").notNull().unique().references(() => digitalOrders.id, { onDelete: "cascade" }),
-    refId: text("ref_id").notNull().unique(),
-    buyerSkuCode: text("buyer_sku_code").notNull(),
-    customerNo: text("customer_no").notNull(),
-    requestCount: integer("request_count").notNull().default(1),
-    providerStatus: text("provider_status").notNull().default("PENDING"),
-    // PENDING | SUCCESS | FAILED | TIMEOUT | NOT_CONFIGURED
-    rc: text("rc"),
-    message: text("message"),
-    serialNumber: text("serial_number"),
-    providerPrice: integer("provider_price"),
-    buyerLastSaldo: integer("buyer_last_saldo"),
-    lastStatusCheckAt: text("last_status_check_at"),
-    lastError: text("last_error"),
-    rawRequestSummaryJson: text("raw_request_summary_json"),
-    rawResponseJson: text("raw_response_json"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("digiflazz_tx_status_idx").on(table.providerStatus, table.createdAt)]
-);
-var digiflazzWebhookEvents = sqliteTable(
-  "digiflazz_webhook_events",
-  {
-    id: text("id").primaryKey(),
-    externalEventId: text("external_event_id").notNull().unique(),
-    refId: text("ref_id").notNull(),
-    signatureVerified: integer("signature_verified", { mode: "boolean" }).notNull().default(false),
-    payloadHash: text("payload_hash").notNull(),
-    providerStatus: text("provider_status"),
-    rc: text("rc"),
-    processingStatus: text("processing_status").notNull().default("processed"),
-    rawSummaryJson: text("raw_summary_json"),
-    receivedAt: text("received_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("digiflazz_webhook_ref_idx").on(table.refId)]
-);
-var midtransWebhookEvents = sqliteTable(
-  "midtrans_webhook_events",
-  {
-    id: text("id").primaryKey(),
-    idempotencyKey: text("idempotency_key").notNull().unique(),
-    midtransOrderId: text("midtrans_order_id").notNull(),
-    transactionId: text("transaction_id"),
-    transactionStatus: text("transaction_status"),
-    fraudStatus: text("fraud_status"),
-    grossAmount: text("gross_amount"),
-    signatureVerified: integer("signature_verified", { mode: "boolean" }).notNull().default(false),
-    payloadHash: text("payload_hash").notNull(),
-    processingStatus: text("processing_status").notNull().default("processed"),
-    rawSummaryJson: text("raw_summary_json"),
-    receivedAt: text("received_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("midtrans_webhook_ord_idx").on(table.midtransOrderId)]
-);
-var digitalRefundRecords = sqliteTable(
-  "digital_refund_records",
-  {
-    id: text("id").primaryKey(),
-    digitalOrderId: text("digital_order_id").notNull().references(() => digitalOrders.id, { onDelete: "cascade" }),
-    refundReason: text("refund_reason").notNull(),
-    refundAmount: integer("refund_amount").notNull(),
-    status: text("status").notNull().default("REFUND_PENDING"),
-    // REFUND_PENDING | REFUNDED | MANUAL_REJECTED
-    refundChannel: text("refund_channel").notNull().default("manual_transfer"),
-    providerRefundRef: text("provider_refund_ref"),
-    requestedByUserId: text("requested_by_user_id").references(() => users.id, {
-      onDelete: "set null"
-    }),
-    processedByUserId: text("processed_by_user_id").references(() => users.id, {
-      onDelete: "set null"
-    }),
-    notes: text("notes"),
-    requestedAt: text("requested_at").notNull().default(sql`(datetime('now'))`),
-    processedAt: text("processed_at"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("digital_refunds_ord_idx").on(table.digitalOrderId, table.status)]
-);
-var digitalTransactionAuditLogs = sqliteTable(
-  "digital_transaction_audit_logs",
-  {
-    id: text("id").primaryKey(),
-    digitalOrderId: text("digital_order_id").references(() => digitalOrders.id, {
-      onDelete: "set null"
-    }),
-    entityType: text("entity_type").notNull(),
-    entityId: text("entity_id").notNull(),
-    action: text("action").notNull(),
-    actorUserId: text("actor_user_id").references(() => users.id, { onDelete: "set null" }),
-    actorRole: text("actor_role"),
-    beforeJson: text("before_json"),
-    afterJson: text("after_json"),
-    notes: text("notes"),
-    ipAddress: text("ip_address"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [
-    index("digital_audit_ord_idx").on(table.digitalOrderId, table.createdAt),
-    index("digital_audit_entity_idx").on(table.entityType, table.entityId)
-  ]
-);
-var guestTransactionAccess = sqliteTable(
-  "guest_transaction_access",
-  {
-    id: text("id").primaryKey(),
-    digitalOrderId: text("digital_order_id").notNull().unique().references(() => digitalOrders.id, { onDelete: "cascade" }),
-    orderNumber: text("order_number").notNull(),
-    tokenHash: text("token_hash").notNull().unique(),
-    expiresAt: text("expires_at").notNull(),
-    claimedUserId: text("claimed_user_id").references(() => users.id, { onDelete: "set null" }),
-    claimedAt: text("claimed_at"),
-    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
-  },
-  (table) => [index("guest_tx_access_ordnum_idx").on(table.orderNumber)]
+  (table) => [index("reseller_stock_order_items_po_idx").on(table.stockOrderId)]
 );
 var authConnectionDiagnostics = sqliteTable(
   "auth_connection_diagnostics",
@@ -4403,15 +3866,15 @@ async function bootstrapTursoDatabase(options) {
       const quickTables = quickTablesRes.rows.map((r) => String(r.name ?? "")).filter(Boolean);
       const quickSet = new Set(quickTables);
       const missingQuick = STAGE1_EXPECTED_TABLES.filter((t) => !quickSet.has(t));
-      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("digital_products") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics")) {
+      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics")) {
         const versionRes = await client.execute({
-          sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key IN ('db.bootstrap_version', 'rbac.digital_store_seeded')`,
+          sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
           args: []
         });
         const settingsMap = new Map(
           versionRes.rows.map((r) => [String(r.setting_key ?? ""), String(r.value_json ?? "")])
         );
-        if (settingsMap.get("db.bootstrap_version") === JSON.stringify(schemaSignature) && settingsMap.has("rbac.digital_store_seeded")) {
+        if (settingsMap.get("db.bootstrap_version") === JSON.stringify(schemaSignature)) {
           return {
             configured: true,
             connected: true,
@@ -4453,18 +3916,10 @@ async function bootstrapTursoDatabase(options) {
         if (/^CREATE TABLE IF NOT EXISTS `returns`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `reconciliation_findings`/i.test(s)) return 10;
         if (/^CREATE TABLE IF NOT EXISTS `reconciliation_finding_history`/i.test(s)) return 11;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_product_categories`/i.test(s)) return 5;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_markup_settings`/i.test(s)) return 5;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_catalog_sync_logs`/i.test(s)) return 6;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_products`/i.test(s)) return 6;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_product_price_snapshots`/i.test(s)) return 7;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_orders`/i.test(s)) return 7;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_order_status_history`/i.test(s)) return 8;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_payment_records`/i.test(s)) return 8;
-        if (/^CREATE TABLE IF NOT EXISTS `digiflazz_transactions`/i.test(s)) return 8;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_refund_records`/i.test(s)) return 8;
-        if (/^CREATE TABLE IF NOT EXISTS `digital_transaction_audit_logs`/i.test(s)) return 8;
-        if (/^CREATE TABLE IF NOT EXISTS `guest_transaction_access`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_pricing_rules`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_customers`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_stock_orders`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_stock_order_items`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13;
@@ -4851,66 +4306,6 @@ async function bootstrapTursoDatabase(options) {
         args: [`int_${key}`, key, pname, JSON.stringify(cfg)]
       });
     }
-    for (const cat of DIGITAL_STORE_CATEGORIES) {
-      await client.execute({
-        sql: `INSERT OR IGNORE INTO digital_product_categories
-              (id, slug, name, description, icon_key, sort_order, is_active)
-              VALUES (?, ?, ?, ?, ?, ?, 1)`,
-        args: [
-          `dcat_${cat.slug}`,
-          cat.slug,
-          cat.name,
-          cat.description,
-          cat.iconKey,
-          cat.sortOrder
-        ]
-      });
-    }
-    await client.execute({
-      sql: `INSERT OR IGNORE INTO digital_markup_settings
-            (id, setting_key, category_slug, markup_amount, currency, is_active, notes)
-            VALUES (?, 'default_unit_markup', NULL, ?, 'IDR', 1, ?)`,
-      args: [
-        "dmarkup_default",
-        DEFAULT_DIGITAL_MARKUP_IDR,
-        "Kebijakan markup tetap DGOINKS Digital Store: Rp500 per unit produk digital."
-      ]
-    });
-    const dsRbacRow = await client.execute({
-      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
-      args: ["rbac.digital_store_seeded"]
-    });
-    if (dsRbacRow.rows.length === 0) {
-      const dsGrants = [
-        ["role_admin", "digital_store", "view"],
-        ["role_admin", "digital_store", "create"],
-        ["role_admin", "digital_store", "update"],
-        ["role_admin", "digital_store", "approve"],
-        ["role_admin", "digital_store", "export"],
-        ["role_admin", "digital_store", "manage"],
-        ["role_finance_officer", "digital_store", "view"],
-        ["role_finance_officer", "digital_store", "approve"],
-        ["role_finance_officer", "digital_store", "export"],
-        ["role_reporting_officer", "digital_store", "view"],
-        ["role_reporting_officer", "digital_store", "export"],
-        ["role_director", "digital_store", "view"],
-        ["role_ceo", "digital_store", "view"],
-        ["role_ceo", "digital_store", "approve"],
-        ["role_ceo", "digital_store", "export"]
-      ];
-      for (const [roleId, mod, act] of dsGrants) {
-        await client.execute({
-          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
-                VALUES (?, ?, ?, ?, 'all', NULL)`,
-          args: [crypto3.randomUUID(), roleId, mod, act]
-        });
-      }
-      await client.execute({
-        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
-              VALUES (?, 'security', 'rbac.digital_store_seeded', 'true', 1)`,
-        args: ["set_rbac_digital_store_seeded"]
-      });
-    }
     const tablesAfterRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
     );
@@ -4950,8 +4345,8 @@ async function bootstrapTursoDatabase(options) {
 }
 
 // src/server/registerApiRoutes.ts
-import crypto21 from "node:crypto";
-import { and as and13, asc as asc8, desc as desc14, eq as eq16, sql as sql11 } from "drizzle-orm";
+import crypto20 from "node:crypto";
+import { and as and13, asc as asc9, desc as desc14, eq as eq15, sql as sql11 } from "drizzle-orm";
 
 // src/shared/operations.ts
 var PRODUCT_STATUSES = ["active", "draft", "inactive", "archived"];
@@ -4963,7 +4358,7 @@ var PRICE_TIER_TYPES = [
   "distributor",
   "institutional"
 ];
-var WAREHOUSE_TYPES = ["main", "distributor", "dgoinks_hub", "other"];
+var WAREHOUSE_TYPES = ["main", "distributor", "dgoinks_hub", "reseller", "other"];
 var INVENTORY_MOVEMENT_TYPES = [
   "purchase_receipt",
   "sales_deduction",
@@ -5265,8 +4660,8 @@ function generateOperationalCode(prefix, randomHex) {
 }
 
 // src/server/prompt3Routes.ts
-import crypto11 from "node:crypto";
-import { asc as asc4, desc as desc6, eq as eq6, inArray as inArray6, or as or3 } from "drizzle-orm";
+import crypto12 from "node:crypto";
+import { asc as asc4, desc as desc6, eq as eq7, inArray as inArray6, or as or3 } from "drizzle-orm";
 import QRCode from "qrcode";
 
 // src/shared/portal.ts
@@ -5499,8 +4894,8 @@ function canApproveOwnApplication(actorUserId, actorEmail, applicationUserId, ap
 }
 
 // src/server/stage2Routes.ts
-import crypto10 from "node:crypto";
-import { and as and4, asc as asc3, desc as desc5, eq as eq5, inArray as inArray5, or as or2, sql as sql4 } from "drizzle-orm";
+import crypto11 from "node:crypto";
+import { and as and5, asc as asc3, desc as desc5, eq as eq6, inArray as inArray5, or as or2, sql as sql5 } from "drizzle-orm";
 
 // src/server/rateLimit.ts
 var SlidingWindowRateLimiter = class {
@@ -11499,6 +10894,501 @@ async function listRecentTursoDiagnostics(limit = 25) {
   }
 }
 
+// src/server/inventoryHelpers.ts
+import crypto10 from "node:crypto";
+import { and as and4, eq as eq5, sql as sql4 } from "drizzle-orm";
+
+// src/shared/resellerHybrid.ts
+var FULFILLMENT_SOURCE_TYPES = [
+  "reseller_own_stock",
+  "dropship_hub",
+  "dropship_central"
+];
+function isNonNegativeIntOrNull(val) {
+  if (val === null || val === void 0) return true;
+  return Number.isInteger(val) && val >= 0;
+}
+function validateResellerPricingRuleInput(input) {
+  const errors = {};
+  if (!isNonNegativeIntOrNull(input.companyBasePrice)) {
+    errors.companyBasePrice = "Harga dasar perusahaan harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.resellerSpecialPrice)) {
+    errors.resellerSpecialPrice = "Harga khusus reseller harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.recommendedRetailPrice)) {
+    errors.recommendedRetailPrice = "Harga jual rekomendasi harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.minSellingPrice)) {
+    errors.minSellingPrice = "Batas minimum harga jual harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.maxSellingPrice)) {
+    errors.maxSellingPrice = "Batas maksimum harga jual harus bilangan bulat >= 0.";
+  }
+  if (input.minSellingPrice != null && input.maxSellingPrice != null && input.minSellingPrice > input.maxSellingPrice) {
+    errors.minSellingPrice = "Batas minimum harga jual tidak boleh lebih besar dari batas maksimum.";
+  }
+  if (input.recommendedRetailPrice != null) {
+    if (input.minSellingPrice != null && input.recommendedRetailPrice < input.minSellingPrice) {
+      errors.recommendedRetailPrice = "Harga jual rekomendasi tidak boleh di bawah batas minimum.";
+    }
+    if (input.maxSellingPrice != null && input.recommendedRetailPrice > input.maxSellingPrice) {
+      errors.recommendedRetailPrice = "Harga jual rekomendasi tidak boleh melebihi batas maksimum.";
+    }
+  }
+  if (input.isActive !== false) {
+    if (input.resellerSpecialPrice == null || input.resellerSpecialPrice <= 0) {
+      errors.resellerSpecialPrice = "Harga khusus reseller wajib diisi (> 0) saat kebijakan aktif.";
+    }
+    if (input.minSellingPrice == null || input.minSellingPrice <= 0) {
+      errors.minSellingPrice = "Batas minimum harga jual wajib diisi (> 0) saat kebijakan aktif.";
+    }
+    if (input.maxSellingPrice == null || input.maxSellingPrice <= 0) {
+      errors.maxSellingPrice = "Batas maksimum harga jual wajib diisi (> 0) saat kebijakan aktif.";
+    }
+  }
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors
+  };
+}
+function validateResellerSellingPrice(params) {
+  const { rule, actualSellingPrice, productName } = params;
+  const label = productName ? `"${productName}"` : "produk ini";
+  if (!rule || rule.isActive === false) {
+    return {
+      valid: false,
+      reason: `Kebijakan harga reseller untuk ${label} belum diaktifkan oleh administrator.`,
+      normalizedPrice: 0,
+      resellerSpecialPrice: 0,
+      companyBasePrice: null
+    };
+  }
+  if (rule.resellerSpecialPrice == null || rule.resellerSpecialPrice <= 0 || rule.minSellingPrice == null || rule.maxSellingPrice == null) {
+    return {
+      valid: false,
+      reason: `Harga khusus reseller atau batas harga jual ${label} belum lengkap dikonfigurasi oleh administrator.`,
+      normalizedPrice: 0,
+      resellerSpecialPrice: 0,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  const candidate = actualSellingPrice == null ? rule.recommendedRetailPrice ?? rule.minSellingPrice : Number(actualSellingPrice);
+  if (!Number.isInteger(candidate) || candidate <= 0) {
+    return {
+      valid: false,
+      reason: `Harga jual aktual untuk ${label} harus bilangan bulat positif.`,
+      normalizedPrice: 0,
+      resellerSpecialPrice: rule.resellerSpecialPrice,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  if (candidate < rule.minSellingPrice) {
+    return {
+      valid: false,
+      reason: `Harga jual ${label} (Rp${candidate.toLocaleString("id-ID")}) di bawah batas minimum perusahaan (Rp${rule.minSellingPrice.toLocaleString("id-ID")}).`,
+      normalizedPrice: candidate,
+      resellerSpecialPrice: rule.resellerSpecialPrice,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  if (candidate > rule.maxSellingPrice) {
+    return {
+      valid: false,
+      reason: `Harga jual ${label} (Rp${candidate.toLocaleString("id-ID")}) melebihi batas maksimum perusahaan (Rp${rule.maxSellingPrice.toLocaleString("id-ID")}).`,
+      normalizedPrice: candidate,
+      resellerSpecialPrice: rule.resellerSpecialPrice,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  return {
+    valid: true,
+    normalizedPrice: candidate,
+    resellerSpecialPrice: rule.resellerSpecialPrice,
+    companyBasePrice: rule.companyBasePrice ?? null
+  };
+}
+function computeItemGrossProfit(params) {
+  const unitMargin = Math.round(params.actualSellingPrice) - Math.round(params.resellerSpecialPrice);
+  return unitMargin * Math.max(0, Math.round(params.quantity));
+}
+function computeFulfillmentMode(sourceTypes) {
+  const hasOwn = sourceTypes.some((s) => s === "reseller_own_stock");
+  const hasDropship = sourceTypes.some((s) => s === "dropship_hub" || s === "dropship_central");
+  if (hasOwn && hasDropship) return "hybrid";
+  if (hasOwn) return "own_stock";
+  return "dropship";
+}
+function evaluateHybridCartSources(params) {
+  const errors = [];
+  const sourceChangeWarnings = [];
+  if (!params.items.length) {
+    return {
+      valid: false,
+      errors: ["Keranjang pesanan reseller masih kosong."],
+      fulfillmentMode: "own_stock",
+      requiresSourceChangeConfirmation: false,
+      sourceChangeWarnings: [],
+      distinctWarehouseCount: 0,
+      totalSubtotalAmount: 0,
+      totalShippingAmount: 0,
+      totalEstimatedGrossProfit: 0,
+      grandTotalAmount: 0
+    };
+  }
+  const demandByStockKey = /* @__PURE__ */ new Map();
+  const shippingByWarehouse = /* @__PURE__ */ new Map();
+  let totalSubtotalAmount = 0;
+  let totalEstimatedGrossProfit = 0;
+  for (const item of params.items) {
+    if (!FULFILLMENT_SOURCE_TYPES.includes(item.fulfillmentSourceType)) {
+      errors.push(`Sumber pemenuhan untuk "${item.productName}" tidak valid.`);
+      continue;
+    }
+    if (!item.warehouseId || !item.warehouseId.trim()) {
+      errors.push(`Gudang sumber pemenuhan untuk "${item.productName}" belum dipilih.`);
+      continue;
+    }
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      errors.push(`Kuantitas untuk "${item.productName}" harus bilangan bulat positif.`);
+      continue;
+    }
+    const variantKey = item.variantId ? item.variantId : "__BASE__";
+    const stockKey = `${item.warehouseId}::${item.productId}::${variantKey}`;
+    const prevDemand = demandByStockKey.get(stockKey)?.needed ?? 0;
+    demandByStockKey.set(stockKey, {
+      needed: prevDemand + item.quantity,
+      label: `${item.productName} (${item.warehouseLabel})`
+    });
+    const lineSubtotal = Math.round(item.unitSellingPrice) * item.quantity;
+    totalSubtotalAmount += lineSubtotal;
+    totalEstimatedGrossProfit += computeItemGrossProfit({
+      actualSellingPrice: item.unitSellingPrice,
+      resellerSpecialPrice: item.resellerSpecialPrice,
+      quantity: item.quantity
+    });
+    const existingWhShip = shippingByWarehouse.get(item.warehouseId) ?? 0;
+    shippingByWarehouse.set(
+      item.warehouseId,
+      Math.max(existingWhShip, Math.max(0, Math.round(item.shippingFeeForSource || 0)))
+    );
+    if (item.previousSourceType && (item.previousSourceType !== item.fulfillmentSourceType || item.previousWarehouseId && item.previousWarehouseId !== item.warehouseId)) {
+      const reasons = [];
+      if (item.previousUnitSellingPrice != null && item.previousUnitSellingPrice !== item.unitSellingPrice) {
+        reasons.push(
+          `harga berubah dari Rp${item.previousUnitSellingPrice.toLocaleString("id-ID")} menjadi Rp${item.unitSellingPrice.toLocaleString("id-ID")}`
+        );
+      }
+      if (item.previousShippingFee != null && item.previousShippingFee !== item.shippingFeeForSource) {
+        reasons.push(
+          `ongkos kirim sumber berubah dari Rp${item.previousShippingFee.toLocaleString("id-ID")} menjadi Rp${item.shippingFeeForSource.toLocaleString("id-ID")}`
+        );
+      }
+      if (item.previousEtaLabel && item.previousEtaLabel !== item.etaLabel) {
+        reasons.push(`estimasi pengiriman berubah (${item.previousEtaLabel} \u2192 ${item.etaLabel})`);
+      }
+      if (reasons.length > 0) {
+        sourceChangeWarnings.push({
+          lineKey: item.lineKey,
+          productName: item.productName,
+          reasons
+        });
+      }
+    }
+  }
+  for (const [stockKey, demand] of demandByStockKey.entries()) {
+    const avail = params.warehouseAvailableStockByKey.get(stockKey) ?? 0;
+    if (demand.needed > avail) {
+      errors.push(
+        `Stok tidak mencukupi untuk ${demand.label}: diminta ${demand.needed}, tersedia ${avail}.`
+      );
+    }
+  }
+  let totalShippingAmount = 0;
+  for (const fee of shippingByWarehouse.values()) {
+    totalShippingAmount += fee;
+  }
+  const requiresSourceChangeConfirmation = sourceChangeWarnings.length > 0 && params.confirmSourceChanges !== true;
+  if (requiresSourceChangeConfirmation) {
+    errors.push(
+      "Perubahan sumber stok memengaruhi harga, ongkos kirim, atau estimasi pengiriman. Konfirmasi diperlukan sebelum melanjutkan pesanan."
+    );
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+    fulfillmentMode: computeFulfillmentMode(params.items.map((i) => i.fulfillmentSourceType)),
+    requiresSourceChangeConfirmation,
+    sourceChangeWarnings,
+    distinctWarehouseCount: shippingByWarehouse.size,
+    totalSubtotalAmount,
+    totalShippingAmount,
+    totalEstimatedGrossProfit,
+    grandTotalAmount: totalSubtotalAmount + totalShippingAmount
+  };
+}
+function resolveStockOwnerFromWarehouse(warehouse) {
+  switch (warehouse.warehouseType) {
+    case "reseller":
+      return {
+        stockOwnerType: "reseller",
+        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
+      };
+    case "dgoinks_hub":
+      return {
+        stockOwnerType: "dgoinks_hub",
+        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
+      };
+    case "distributor":
+      return {
+        stockOwnerType: "distributor",
+        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
+      };
+    default:
+      return {
+        stockOwnerType: "company",
+        stockOwnerPartnerId: null
+      };
+  }
+}
+
+// src/server/inventoryHelpers.ts
+async function upsertBalanceAndSyncLegacyStock(tx, params) {
+  const variantKey = params.variantId || "__BASE__";
+  const existing = await tx.select().from(inventoryBalances).where(
+    and4(
+      eq5(inventoryBalances.productId, params.productId),
+      eq5(inventoryBalances.variantKey, variantKey),
+      eq5(inventoryBalances.warehouseId, params.warehouseId)
+    )
+  ).limit(1);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const availDelta = params.availableDelta ?? 0;
+  const resDelta = params.reservedDelta ?? 0;
+  const incDelta = params.incomingDelta ?? 0;
+  const outDelta = params.outgoingDelta ?? 0;
+  let beforeAvailable = 0;
+  let afterAvailable = 0;
+  if (existing.length === 0) {
+    if (availDelta < 0) {
+      throw new Error(
+        "Insufficient available stock for this operation. Negative stock is prohibited."
+      );
+    }
+    afterAvailable = availDelta;
+    await tx.insert(inventoryBalances).values({
+      id: crypto10.randomUUID(),
+      productId: params.productId,
+      variantId: params.variantId,
+      variantKey,
+      warehouseId: params.warehouseId,
+      quantityAvailable: Math.max(0, availDelta),
+      quantityReserved: Math.max(0, resDelta),
+      quantityIncoming: Math.max(0, incDelta),
+      quantityOutgoing: Math.max(0, outDelta),
+      reorderThreshold: params.reorderThreshold ?? 10,
+      updatedAt: nowIso
+    });
+  } else {
+    const row = existing[0];
+    beforeAvailable = row.quantityAvailable;
+    afterAvailable = row.quantityAvailable + availDelta;
+    if (afterAvailable < 0) {
+      throw new Error(
+        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
+      );
+    }
+    await tx.update(inventoryBalances).set({
+      quantityAvailable: afterAvailable,
+      quantityReserved: Math.max(0, row.quantityReserved + resDelta),
+      quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
+      quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
+      reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
+      updatedAt: nowIso
+    }).where(eq5(inventoryBalances.id, row.id));
+  }
+  const whRows = await tx.select({
+    id: warehouses.id,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId
+  }).from(warehouses).where(eq5(warehouses.id, params.warehouseId)).limit(1);
+  if (whRows.length > 0 && whRows[0].warehouseType !== "reseller") {
+    const wh = whRows[0];
+    const totalProdRows = await tx.select({
+      avail: sql4`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+      resv: sql4`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`
+    }).from(inventoryBalances).where(
+      and4(
+        eq5(inventoryBalances.productId, params.productId),
+        eq5(inventoryBalances.warehouseId, params.warehouseId)
+      )
+    );
+    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
+    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
+    const locLabel = wh.partnerProfileId ? wh.name : "Central Warehouse";
+    const stockRows = await tx.select({ id: inventoryStocks.id }).from(inventoryStocks).where(
+      and4(
+        eq5(inventoryStocks.productId, params.productId),
+        eq5(inventoryStocks.locationLabel, locLabel)
+      )
+    ).limit(1);
+    if (stockRows.length > 0) {
+      await tx.update(inventoryStocks).set({
+        quantityAvailable: totalAvail,
+        quantityReserved: totalResv,
+        updatedAt: nowIso
+      }).where(eq5(inventoryStocks.id, stockRows[0].id));
+    } else {
+      await tx.insert(inventoryStocks).values({
+        id: crypto10.randomUUID(),
+        productId: params.productId,
+        partnerProfileId: wh.partnerProfileId,
+        locationLabel: locLabel,
+        quantityAvailable: totalAvail,
+        quantityReserved: totalResv,
+        updatedAt: nowIso
+      });
+    }
+  }
+  return { beforeAvailable, afterAvailable };
+}
+async function ensureResellerWarehouse(txOrDb, partner) {
+  const existing = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(
+    and4(
+      eq5(warehouses.partnerProfileId, partner.id),
+      eq5(warehouses.warehouseType, "reseller")
+    )
+  ).limit(1);
+  if (existing.length > 0) {
+    return existing[0];
+  }
+  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase();
+  const whCode = `WH-RSL-${sanitizedCode || crypto10.randomBytes(3).toString("hex").toUpperCase()}`;
+  const whId = `wh-rsl-${partner.id}`;
+  const whName = `${partner.businessName} \u2014 Own Stock`;
+  await txOrDb.insert(warehouses).values({
+    id: whId,
+    code: whCode,
+    name: whName,
+    warehouseType: "reseller",
+    partnerProfileId: partner.id,
+    address: partner.publicAddress || partner.cityProvince,
+    cityProvince: partner.cityProvince,
+    contactPerson: partner.contactPerson,
+    phone: partner.phoneWhatsapp,
+    status: "active"
+  }).onConflictDoNothing();
+  const created = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(eq5(warehouses.id, whId)).limit(1);
+  if (created.length > 0) {
+    return created[0];
+  }
+  const fallback = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(
+    and4(
+      eq5(warehouses.partnerProfileId, partner.id),
+      eq5(warehouses.warehouseType, "reseller")
+    )
+  ).limit(1);
+  return fallback[0];
+}
+async function getWarehouseOwnerMeta(txOrDb, warehouseId) {
+  const rows = await txOrDb.select({
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId
+  }).from(warehouses).where(eq5(warehouses.id, warehouseId)).limit(1);
+  if (rows.length === 0) {
+    return { stockOwnerType: "company", stockOwnerPartnerId: null };
+  }
+  return resolveStockOwnerFromWarehouse(rows[0]);
+}
+async function releaseOrderStockReservationsTx(tx, params) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const activeReservations = await tx.select().from(stockReservations).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+  const entries = activeReservations.length > 0 ? activeReservations.map((r) => ({
+    productId: r.productId,
+    variantId: r.variantId,
+    warehouseId: r.warehouseId,
+    quantity: r.quantityReserved
+  })) : params.items.map((item) => ({
+    productId: item.productId,
+    variantId: item.variantId,
+    warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
+    quantity: item.quantity
+  }));
+  for (const entry of entries) {
+    const ownerMeta = await getWarehouseOwnerMeta(tx, entry.warehouseId);
+    const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      availableDelta: entry.quantity,
+      reservedDelta: -entry.quantity
+    });
+    await tx.insert(inventoryMovements).values({
+      id: crypto10.randomUUID(),
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      movementType: "adjustment_increase",
+      quantityDelta: entry.quantity,
+      quantityBefore: beforeAvailable,
+      quantityAfter: afterAvailable,
+      referenceType: "order",
+      referenceId: params.orderId,
+      stockOwnerType: ownerMeta.stockOwnerType,
+      stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+      reason: params.reason || `Released reserved stock upon order ${params.orderNumber} cancellation`,
+      actorUserId: params.actorUserId
+    });
+  }
+  await tx.update(stockReservations).set({ status: "released", updatedAt: nowIso }).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+}
+async function commitOrderStockReservationsTx(tx, params) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const activeReservations = await tx.select().from(stockReservations).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+  const entries = activeReservations.length > 0 ? activeReservations.map((r) => ({
+    productId: r.productId,
+    variantId: r.variantId,
+    warehouseId: r.warehouseId,
+    quantity: r.quantityReserved
+  })) : params.items.map((item) => ({
+    productId: item.productId,
+    variantId: item.variantId,
+    warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
+    quantity: item.quantity
+  }));
+  for (const entry of entries) {
+    await upsertBalanceAndSyncLegacyStock(tx, {
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      reservedDelta: -entry.quantity
+    });
+  }
+  await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+}
+
 // src/server/stage2Routes.ts
 var authRateLimiters = createAuthRateLimiters();
 var memberIdAllocationQueue = Promise.resolve();
@@ -11511,9 +11401,9 @@ function runSerializedAllocation(fn) {
   return next;
 }
 async function allocateNextMemberId(tx) {
-  await tx.run(sql4`INSERT OR IGNORE INTO member_sequences (name, last_value) VALUES ('member_id', 0)`);
+  await tx.run(sql5`INSERT OR IGNORE INTO member_sequences (name, last_value) VALUES ('member_id', 0)`);
   const rows = await tx.all(
-    sql4`UPDATE member_sequences SET last_value = last_value + 1, updated_at = datetime('now') WHERE name = 'member_id' RETURNING last_value`
+    sql5`UPDATE member_sequences SET last_value = last_value + 1, updated_at = datetime('now') WHERE name = 'member_id' RETURNING last_value`
   );
   const seq = Number(rows[0]?.last_value ?? 0);
   if (!Number.isSafeInteger(seq) || seq < 1) {
@@ -11554,13 +11444,13 @@ async function writeAuditLog(db, actorUserId, action, targetTable, targetId, det
   try {
     let resolvedActorRole = meta?.actorRole ?? null;
     if (!resolvedActorRole && actorUserId) {
-      const actorRows = await db.select({ code: roles.code }).from(users).innerJoin(roles, eq5(users.roleId, roles.id)).where(eq5(users.id, actorUserId)).limit(1);
+      const actorRows = await db.select({ code: roles.code }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.id, actorUserId)).limit(1);
       resolvedActorRole = actorRows[0]?.code ?? null;
     }
     const derivedEventType = meta?.eventType ?? (action.includes("login") || action.includes("password") ? "security" : action.includes("role") || action.includes("rbac") || action.includes("setting") ? "governance" : action.includes("partner") ? "partnership" : action.includes("order") || action.includes("payment") ? "commerce" : "operations");
     const safeDetails = details ? sanitizeActivityMetadata(details) : null;
     await db.insert(auditLogs).values({
-      id: crypto10.randomUUID(),
+      id: crypto11.randomUUID(),
       actorUserId,
       actorRole: resolvedActorRole,
       eventType: derivedEventType,
@@ -11598,20 +11488,20 @@ async function loadAuthenticatedUserById(db, userId) {
     createdAt: users.createdAt,
     roleCode: roles.code,
     roleLabel: roles.displayName
-  }).from(users).innerJoin(roles, eq5(users.roleId, roles.id)).where(eq5(users.id, userId)).limit(1);
+  }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.id, userId)).limit(1);
   if (userRows.length === 0) return null;
   const u = userRows[0];
   if (u.accountStatus === "suspended") return null;
   const [custRows, partnerRows, secondaryRoleRows, tokenRows, referrerRows, refCountRows] = await Promise.all([
-    db.select().from(customerProfiles).where(eq5(customerProfiles.userId, u.id)).limit(1),
-    db.select().from(partnerProfiles).where(eq5(partnerProfiles.userId, u.id)).limit(1),
-    db.select({ code: roles.code }).from(userRoles).innerJoin(roles, eq5(userRoles.roleId, roles.id)).where(eq5(userRoles.userId, u.id)),
+    db.select().from(customerProfiles).where(eq6(customerProfiles.userId, u.id)).limit(1),
+    db.select().from(partnerProfiles).where(eq6(partnerProfiles.userId, u.id)).limit(1),
+    db.select({ code: roles.code }).from(userRoles).innerJoin(roles, eq6(userRoles.roleId, roles.id)).where(eq6(userRoles.userId, u.id)),
     db.select({
       verificationToken: memberVerificationTokens.verificationToken,
       isActive: memberVerificationTokens.isActive
-    }).from(memberVerificationTokens).where(eq5(memberVerificationTokens.userId, u.id)).limit(1),
-    u.referredByMemberId ? db.select({ fullName: users.fullName }).from(users).where(eq5(users.memberId, u.referredByMemberId)).limit(1) : Promise.resolve([]),
-    u.memberId ? db.select({ total: sql4`COUNT(*)` }).from(users).where(eq5(users.referredByMemberId, u.memberId)) : Promise.resolve([{ total: 0 }])
+    }).from(memberVerificationTokens).where(eq6(memberVerificationTokens.userId, u.id)).limit(1),
+    u.referredByMemberId ? db.select({ fullName: users.fullName }).from(users).where(eq6(users.memberId, u.referredByMemberId)).limit(1) : Promise.resolve([]),
+    u.memberId ? db.select({ total: sql5`COUNT(*)` }).from(users).where(eq6(users.referredByMemberId, u.memberId)) : Promise.resolve([{ total: 0 }])
   ]);
   const cp = custRows[0];
   const pp = partnerRows[0];
@@ -11656,6 +11546,9 @@ async function loadAuthenticatedUserById(db, userId) {
       operatingHours: pp.operatingHours,
       latitude: pp.latitude,
       longitude: pp.longitude,
+      bankName: pp.bankName,
+      bankAccountNumber: pp.bankAccountNumber,
+      bankAccountHolder: pp.bankAccountHolder,
       approvedAt: pp.approvedAt
     } : null
   };
@@ -11672,11 +11565,11 @@ async function resolveSessionUser(req) {
     id: userSessions.id,
     userId: userSessions.userId,
     expiresAt: userSessions.expiresAt
-  }).from(userSessions).where(eq5(userSessions.tokenHash, tokenHash)).limit(1);
+  }).from(userSessions).where(eq6(userSessions.tokenHash, tokenHash)).limit(1);
   if (sessionRows.length === 0) return null;
   const session = sessionRows[0];
   if (session.expiresAt <= nowIso) {
-    await db.delete(userSessions).where(eq5(userSessions.id, session.id));
+    await db.delete(userSessions).where(eq6(userSessions.id, session.id));
     return null;
   }
   return loadAuthenticatedUserById(db, session.userId);
@@ -11687,13 +11580,13 @@ async function createSessionForUser(db, req, res, userId) {
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1e3).toISOString();
   const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 200) : null;
   await db.insert(userSessions).values({
-    id: crypto10.randomUUID(),
+    id: crypto11.randomUUID(),
     userId,
     tokenHash,
     expiresAt,
     userAgent: ua
   });
-  await db.update(users).set({ lastLoginAt: (/* @__PURE__ */ new Date()).toISOString(), updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq5(users.id, userId));
+  await db.update(users).set({ lastLoginAt: (/* @__PURE__ */ new Date()).toISOString(), updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq6(users.id, userId));
   res.setHeader(
     "Set-Cookie",
     buildSessionCookie(rawToken, SESSION_TTL_SECONDS, isSecureRequest(req))
@@ -11701,7 +11594,7 @@ async function createSessionForUser(db, req, res, userId) {
   return rawToken;
 }
 async function countAdminAccounts(db) {
-  const rows = await db.select({ total: sql4`COUNT(*)` }).from(users).innerJoin(roles, eq5(users.roleId, roles.id)).where(inArray5(roles.code, ["admin", "super_admin"]));
+  const rows = await db.select({ total: sql5`COUNT(*)` }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(inArray5(roles.code, ["admin", "super_admin"]));
   return Number(rows[0]?.total ?? 0);
 }
 async function findDuplicatePhoneUserId(db, rawPhone, excludeUserId) {
@@ -11871,7 +11764,7 @@ function registerStage2Routes(app) {
           errors: validation.errors
         });
       }
-      const existing = await db.select({ id: users.id }).from(users).where(eq5(users.email, payload.email)).limit(1);
+      const existing = await db.select({ id: users.id }).from(users).where(eq6(users.email, payload.email)).limit(1);
       if (existing.length > 0) {
         return res.status(409).json({
           ok: false,
@@ -11890,7 +11783,7 @@ function registerStage2Routes(app) {
       const { userId, memberId } = await runSerializedAllocation(async () => {
         return db.transaction(async (tx) => {
           const allocatedMemberId = await allocateNextMemberId(tx);
-          const newUserId = crypto10.randomUUID();
+          const newUserId = crypto11.randomUUID();
           await tx.insert(users).values({
             id: newUserId,
             memberId: allocatedMemberId,
@@ -11904,12 +11797,12 @@ function registerStage2Routes(app) {
             accountStatus: "active"
           });
           await tx.insert(userRoles).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: newUserId,
             roleId: "role_super_admin"
           });
           await tx.insert(memberVerificationTokens).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: newUserId,
             verificationToken: generateMemberVerificationToken(),
             isActive: true
@@ -11993,7 +11886,7 @@ function registerStage2Routes(app) {
       });
     }
     try {
-      const existingEmail = await db.select({ id: users.id }).from(users).where(eq5(users.email, payload.email)).limit(1);
+      const existingEmail = await db.select({ id: users.id }).from(users).where(eq6(users.email, payload.email)).limit(1);
       if (existingEmail.length > 0) {
         return res.status(409).json({
           ok: false,
@@ -12016,7 +11909,7 @@ function registerStage2Routes(app) {
           id: users.id,
           memberId: users.memberId,
           accountStatus: users.accountStatus
-        }).from(users).where(eq5(users.memberId, payload.referralMemberId)).limit(1);
+        }).from(users).where(eq6(users.memberId, payload.referralMemberId)).limit(1);
         if (referrerRows.length === 0 || referrerRows[0].accountStatus === "suspended") {
           return res.status(400).json({
             ok: false,
@@ -12037,7 +11930,7 @@ function registerStage2Routes(app) {
           if (resolvedReferrerMemberId && resolvedReferrerMemberId === allocatedMemberId) {
             throw new Error("Self-referral is not allowed.");
           }
-          const newUserId = crypto10.randomUUID();
+          const newUserId = crypto11.randomUUID();
           await tx.insert(users).values({
             id: newUserId,
             memberId: allocatedMemberId,
@@ -12052,17 +11945,17 @@ function registerStage2Routes(app) {
             accountStatus: "active"
           });
           await tx.insert(customerProfiles).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: newUserId,
             preferredCity: payload.preferredCity || null
           });
           await tx.insert(userRoles).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: newUserId,
             roleId: "role_customer_member"
           });
           await tx.insert(memberVerificationTokens).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: newUserId,
             verificationToken: generateMemberVerificationToken(),
             isActive: true
@@ -12186,7 +12079,7 @@ function registerStage2Routes(app) {
         passwordHash: users.passwordHash,
         accountStatus: users.accountStatus
       }).from(users).where(
-        parsedId.type === "member_id" ? eq5(users.memberId, parsedId.value) : eq5(users.email, parsedId.value)
+        parsedId.type === "member_id" ? eq6(users.memberId, parsedId.value) : eq6(users.email, parsedId.value)
       ).limit(1);
       const matched = rows[0];
       const passwordValid = matched ? await verifyPassword(payload.password, matched.passwordHash) : false;
@@ -12208,10 +12101,10 @@ function registerStage2Routes(app) {
         if (matched?.id) {
           const sinceSql = new Date(Date.now() - 15 * 60 * 1e3).toISOString().replace("T", " ").slice(0, 19);
           const failRows = await db.select({ id: auditLogs.id }).from(auditLogs).where(
-            and4(
-              eq5(auditLogs.actorUserId, matched.id),
-              eq5(auditLogs.action, "login_failed"),
-              sql4`${auditLogs.createdAt} >= ${sinceSql}`
+            and5(
+              eq6(auditLogs.actorUserId, matched.id),
+              eq6(auditLogs.action, "login_failed"),
+              sql5`${auditLogs.createdAt} >= ${sinceSql}`
             )
           ).limit(6);
           if (failRows.length >= 3) {
@@ -12269,7 +12162,7 @@ function registerStage2Routes(app) {
       if (isLegacyScryptHash(matched.passwordHash)) {
         try {
           const upgradedHash = await hashPassword(payload.password);
-          await db.update(users).set({ passwordHash: upgradedHash, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq5(users.id, matched.id));
+          await db.update(users).set({ passwordHash: upgradedHash, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq6(users.id, matched.id));
         } catch {
         }
       }
@@ -12360,7 +12253,7 @@ function registerStage2Routes(app) {
         });
       }
       try {
-        const rows = await db.select({ passwordHash: users.passwordHash }).from(users).where(eq5(users.id, user.id)).limit(1);
+        const rows = await db.select({ passwordHash: users.passwordHash }).from(users).where(eq6(users.id, user.id)).limit(1);
         if (rows.length === 0 || !await verifyPassword(payload.currentPassword, rows[0].passwordHash)) {
           return res.status(401).json({
             ok: false,
@@ -12370,8 +12263,8 @@ function registerStage2Routes(app) {
         }
         const newHash = await hashPassword(payload.newPassword);
         await db.transaction(async (tx) => {
-          await tx.update(users).set({ passwordHash: newHash, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq5(users.id, user.id));
-          await tx.delete(userSessions).where(eq5(userSessions.userId, user.id));
+          await tx.update(users).set({ passwordHash: newHash, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq6(users.id, user.id));
+          await tx.delete(userSessions).where(eq6(userSessions.userId, user.id));
         });
         const sessionToken = await createSessionForUser(db, req, res, user.id);
         await writeAuditLog(db, user.id, "password_changed", "users", user.id);
@@ -12443,7 +12336,7 @@ function registerStage2Routes(app) {
     }
     const emailDeliveryConfigured = isEmailDeliveryConfigured();
     try {
-      const userRows = await db.select({ id: users.id, accountStatus: users.accountStatus }).from(users).where(eq5(users.email, email)).limit(1);
+      const userRows = await db.select({ id: users.id, accountStatus: users.accountStatus }).from(users).where(eq6(users.email, email)).limit(1);
       if (userRows.length > 0 && userRows[0].accountStatus !== "suspended" && emailDeliveryConfigured) {
         const rawResetToken = generatePasswordResetToken();
         const tokenHash = hashTokenDigest(rawResetToken);
@@ -12451,7 +12344,7 @@ function registerStage2Routes(app) {
           Date.now() + PASSWORD_RESET_TTL_MINUTES * 60 * 1e3
         ).toISOString();
         await db.insert(passwordResetTokens).values({
-          id: crypto10.randomUUID(),
+          id: crypto11.randomUUID(),
           userId: userRows[0].id,
           tokenHash,
           expiresAt
@@ -12531,7 +12424,7 @@ function registerStage2Routes(app) {
     }
     try {
       const tokenHash = hashTokenDigest(payload.token);
-      const tokenRows = await db.select().from(passwordResetTokens).where(eq5(passwordResetTokens.tokenHash, tokenHash)).limit(1);
+      const tokenRows = await db.select().from(passwordResetTokens).where(eq6(passwordResetTokens.tokenHash, tokenHash)).limit(1);
       if (tokenRows.length === 0) {
         return res.status(400).json({ ok: false, message: "Invalid or unknown reset token." });
       }
@@ -12546,16 +12439,16 @@ function registerStage2Routes(app) {
       const newHash = await hashPassword(payload.newPassword);
       const consumed = await db.transaction(async (tx) => {
         const updatedTokenRows = await tx.update(passwordResetTokens).set({ usedAt: nowIso }).where(
-          and4(
-            eq5(passwordResetTokens.id, tokenRecord.id),
-            sql4`${passwordResetTokens.usedAt} IS NULL`
+          and5(
+            eq6(passwordResetTokens.id, tokenRecord.id),
+            sql5`${passwordResetTokens.usedAt} IS NULL`
           )
         ).returning({ id: passwordResetTokens.id });
         if (updatedTokenRows.length === 0) {
           return false;
         }
-        await tx.update(users).set({ passwordHash: newHash, updatedAt: nowIso }).where(eq5(users.id, tokenRecord.userId));
-        await tx.delete(userSessions).where(eq5(userSessions.userId, tokenRecord.userId));
+        await tx.update(users).set({ passwordHash: newHash, updatedAt: nowIso }).where(eq6(users.id, tokenRecord.userId));
+        await tx.delete(userSessions).where(eq6(userSessions.userId, tokenRecord.userId));
         return true;
       });
       if (!consumed) {
@@ -12606,11 +12499,11 @@ function registerStage2Routes(app) {
     const user = req.authUser;
     try {
       const [userAddresses, myApplications] = await Promise.all([
-        db.select().from(addresses).where(eq5(addresses.userId, user.id)).orderBy(desc5(addresses.isDefault), desc5(addresses.createdAt)),
+        db.select().from(addresses).where(eq6(addresses.userId, user.id)).orderBy(desc5(addresses.isDefault), desc5(addresses.createdAt)),
         db.select().from(partnerApplications).where(
           or2(
-            eq5(partnerApplications.userId, user.id),
-            eq5(partnerApplications.email, user.email.toLowerCase())
+            eq6(partnerApplications.userId, user.id),
+            eq6(partnerApplications.email, user.email.toLowerCase())
           )
         ).orderBy(desc5(partnerApplications.createdAt))
       ]);
@@ -12640,7 +12533,7 @@ function registerStage2Routes(app) {
           quantityAvailable: inventoryStocks.quantityAvailable,
           quantityReserved: inventoryStocks.quantityReserved,
           updatedAt: inventoryStocks.updatedAt
-        }).from(inventoryStocks).innerJoin(products, eq5(inventoryStocks.productId, products.id)).where(eq5(inventoryStocks.partnerProfileId, user.partnerProfile.id)).orderBy(asc3(products.name));
+        }).from(inventoryStocks).innerJoin(products, eq6(inventoryStocks.productId, products.id)).where(eq6(inventoryStocks.partnerProfileId, user.partnerProfile.id)).orderBy(asc3(products.name));
       }
       let adminSummary = null;
       if (isAdminRole(user.roleCode)) {
@@ -12653,13 +12546,13 @@ function registerStage2Routes(app) {
           inquiryCount,
           activeOrderCount
         ] = await Promise.all([
-          db.select({ total: sql4`COUNT(*)` }).from(products),
-          db.select({ total: sql4`COUNT(*)` }).from(productCategories),
-          db.select({ total: sql4`COUNT(*)` }).from(partnerApplications).where(inArray5(partnerApplications.reviewStatus, ["pending_review", "under_review"])),
-          db.select({ total: sql4`COUNT(*)` }).from(partnerProfiles).where(eq5(partnerProfiles.verificationStatus, "approved")),
-          db.select({ total: sql4`COUNT(*)` }).from(faqs),
-          db.select({ total: sql4`COUNT(*)` }).from(contactInquiries).where(eq5(contactInquiries.status, "new")),
-          db.select({ total: sql4`COUNT(*)` }).from(orders).where(
+          db.select({ total: sql5`COUNT(*)` }).from(products),
+          db.select({ total: sql5`COUNT(*)` }).from(productCategories),
+          db.select({ total: sql5`COUNT(*)` }).from(partnerApplications).where(inArray5(partnerApplications.reviewStatus, ["pending_review", "under_review"])),
+          db.select({ total: sql5`COUNT(*)` }).from(partnerProfiles).where(eq6(partnerProfiles.verificationStatus, "approved")),
+          db.select({ total: sql5`COUNT(*)` }).from(faqs),
+          db.select({ total: sql5`COUNT(*)` }).from(contactInquiries).where(eq6(contactInquiries.status, "new")),
+          db.select({ total: sql5`COUNT(*)` }).from(orders).where(
             inArray5(orders.orderStatus, [
               "pending",
               "awaiting_payment",
@@ -12744,17 +12637,17 @@ function registerStage2Routes(app) {
         if (profilePhotoUrl !== void 0) {
           userUpdates.profilePhotoUrl = profilePhotoUrl;
         }
-        await db.update(users).set(userUpdates).where(eq5(users.id, user.id));
-        const existingCust = await db.select({ id: customerProfiles.id }).from(customerProfiles).where(eq5(customerProfiles.userId, user.id)).limit(1);
+        await db.update(users).set(userUpdates).where(eq6(users.id, user.id));
+        const existingCust = await db.select({ id: customerProfiles.id }).from(customerProfiles).where(eq6(customerProfiles.userId, user.id)).limit(1);
         if (existingCust.length > 0) {
           await db.update(customerProfiles).set({
             preferredCity: preferredCity || null,
             notes: notes || null,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-          }).where(eq5(customerProfiles.userId, user.id));
+          }).where(eq6(customerProfiles.userId, user.id));
         } else {
           await db.insert(customerProfiles).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: user.id,
             preferredCity: preferredCity || null,
             notes: notes || null
@@ -12793,8 +12686,8 @@ function registerStage2Routes(app) {
       });
     }
     try {
-      const existing = await db.select({ id: addresses.id }).from(addresses).where(eq5(addresses.userId, user.id));
-      const id = crypto10.randomUUID();
+      const existing = await db.select({ id: addresses.id }).from(addresses).where(eq6(addresses.userId, user.id));
+      const id = crypto11.randomUUID();
       await db.insert(addresses).values({
         id,
         userId: user.id,
@@ -12824,8 +12717,8 @@ function registerStage2Routes(app) {
       const user = req.authUser;
       const addressId = String(req.params.id ?? "");
       try {
-        await db.update(addresses).set({ isDefault: false }).where(eq5(addresses.userId, user.id));
-        await db.update(addresses).set({ isDefault: true }).where(and4(eq5(addresses.id, addressId), eq5(addresses.userId, user.id)));
+        await db.update(addresses).set({ isDefault: false }).where(eq6(addresses.userId, user.id));
+        await db.update(addresses).set({ isDefault: true }).where(and5(eq6(addresses.id, addressId), eq6(addresses.userId, user.id)));
         return res.json({ ok: true });
       } catch (err) {
         return res.status(500).json({
@@ -12840,8 +12733,8 @@ function registerStage2Routes(app) {
     const user = req.authUser;
     const addressId = String(req.params.id ?? "");
     try {
-      await db.update(orders).set({ shippingAddressId: null }).where(and4(eq5(orders.shippingAddressId, addressId), eq5(orders.buyerUserId, user.id)));
-      await db.delete(addresses).where(and4(eq5(addresses.id, addressId), eq5(addresses.userId, user.id)));
+      await db.update(orders).set({ shippingAddressId: null }).where(and5(eq6(orders.shippingAddressId, addressId), eq6(orders.buyerUserId, user.id)));
+      await db.delete(addresses).where(and5(eq6(addresses.id, addressId), eq6(addresses.userId, user.id)));
       return res.json({ ok: true });
     } catch (err) {
       return res.status(500).json({
@@ -12883,7 +12776,7 @@ function registerStage2Routes(app) {
           latitude: latRaw || null,
           longitude: lngRaw || null,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where(eq5(partnerProfiles.id, user.partnerProfile.id));
+        }).where(eq6(partnerProfiles.id, user.partnerProfile.id));
         await writeAuditLog(
           db,
           user.id,
@@ -12923,9 +12816,9 @@ function registerStage2Routes(app) {
     const locationLabel = `${user.partnerProfile.businessName} (${user.partnerProfile.partnerCode})`;
     try {
       const existing = await db.select({ id: inventoryStocks.id }).from(inventoryStocks).where(
-        and4(
-          eq5(inventoryStocks.productId, productId),
-          eq5(inventoryStocks.locationLabel, locationLabel)
+        and5(
+          eq6(inventoryStocks.productId, productId),
+          eq6(inventoryStocks.locationLabel, locationLabel)
         )
       ).limit(1);
       if (existing.length > 0) {
@@ -12933,10 +12826,10 @@ function registerStage2Routes(app) {
           quantityAvailable,
           partnerProfileId: user.partnerProfile.id,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where(eq5(inventoryStocks.id, existing[0].id));
+        }).where(eq6(inventoryStocks.id, existing[0].id));
       } else {
         await db.insert(inventoryStocks).values({
-          id: crypto10.randomUUID(),
+          id: crypto11.randomUUID(),
           productId,
           partnerProfileId: user.partnerProfile.id,
           locationLabel,
@@ -12987,17 +12880,24 @@ function registerStage2Routes(app) {
       const appId = String(req.params.id ?? "");
       const reviewStatus = String(req.body?.reviewStatus ?? "");
       const reviewNotes = String(req.body?.reviewNotes ?? "").trim() || null;
-      if (!["pending_review", "under_review", "approved", "rejected"].includes(reviewStatus)) {
+      if (![
+        "application_submitted",
+        "pending_review",
+        "under_review",
+        "revision_required",
+        "approved",
+        "rejected"
+      ].includes(reviewStatus)) {
         return res.status(400).json({ ok: false, message: "Invalid reviewStatus value." });
       }
-      if (reviewStatus === "rejected" && !reviewNotes) {
+      if ((reviewStatus === "rejected" || reviewStatus === "revision_required") && !reviewNotes) {
         return res.status(400).json({
           ok: false,
-          message: "Please include a decision reason when rejecting a partner application."
+          message: reviewStatus === "revision_required" ? "Please include clear revision notes when requesting application revisions." : "Please include a decision reason when rejecting a partner application."
         });
       }
       try {
-        const appRows = await db.select().from(partnerApplications).where(eq5(partnerApplications.id, appId)).limit(1);
+        const appRows = await db.select().from(partnerApplications).where(eq6(partnerApplications.id, appId)).limit(1);
         if (appRows.length === 0) {
           return res.status(404).json({ ok: false, message: "Application not found." });
         }
@@ -13021,9 +12921,9 @@ function registerStage2Routes(app) {
             reviewNotes,
             reviewedByUserId: actor.id,
             reviewedAt: nowIso
-          }).where(eq5(partnerApplications.id, appId));
+          }).where(eq6(partnerApplications.id, appId));
           await tx.insert(partnerApprovalHistory).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             applicationId: appId,
             fromStatus: application.reviewStatus,
             toStatus: reviewStatus,
@@ -13033,23 +12933,33 @@ function registerStage2Routes(app) {
           });
           if (reviewStatus === "approved") {
             const tierCode = application.partnershipTier;
-            const matchedUsers = application.userId ? await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq5(users.roleId, roles.id)).where(eq5(users.id, application.userId)).limit(1) : await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq5(users.roleId, roles.id)).where(eq5(users.email, application.email.toLowerCase())).limit(1);
+            const matchedUsers = application.userId ? await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.id, application.userId)).limit(1) : await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.email, application.email.toLowerCase())).limit(1);
             if (matchedUsers.length > 0) {
               const targetUser = matchedUsers[0];
               provisionedUserAccount = true;
               if (PARTNERSHIP_TIERS.some((t) => t.code === tierCode)) {
                 await tx.insert(userRoles).values({
-                  id: crypto10.randomUUID(),
+                  id: crypto11.randomUUID(),
                   userId: targetUser.id,
                   roleId: `role_${tierCode}`,
                   assignedByUserId: actor.id
                 }).onConflictDoNothing();
                 if (!isAdminRole(targetUser.roleCode)) {
-                  await tx.update(users).set({ roleId: `role_${tierCode}`, updatedAt: nowIso }).where(eq5(users.id, targetUser.id));
+                  await tx.update(users).set({ roleId: `role_${tierCode}`, updatedAt: nowIso }).where(eq6(users.id, targetUser.id));
                 }
               }
-              const existingPartner = await tx.select({ id: partnerProfiles.id }).from(partnerProfiles).where(eq5(partnerProfiles.userId, targetUser.id)).limit(1);
+              const existingPartner = await tx.select({
+                id: partnerProfiles.id,
+                partnerCode: partnerProfiles.partnerCode,
+                publicAddress: partnerProfiles.publicAddress
+              }).from(partnerProfiles).where(eq6(partnerProfiles.userId, targetUser.id)).limit(1);
+              let provisionedPartnerId;
+              let provisionedPartnerCode;
+              let provisionedPublicAddress = null;
               if (existingPartner.length > 0) {
+                provisionedPartnerId = existingPartner[0].id;
+                provisionedPartnerCode = existingPartner[0].partnerCode;
+                provisionedPublicAddress = existingPartner[0].publicAddress;
                 await tx.update(partnerProfiles).set({
                   partnerTier: tierCode,
                   businessName: application.companyOrStoreName,
@@ -13060,12 +12970,14 @@ function registerStage2Routes(app) {
                   approvedByUserId: actor.id,
                   approvedAt: nowIso,
                   updatedAt: nowIso
-                }).where(eq5(partnerProfiles.id, existingPartner[0].id));
+                }).where(eq6(partnerProfiles.id, existingPartner[0].id));
               } else {
+                provisionedPartnerId = crypto11.randomUUID();
+                provisionedPartnerCode = generatePartnerCode(tierCode);
                 await tx.insert(partnerProfiles).values({
-                  id: crypto10.randomUUID(),
+                  id: provisionedPartnerId,
                   userId: targetUser.id,
-                  partnerCode: generatePartnerCode(tierCode),
+                  partnerCode: provisionedPartnerCode,
                   partnerTier: tierCode,
                   businessName: application.companyOrStoreName,
                   contactPerson: application.applicantName,
@@ -13075,6 +12987,17 @@ function registerStage2Routes(app) {
                   isPublicListed: false,
                   approvedByUserId: actor.id,
                   approvedAt: nowIso
+                });
+              }
+              if (tierCode === "reseller") {
+                await ensureResellerWarehouse(tx, {
+                  id: provisionedPartnerId,
+                  partnerCode: provisionedPartnerCode,
+                  businessName: application.companyOrStoreName,
+                  contactPerson: application.applicantName,
+                  phoneWhatsapp: application.phoneWhatsapp,
+                  cityProvince: application.cityProvince,
+                  publicAddress: provisionedPublicAddress
                 });
               }
             }
@@ -13108,7 +13031,7 @@ function registerStage2Routes(app) {
           targetId: appId,
           createdByUserId: actor.id
         });
-        const applicantUserId = application.userId ?? (await db.select({ id: users.id }).from(users).where(eq5(users.email, application.email.toLowerCase())).limit(1))[0]?.id ?? null;
+        const applicantUserId = application.userId ?? (await db.select({ id: users.id }).from(users).where(eq6(users.email, application.email.toLowerCase())).limit(1))[0]?.id ?? null;
         if (applicantUserId) {
           await createAndQueueBusinessNotification(db, {
             recipientUserId: applicantUserId,
@@ -13132,6 +13055,7 @@ function registerStage2Routes(app) {
         }
         return res.json({
           ok: true,
+          reviewStatus,
           provisionedUserAccount,
           message: reviewStatus === "approved" ? provisionedUserAccount ? "Application approved and partner role & profile activated." : "Application approved. Partner profile will provision once the applicant registers with their submitted email." : `Application status updated to "${reviewStatus}".`
         });
@@ -13165,7 +13089,7 @@ function registerStage2Routes(app) {
         longitude: partnerProfiles.longitude,
         approvedAt: partnerProfiles.approvedAt,
         createdAt: partnerProfiles.createdAt
-      }).from(partnerProfiles).innerJoin(users, eq5(partnerProfiles.userId, users.id)).orderBy(desc5(partnerProfiles.createdAt));
+      }).from(partnerProfiles).innerJoin(users, eq6(partnerProfiles.userId, users.id)).orderBy(desc5(partnerProfiles.createdAt));
       return res.json({ items });
     } catch (err) {
       return res.status(500).json({ message: err instanceof Error ? err.message : "Load failed." });
@@ -13200,7 +13124,7 @@ function registerStage2Routes(app) {
         approvedByUserId: verificationStatus === "approved" ? actor.id : null,
         approvedAt: verificationStatus === "approved" ? (/* @__PURE__ */ new Date()).toISOString() : null,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where(eq5(partnerProfiles.id, partnerId));
+      }).where(eq6(partnerProfiles.id, partnerId));
       await writeAuditLog(db, actor.id, "partner_profile_updated", "partner_profiles", partnerId, {
         verificationStatus,
         isPublicListed
@@ -13233,7 +13157,7 @@ function registerStage2Routes(app) {
       return res.status(400).json({ ok: false, message: "Category name and slug are required." });
     }
     try {
-      const id = crypto10.randomUUID();
+      const id = crypto11.randomUUID();
       await db.insert(productCategories).values({
         id,
         slug,
@@ -13262,7 +13186,7 @@ function registerStage2Routes(app) {
       const actor = req.authUser;
       const id = String(req.params.id ?? "");
       try {
-        await db.delete(productCategories).where(eq5(productCategories.id, id));
+        await db.delete(productCategories).where(eq6(productCategories.id, id));
         await writeAuditLog(db, actor.id, "category_deleted", "product_categories", id);
         return res.json({ ok: true });
       } catch (err) {
@@ -13301,10 +13225,10 @@ function registerStage2Routes(app) {
         galleryImagesJson: products.galleryImagesJson,
         status: products.status,
         isFeatured: products.isFeatured
-      }).from(products).leftJoin(productCategories, eq5(products.categoryId, productCategories.id)).orderBy(desc5(products.createdAt), asc3(products.name));
+      }).from(products).leftJoin(productCategories, eq6(products.categoryId, productCategories.id)).orderBy(desc5(products.createdAt), asc3(products.name));
       const stockRows = await db.select({
         productId: inventoryStocks.productId,
-        totalAvailable: sql4`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+        totalAvailable: sql5`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
       }).from(inventoryStocks).groupBy(inventoryStocks.productId);
       const stockMap = /* @__PURE__ */ new Map();
       for (const s of stockRows) {
@@ -13336,7 +13260,7 @@ function registerStage2Routes(app) {
     }
     const galleryUrls = Array.isArray(req.body?.galleryImages) ? req.body.galleryImages.filter((u) => typeof u === "string" && u.trim().length > 0) : [];
     try {
-      const id = crypto10.randomUUID();
+      const id = crypto11.randomUUID();
       await db.insert(products).values({
         id,
         categoryId: String(req.body?.categoryId ?? "").trim() || null,
@@ -13366,7 +13290,7 @@ function registerStage2Routes(app) {
         const qty = Math.max(0, Math.floor(Number(initialStockRaw)));
         if (Number.isFinite(qty)) {
           await db.insert(inventoryStocks).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             productId: id,
             partnerProfileId: null,
             locationLabel: "Central Warehouse",
@@ -13405,7 +13329,7 @@ function registerStage2Routes(app) {
         const raw = String(req.body.priceAmount).trim();
         updates.priceAmount = raw === "" ? null : Math.max(0, Math.round(Number(raw)));
       }
-      await db.update(products).set(updates).where(eq5(products.id, productId));
+      await db.update(products).set(updates).where(eq6(products.id, productId));
       await writeAuditLog(db, actor.id, "product_updated", "products", productId, updates);
       return res.json({ ok: true, message: "Product updated." });
     } catch (err) {
@@ -13420,7 +13344,7 @@ function registerStage2Routes(app) {
     const actor = req.authUser;
     const productId = String(req.params.id ?? "");
     try {
-      await db.delete(products).where(eq5(products.id, productId));
+      await db.delete(products).where(eq6(products.id, productId));
       await writeAuditLog(db, actor.id, "product_deleted", "products", productId);
       return res.json({ ok: true });
     } catch (err) {
@@ -13441,16 +13365,16 @@ function registerStage2Routes(app) {
     }
     try {
       const existing = await db.select({ id: inventoryStocks.id }).from(inventoryStocks).where(
-        and4(
-          eq5(inventoryStocks.productId, productId),
-          eq5(inventoryStocks.locationLabel, locationLabel)
+        and5(
+          eq6(inventoryStocks.productId, productId),
+          eq6(inventoryStocks.locationLabel, locationLabel)
         )
       ).limit(1);
       if (existing.length > 0) {
-        await db.update(inventoryStocks).set({ quantityAvailable, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq5(inventoryStocks.id, existing[0].id));
+        await db.update(inventoryStocks).set({ quantityAvailable, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq6(inventoryStocks.id, existing[0].id));
       } else {
         await db.insert(inventoryStocks).values({
-          id: crypto10.randomUUID(),
+          id: crypto11.randomUUID(),
           productId,
           partnerProfileId: null,
           locationLabel,
@@ -13493,7 +13417,7 @@ function registerStage2Routes(app) {
       });
     }
     try {
-      const id = crypto10.randomUUID();
+      const id = crypto11.randomUUID();
       await db.insert(faqs).values({
         id,
         category,
@@ -13524,7 +13448,7 @@ function registerStage2Routes(app) {
       if (typeof req.body?.answer === "string" && req.body.answer.trim()) {
         updates.answer = req.body.answer.trim();
       }
-      await db.update(faqs).set(updates).where(eq5(faqs.id, faqId));
+      await db.update(faqs).set(updates).where(eq6(faqs.id, faqId));
       await writeAuditLog(db, actor.id, "faq_updated", "faqs", faqId);
       return res.json({ ok: true });
     } catch (err) {
@@ -13539,7 +13463,7 @@ function registerStage2Routes(app) {
     const actor = req.authUser;
     const faqId = String(req.params.id ?? "");
     try {
-      await db.delete(faqs).where(eq5(faqs.id, faqId));
+      await db.delete(faqs).where(eq6(faqs.id, faqId));
       await writeAuditLog(db, actor.id, "faq_deleted", "faqs", faqId);
       return res.json({ ok: true });
     } catch (err) {
@@ -13570,7 +13494,7 @@ function registerStage2Routes(app) {
         return res.status(400).json({ ok: false, message: "Invalid inquiry status." });
       }
       try {
-        await db.update(contactInquiries).set({ status }).where(eq5(contactInquiries.id, inquiryId));
+        await db.update(contactInquiries).set({ status }).where(eq6(contactInquiries.id, inquiryId));
         await writeAuditLog(db, actor.id, "inquiry_status_updated", "contact_inquiries", inquiryId, {
           status
         });
@@ -13595,7 +13519,7 @@ function registerStage2Routes(app) {
         targetId: auditLogs.targetId,
         detailsJson: auditLogs.detailsJson,
         createdAt: auditLogs.createdAt
-      }).from(auditLogs).leftJoin(users, eq5(auditLogs.actorUserId, users.id)).orderBy(desc5(auditLogs.createdAt)).limit(100);
+      }).from(auditLogs).leftJoin(users, eq6(auditLogs.actorUserId, users.id)).orderBy(desc5(auditLogs.createdAt)).limit(100);
       return res.json({ items });
     } catch (err) {
       return res.status(500).json({ message: err instanceof Error ? err.message : "Load failed." });
@@ -13617,7 +13541,7 @@ function registerStage2Routes(app) {
         accountStatus: users.accountStatus,
         lastLoginAt: users.lastLoginAt,
         createdAt: users.createdAt
-      }).from(users).innerJoin(roles, eq5(users.roleId, roles.id)).orderBy(desc5(users.createdAt));
+      }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).orderBy(desc5(users.createdAt));
       return res.json({ items });
     } catch (err) {
       return res.status(500).json({ message: err instanceof Error ? err.message : "Load failed." });
@@ -13662,10 +13586,10 @@ function registerStage2Routes(app) {
           }
           updates.accountStatus = nextStatus;
         }
-        await db.update(users).set(updates).where(eq5(users.id, targetUserId));
+        await db.update(users).set(updates).where(eq6(users.id, targetUserId));
         if (nextRoleCode) {
           await db.insert(userRoles).values({
-            id: crypto10.randomUUID(),
+            id: crypto11.randomUUID(),
             userId: targetUserId,
             roleId: `role_${nextRoleCode}`,
             assignedByUserId: actor.id
@@ -13675,7 +13599,7 @@ function registerStage2Routes(app) {
           });
         }
         if (nextStatus === "suspended") {
-          await db.delete(userSessions).where(eq5(userSessions.userId, targetUserId));
+          await db.delete(userSessions).where(eq6(userSessions.userId, targetUserId));
           await writeAuditLog(db, actor.id, "account_suspended", "users", targetUserId, {
             accountStatus: nextStatus
           });
@@ -13757,7 +13681,7 @@ function registerPrompt3Routes(app) {
           phoneWhatsapp: phoneWhatsapp || null,
           profilePhotoUrl,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where(eq6(users.id, user.id));
+        }).where(eq7(users.id, user.id));
         await writeAuditLog(db, user.id, "member_profile_updated", "users", user.id);
         const updated = await loadAuthenticatedUserById(db, user.id);
         return res.json({
@@ -13853,7 +13777,7 @@ function registerPrompt3Routes(app) {
         createdAt: users.createdAt,
         roleCode: roles.code,
         roleLabel: roles.displayName
-      }).from(memberVerificationTokens).innerJoin(users, eq6(memberVerificationTokens.userId, users.id)).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(memberVerificationTokens.verificationToken, tokenParam)).limit(1);
+      }).from(memberVerificationTokens).innerJoin(users, eq7(memberVerificationTokens.userId, users.id)).innerJoin(roles, eq7(users.roleId, roles.id)).where(eq7(memberVerificationTokens.verificationToken, tokenParam)).limit(1);
       if (rows.length === 0 || !rows[0].tokenActive) {
         return res.status(404).json({
           valid: false,
@@ -13882,7 +13806,7 @@ function registerPrompt3Routes(app) {
         cityProvince: partnerProfiles.cityProvince,
         verificationStatus: partnerProfiles.verificationStatus,
         isPublicListed: partnerProfiles.isPublicListed
-      }).from(partnerProfiles).where(eq6(partnerProfiles.userId, record.userId)).limit(1);
+      }).from(partnerProfiles).where(eq7(partnerProfiles.userId, record.userId)).limit(1);
       const pp = partnerRows[0];
       const hasApprovedPartner = Boolean(pp && pp.verificationStatus === "approved");
       return res.json({
@@ -13955,25 +13879,25 @@ function registerPrompt3Routes(app) {
     try {
       const existingPending = await db.select({ id: partnerApplications.id }).from(partnerApplications).where(
         or3(
-          sessionUser ? eq6(partnerApplications.userId, sessionUser.id) : eq6(partnerApplications.email, payload.email),
-          eq6(partnerApplications.email, payload.email)
+          sessionUser ? eq7(partnerApplications.userId, sessionUser.id) : eq7(partnerApplications.email, payload.email),
+          eq7(partnerApplications.email, payload.email)
         )
       );
       const sameTierOpen = existingPending.length > 0 ? await db.select({ id: partnerApplications.id }).from(partnerApplications).where(
         or3(
-          sessionUser ? eq6(partnerApplications.userId, sessionUser.id) : eq6(partnerApplications.email, payload.email),
-          eq6(partnerApplications.email, payload.email)
+          sessionUser ? eq7(partnerApplications.userId, sessionUser.id) : eq7(partnerApplications.email, payload.email),
+          eq7(partnerApplications.email, payload.email)
         )
       ) : [];
       if (sameTierOpen.length > 0) {
         const openCheck = await db.select({ id: partnerApplications.id, partnershipTier: partnerApplications.partnershipTier, reviewStatus: partnerApplications.reviewStatus }).from(partnerApplications).where(
           or3(
-            sessionUser ? eq6(partnerApplications.userId, sessionUser.id) : eq6(partnerApplications.email, payload.email),
-            eq6(partnerApplications.email, payload.email)
+            sessionUser ? eq7(partnerApplications.userId, sessionUser.id) : eq7(partnerApplications.email, payload.email),
+            eq7(partnerApplications.email, payload.email)
           )
         );
         const duplicateOpen = openCheck.find(
-          (row) => row.partnershipTier === payload.partnershipTier && ["pending_review", "under_review"].includes(row.reviewStatus)
+          (row) => row.partnershipTier === payload.partnershipTier && ["application_submitted", "pending_review", "under_review"].includes(row.reviewStatus)
         );
         if (duplicateOpen) {
           return res.status(409).json({
@@ -13982,7 +13906,7 @@ function registerPrompt3Routes(app) {
           });
         }
       }
-      const id = crypto11.randomUUID();
+      const id = crypto12.randomUUID();
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       await db.transaction(async (tx) => {
         await tx.insert(partnerApplications).values({
@@ -14002,7 +13926,7 @@ function registerPrompt3Routes(app) {
           reviewStatus: "pending_review"
         });
         await tx.insert(partnerApprovalHistory).values({
-          id: crypto11.randomUUID(),
+          id: crypto12.randomUUID(),
           applicationId: id,
           fromStatus: null,
           toStatus: "pending_review",
@@ -14031,7 +13955,7 @@ function registerPrompt3Routes(app) {
         targetId: id,
         createdByUserId: sessionUser?.id ?? null
       });
-      const targetApplicantId = sessionUser?.id ?? (await db.select({ id: users.id }).from(users).where(eq6(users.email, payload.email)).limit(1))[0]?.id ?? null;
+      const targetApplicantId = sessionUser?.id ?? (await db.select({ id: users.id }).from(users).where(eq7(users.email, payload.email)).limit(1))[0]?.id ?? null;
       if (targetApplicantId) {
         await createAndQueueBusinessNotification(db, {
           recipientUserId: targetApplicantId,
@@ -14067,14 +13991,111 @@ function registerPrompt3Routes(app) {
   }
   app.post("/api/partners/applications", handlePartnerApplicationSubmit);
   app.post("/api/partners/apply", handlePartnerApplicationSubmit);
+  app.patch(
+    "/api/partners/applications/:id/resubmit",
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const appId = String(req.params.id ?? "").trim();
+      try {
+        const rows = await db.select().from(partnerApplications).where(eq7(partnerApplications.id, appId)).limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Partner application not found." });
+        }
+        const existing = rows[0];
+        const isOwner = existing.userId === user.id || existing.email.toLowerCase() === user.email.toLowerCase();
+        if (!isOwner) {
+          return res.status(403).json({
+            ok: false,
+            message: "You are not authorized to revise this partnership application."
+          });
+        }
+        if (existing.reviewStatus !== "revision_required") {
+          return res.status(400).json({
+            ok: false,
+            message: 'Only applications in "Revision Required" status can be resubmitted.'
+          });
+        }
+        const companyOrStoreName = String(req.body?.companyOrStoreName ?? existing.companyOrStoreName).trim();
+        const cityProvince = String(req.body?.cityProvince ?? existing.cityProvince).trim();
+        const district = String(req.body?.district ?? existing.district ?? "").trim();
+        const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? existing.phoneWhatsapp).trim();
+        const businessSummary = String(
+          req.body?.businessSummary ?? existing.businessSummary
+        ).trim();
+        const businessDetailsRaw = req.body?.businessDetails && typeof req.body.businessDetails === "object" ? JSON.stringify(req.body.businessDetails) : existing.businessDetailsJson;
+        if (companyOrStoreName.length < 2 || businessSummary.length < 10 || cityProvince.length < 2) {
+          return res.status(400).json({
+            ok: false,
+            message: "Nama usaha/toko, kota/provinsi, dan ringkasan bisnis minimal 10 karakter wajib dilengkapi."
+          });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          await tx.update(partnerApplications).set({
+            userId: existing.userId ?? user.id,
+            companyOrStoreName,
+            cityProvince,
+            district,
+            phoneWhatsapp,
+            businessSummary,
+            businessDetailsJson: businessDetailsRaw,
+            reviewStatus: "under_review",
+            reviewNotes: null
+          }).where(eq7(partnerApplications.id, appId));
+          await tx.insert(partnerApprovalHistory).values({
+            id: crypto12.randomUUID(),
+            applicationId: appId,
+            fromStatus: "revision_required",
+            toStatus: "under_review",
+            decisionReason: "Applicant revised and resubmitted the partnership application.",
+            actorUserId: user.id,
+            actorEmail: user.email
+          });
+        });
+        await writeAuditLog(
+          db,
+          user.id,
+          "partner_application_resubmitted",
+          "partner_applications",
+          appId,
+          {
+            tier: existing.partnershipTier,
+            memberId: user.memberId,
+            updatedAt: nowIso
+          }
+        );
+        await emitAdminNotification(db, {
+          category: "partner_application",
+          title: `Revised Partner Application (${existing.partnershipTier})`,
+          message: `${companyOrStoreName} revised and resubmitted their ${existing.partnershipTier} partnership application.`,
+          severity: "info",
+          targetEntity: "partner_applications",
+          targetId: appId,
+          createdByUserId: user.id
+        });
+        return res.json({
+          ok: true,
+          reviewStatus: "under_review",
+          message: "Revisi pengajuan kemitraan berhasil dikirim kembali untuk ditinjau administrator."
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to resubmit partner application."
+        });
+      }
+    }
+  );
   app.get("/api/partners/applications/me", requireAuth, async (req, res) => {
     const db = getDb();
     const user = req.authUser;
     try {
       const apps = await db.select().from(partnerApplications).where(
         or3(
-          eq6(partnerApplications.userId, user.id),
-          eq6(partnerApplications.email, user.email.toLowerCase())
+          eq7(partnerApplications.userId, user.id),
+          eq7(partnerApplications.email, user.email.toLowerCase())
         )
       ).orderBy(desc6(partnerApplications.createdAt));
       if (apps.length === 0) {
@@ -14111,8 +14132,8 @@ function registerPrompt3Routes(app) {
       try {
         const latestRows = await db.select().from(partnerApplications).where(
           or3(
-            eq6(partnerApplications.userId, user.id),
-            eq6(partnerApplications.email, user.email.toLowerCase())
+            eq7(partnerApplications.userId, user.id),
+            eq7(partnerApplications.email, user.email.toLowerCase())
           )
         ).orderBy(desc6(partnerApplications.createdAt)).limit(1);
         if (latestRows.length === 0) {
@@ -14124,7 +14145,7 @@ function registerPrompt3Routes(app) {
           });
         }
         const latest = latestRows[0];
-        const history = await db.select().from(partnerApprovalHistory).where(eq6(partnerApprovalHistory.applicationId, latest.id)).orderBy(asc4(partnerApprovalHistory.createdAt));
+        const history = await db.select().from(partnerApprovalHistory).where(eq7(partnerApprovalHistory.applicationId, latest.id)).orderBy(asc4(partnerApprovalHistory.createdAt));
         return res.json({
           ok: true,
           hasApplication: true,
@@ -14146,7 +14167,7 @@ function registerPrompt3Routes(app) {
       const db = getDb();
       const appId = String(req.params.id ?? "");
       try {
-        const history = await db.select().from(partnerApprovalHistory).where(eq6(partnerApprovalHistory.applicationId, appId)).orderBy(asc4(partnerApprovalHistory.createdAt));
+        const history = await db.select().from(partnerApprovalHistory).where(eq7(partnerApprovalHistory.applicationId, appId)).orderBy(asc4(partnerApprovalHistory.createdAt));
         return res.json({ ok: true, items: history });
       } catch (err) {
         return res.status(500).json({
@@ -14159,9 +14180,9 @@ function registerPrompt3Routes(app) {
 }
 
 // src/server/prompt4CatalogRoutes.ts
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 import express from "express";
-import { and as and5, asc as asc5, desc as desc7, eq as eq7, ne, sql as sql5 } from "drizzle-orm";
+import { and as and6, asc as asc5, desc as desc7, eq as eq8, ne, sql as sql6 } from "drizzle-orm";
 
 // src/server/rbac.ts
 function requireCapability(capability) {
@@ -14214,10 +14235,10 @@ function detectImageExtension(buffer) {
   return null;
 }
 async function isSkuInUse(db, sku, excludeProductId, excludeVariantId) {
-  const prodRows = await db.select({ id: products.id }).from(products).where(excludeProductId ? and5(eq7(products.sku, sku), ne(products.id, excludeProductId)) : eq7(products.sku, sku)).limit(1);
+  const prodRows = await db.select({ id: products.id }).from(products).where(excludeProductId ? and6(eq8(products.sku, sku), ne(products.id, excludeProductId)) : eq8(products.sku, sku)).limit(1);
   if (prodRows.length > 0) return true;
   const varRows = await db.select({ id: productVariants.id }).from(productVariants).where(
-    excludeVariantId ? and5(eq7(productVariants.sku, sku), ne(productVariants.id, excludeVariantId)) : eq7(productVariants.sku, sku)
+    excludeVariantId ? and6(eq8(productVariants.sku, sku), ne(productVariants.id, excludeVariantId)) : eq8(productVariants.sku, sku)
   ).limit(1);
   return varRows.length > 0;
 }
@@ -14229,7 +14250,7 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const id = String(req.params.id ?? "");
     try {
-      const existing = await db.select().from(productCategories).where(eq7(productCategories.id, id)).limit(1);
+      const existing = await db.select().from(productCategories).where(eq8(productCategories.id, id)).limit(1);
       if (existing.length === 0) {
         return res.status(404).json({ ok: false, message: "Category not found." });
       }
@@ -14268,7 +14289,7 @@ function registerPrompt4CatalogRoutes(app) {
       if (req.body?.sortOrder !== void 0) {
         updates.sortOrder = Number(req.body.sortOrder) || 0;
       }
-      await db.update(productCategories).set(updates).where(eq7(productCategories.id, id));
+      await db.update(productCategories).set(updates).where(eq8(productCategories.id, id));
       await writeAuditLog(db, actor.id, "category_updated", "product_categories", id, updates);
       return res.json({ ok: true, message: "Category updated." });
     } catch (err) {
@@ -14314,15 +14335,15 @@ function registerPrompt4CatalogRoutes(app) {
           archivedAt: products.archivedAt,
           createdAt: products.createdAt,
           updatedAt: products.updatedAt
-        }).from(products).leftJoin(productCategories, eq7(products.categoryId, productCategories.id)).orderBy(desc7(products.createdAt), asc5(products.name)),
+        }).from(products).leftJoin(productCategories, eq8(products.categoryId, productCategories.id)).orderBy(desc7(products.createdAt), asc5(products.name)),
         db.select().from(productVariants).orderBy(asc5(productVariants.sortOrder), asc5(productVariants.variantName)),
         db.select().from(productPrices).orderBy(asc5(productPrices.priceType), asc5(productPrices.minQty)),
         db.select().from(productImages).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder)),
         db.select({
           productId: inventoryBalances.productId,
-          totalAvailable: sql5`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
-          totalReserved: sql5`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`,
-          totalIncoming: sql5`COALESCE(SUM(${inventoryBalances.quantityIncoming}), 0)`
+          totalAvailable: sql6`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+          totalReserved: sql6`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`,
+          totalIncoming: sql6`COALESCE(SUM(${inventoryBalances.quantityIncoming}), 0)`
         }).from(inventoryBalances).groupBy(inventoryBalances.productId)
       ]);
       const balMap = new Map(
@@ -14337,7 +14358,7 @@ function registerPrompt4CatalogRoutes(app) {
       );
       const stockFallback = await db.select({
         productId: inventoryStocks.productId,
-        totalAvailable: sql5`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+        totalAvailable: sql6`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
       }).from(inventoryStocks).groupBy(inventoryStocks.productId);
       const fallbackMap = new Map(
         stockFallback.map((s) => [s.productId, Number(s.totalAvailable ?? 0)])
@@ -14433,7 +14454,7 @@ function registerPrompt4CatalogRoutes(app) {
       return res.status(400).json({ ok: false, message: "Price must be a valid integer amount." });
     }
     const imageUrl = String(req.body?.imageUrl ?? "").trim() || null;
-    const id = crypto12.randomUUID();
+    const id = crypto13.randomUUID();
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     try {
       await db.transaction(async (tx) => {
@@ -14465,7 +14486,7 @@ function registerPrompt4CatalogRoutes(app) {
         });
         if (imageUrl) {
           await tx.insert(productImages).values({
-            id: crypto12.randomUUID(),
+            id: crypto13.randomUUID(),
             productId: id,
             variantId: null,
             imageUrl,
@@ -14477,7 +14498,7 @@ function registerPrompt4CatalogRoutes(app) {
         }
         if (priceAmount !== null && priceAmount > 0) {
           await tx.insert(productPrices).values({
-            id: crypto12.randomUUID(),
+            id: crypto13.randomUUID(),
             productId: id,
             variantId: null,
             variantKey: "__BASE__",
@@ -14494,7 +14515,7 @@ function registerPrompt4CatalogRoutes(app) {
           const whId = String(req.body?.warehouseId ?? "wh-main-central").trim() || "wh-main-central";
           if (Number.isFinite(qty)) {
             await tx.insert(inventoryBalances).values({
-              id: crypto12.randomUUID(),
+              id: crypto13.randomUUID(),
               productId: id,
               variantId: null,
               variantKey: "__BASE__",
@@ -14506,7 +14527,7 @@ function registerPrompt4CatalogRoutes(app) {
               reorderThreshold: Math.max(0, Math.floor(Number(req.body?.reorderThreshold ?? 10))) || 10
             });
             await tx.insert(inventoryStocks).values({
-              id: crypto12.randomUUID(),
+              id: crypto13.randomUUID(),
               productId: id,
               partnerProfileId: null,
               locationLabel: "Central Warehouse",
@@ -14530,7 +14551,7 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const productId = String(req.params.id ?? "");
     try {
-      const existingRows = await db.select().from(products).where(eq7(products.id, productId)).limit(1);
+      const existingRows = await db.select().from(products).where(eq8(products.id, productId)).limit(1);
       if (existingRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Product not found." });
       }
@@ -14601,7 +14622,7 @@ function registerPrompt4CatalogRoutes(app) {
       if (typeof req.body?.isFeatured === "boolean") {
         updates.isFeatured = req.body.isFeatured;
       }
-      await db.update(products).set(updates).where(eq7(products.id, productId));
+      await db.update(products).set(updates).where(eq8(products.id, productId));
       await writeAuditLog(db, actor.id, "product_updated", "products", productId, updates);
       return res.json({ ok: true, message: "Product updated cleanly." });
     } catch (err) {
@@ -14636,7 +14657,7 @@ function registerPrompt4CatalogRoutes(app) {
           status: nextStatus,
           archivedAt: nextStatus === "archived" ? nowIso : null,
           updatedAt: nowIso
-        }).where(eq7(products.id, pid));
+        }).where(eq8(products.id, pid));
       }
       await writeAuditLog(db, actor.id, `products_batch_${action}`, "products", null, {
         count: ids.length,
@@ -14663,7 +14684,7 @@ function registerPrompt4CatalogRoutes(app) {
       });
     }
     try {
-      const prodRows = await db.select({ id: products.id }).from(products).where(eq7(products.id, productId)).limit(1);
+      const prodRows = await db.select({ id: products.id }).from(products).where(eq8(products.id, productId)).limit(1);
       if (prodRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Parent product not found." });
       }
@@ -14673,7 +14694,7 @@ function registerPrompt4CatalogRoutes(app) {
           message: `Variant SKU "${skuCheck.normalized}" is already in use.`
         });
       }
-      const variantId = crypto12.randomUUID();
+      const variantId = crypto13.randomUUID();
       await db.insert(productVariants).values({
         id: variantId,
         productId,
@@ -14704,7 +14725,7 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const variantId = String(req.params.variantId ?? "");
     try {
-      const existing = await db.select().from(productVariants).where(eq7(productVariants.id, variantId)).limit(1);
+      const existing = await db.select().from(productVariants).where(eq8(productVariants.id, variantId)).limit(1);
       if (existing.length === 0) {
         return res.status(404).json({ ok: false, message: "Variant not found." });
       }
@@ -14728,7 +14749,7 @@ function registerPrompt4CatalogRoutes(app) {
         const st = req.body.status.trim();
         if (["active", "inactive", "archived"].includes(st)) updates.status = st;
       }
-      await db.update(productVariants).set(updates).where(eq7(productVariants.id, variantId));
+      await db.update(productVariants).set(updates).where(eq8(productVariants.id, variantId));
       await writeAuditLog(db, actor.id, "variant_updated", "product_variants", variantId, updates);
       return res.json({ ok: true, message: "Variant updated." });
     } catch (err) {
@@ -14743,7 +14764,7 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const variantId = String(req.params.variantId ?? "");
     try {
-      await db.delete(productVariants).where(eq7(productVariants.id, variantId));
+      await db.delete(productVariants).where(eq8(productVariants.id, variantId));
       await writeAuditLog(db, actor.id, "variant_deleted", "product_variants", variantId);
       return res.json({ ok: true });
     } catch (err) {
@@ -14842,15 +14863,15 @@ function registerPrompt4CatalogRoutes(app) {
       return res.status(400).json({ ok: false, message: "Provide a valid uploaded path or image URL." });
     }
     try {
-      const prodRows = await db.select({ id: products.id }).from(products).where(eq7(products.id, productId)).limit(1);
+      const prodRows = await db.select({ id: products.id }).from(products).where(eq8(products.id, productId)).limit(1);
       if (prodRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Product not found." });
       }
-      const imageId = crypto12.randomUUID();
+      const imageId = crypto13.randomUUID();
       await db.transaction(async (tx) => {
         if (isPrimary) {
-          await tx.update(productImages).set({ isPrimary: false }).where(eq7(productImages.productId, productId));
-          await tx.update(products).set({ imageUrl, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq7(products.id, productId));
+          await tx.update(productImages).set({ isPrimary: false }).where(eq8(productImages.productId, productId));
+          await tx.update(products).set({ imageUrl, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq8(products.id, productId));
         }
         await tx.insert(productImages).values({
           id: imageId,
@@ -14864,12 +14885,12 @@ function registerPrompt4CatalogRoutes(app) {
           isPrimary,
           sortOrder: Number(req.body?.sortOrder ?? 0) || 0
         });
-        const allImgs = await tx.select({ imageUrl: productImages.imageUrl }).from(productImages).where(eq7(productImages.productId, productId)).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder));
+        const allImgs = await tx.select({ imageUrl: productImages.imageUrl }).from(productImages).where(eq8(productImages.productId, productId)).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder));
         await tx.update(products).set({
           imageUrl: isPrimary ? imageUrl : allImgs[0]?.imageUrl ?? imageUrl,
           galleryImagesJson: JSON.stringify(allImgs.map((i) => i.imageUrl)),
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where(eq7(products.id, productId));
+        }).where(eq8(products.id, productId));
       });
       await writeAuditLog(db, actor.id, "product_image_added", "product_images", imageId, {
         productId,
@@ -14889,20 +14910,20 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const imageId = String(req.params.imageId ?? "");
     try {
-      const rows = await db.select().from(productImages).where(eq7(productImages.id, imageId)).limit(1);
+      const rows = await db.select().from(productImages).where(eq8(productImages.id, imageId)).limit(1);
       if (rows.length === 0) {
         return res.status(404).json({ ok: false, message: "Product image not found." });
       }
       const target = rows[0];
       await db.transaction(async (tx) => {
-        await tx.update(productImages).set({ isPrimary: false }).where(eq7(productImages.productId, target.productId));
-        await tx.update(productImages).set({ isPrimary: true }).where(eq7(productImages.id, imageId));
-        const allImgs = await tx.select({ imageUrl: productImages.imageUrl }).from(productImages).where(eq7(productImages.productId, target.productId)).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder));
+        await tx.update(productImages).set({ isPrimary: false }).where(eq8(productImages.productId, target.productId));
+        await tx.update(productImages).set({ isPrimary: true }).where(eq8(productImages.id, imageId));
+        const allImgs = await tx.select({ imageUrl: productImages.imageUrl }).from(productImages).where(eq8(productImages.productId, target.productId)).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder));
         await tx.update(products).set({
           imageUrl: target.imageUrl,
           galleryImagesJson: JSON.stringify(allImgs.map((i) => i.imageUrl)),
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where(eq7(products.id, target.productId));
+        }).where(eq8(products.id, target.productId));
       });
       await writeAuditLog(db, actor.id, "product_primary_image_changed", "product_images", imageId);
       return res.json({ ok: true, message: "Primary product image updated." });
@@ -14918,23 +14939,23 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const imageId = String(req.params.imageId ?? "");
     try {
-      const rows = await db.select().from(productImages).where(eq7(productImages.id, imageId)).limit(1);
+      const rows = await db.select().from(productImages).where(eq8(productImages.id, imageId)).limit(1);
       if (rows.length === 0) {
         return res.status(404).json({ ok: false, message: "Product image not found." });
       }
       const img = rows[0];
       await db.transaction(async (tx) => {
-        await tx.delete(productImages).where(eq7(productImages.id, imageId));
-        const remaining = await tx.select().from(productImages).where(eq7(productImages.productId, img.productId)).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder));
+        await tx.delete(productImages).where(eq8(productImages.id, imageId));
+        const remaining = await tx.select().from(productImages).where(eq8(productImages.productId, img.productId)).orderBy(desc7(productImages.isPrimary), asc5(productImages.sortOrder));
         const nextPrimary = remaining[0]?.imageUrl ?? null;
         if (remaining.length > 0 && !remaining.some((r) => r.isPrimary)) {
-          await tx.update(productImages).set({ isPrimary: true }).where(eq7(productImages.id, remaining[0].id));
+          await tx.update(productImages).set({ isPrimary: true }).where(eq8(productImages.id, remaining[0].id));
         }
         await tx.update(products).set({
           imageUrl: nextPrimary,
           galleryImagesJson: remaining.length > 0 ? JSON.stringify(remaining.map((r) => r.imageUrl)) : null,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where(eq7(products.id, img.productId));
+        }).where(eq8(products.id, img.productId));
       });
       await writeAuditLog(db, actor.id, "product_image_deleted", "product_images", imageId);
       return res.json({ ok: true });
@@ -14964,20 +14985,20 @@ function registerPrompt4CatalogRoutes(app) {
     }
     try {
       const existing = await db.select({ id: productPrices.id }).from(productPrices).where(
-        and5(
-          eq7(productPrices.productId, productId),
-          eq7(productPrices.variantKey, variantKey),
-          eq7(productPrices.priceType, priceType),
-          eq7(productPrices.minQty, minQty)
+        and6(
+          eq8(productPrices.productId, productId),
+          eq8(productPrices.variantKey, variantKey),
+          eq8(productPrices.priceType, priceType),
+          eq8(productPrices.minQty, minQty)
         )
       ).limit(1);
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       let priceId;
       if (existing.length > 0) {
         priceId = existing[0].id;
-        await db.update(productPrices).set({ amount, currency, isActive, updatedAt: nowIso }).where(eq7(productPrices.id, priceId));
+        await db.update(productPrices).set({ amount, currency, isActive, updatedAt: nowIso }).where(eq8(productPrices.id, priceId));
       } else {
-        priceId = crypto12.randomUUID();
+        priceId = crypto13.randomUUID();
         await db.insert(productPrices).values({
           id: priceId,
           productId,
@@ -14991,7 +15012,7 @@ function registerPrompt4CatalogRoutes(app) {
         });
       }
       if (!variantId && priceType === "retail" && minQty === 1 && isActive) {
-        await db.update(products).set({ priceAmount: amount, currency, updatedAt: nowIso }).where(eq7(products.id, productId));
+        await db.update(products).set({ priceAmount: amount, currency, updatedAt: nowIso }).where(eq8(products.id, productId));
       }
       await writeAuditLog(db, actor.id, "product_tier_price_saved", "product_prices", priceId, {
         productId,
@@ -15013,7 +15034,7 @@ function registerPrompt4CatalogRoutes(app) {
     const actor = req.authUser;
     const priceId = String(req.params.priceId ?? "");
     try {
-      await db.delete(productPrices).where(eq7(productPrices.id, priceId));
+      await db.delete(productPrices).where(eq8(productPrices.id, priceId));
       await writeAuditLog(db, actor.id, "product_tier_price_deleted", "product_prices", priceId);
       return res.json({ ok: true });
     } catch (err) {
@@ -15026,8 +15047,8 @@ function registerPrompt4CatalogRoutes(app) {
 }
 
 // src/server/prompt4OperationsRoutes.ts
-import crypto13 from "node:crypto";
-import { and as and6, asc as asc6, desc as desc8, eq as eq8, inArray as inArray7, sql as sql6 } from "drizzle-orm";
+import crypto14 from "node:crypto";
+import { and as and7, asc as asc6, desc as desc8, eq as eq9, inArray as inArray7, sql as sql7 } from "drizzle-orm";
 
 // src/shared/commerce.ts
 function calculateOrderTotals(lines, shippingCostAmount = 0, discountAmount = 0) {
@@ -15217,104 +15238,6 @@ async function resolveWarehousePartnerUserMap(db, warehouseIds) {
   }
   return map;
 }
-async function upsertBalanceAndSyncLegacyStock(tx, params) {
-  const variantKey = params.variantId || "__BASE__";
-  const existing = await tx.select().from(inventoryBalances).where(
-    and6(
-      eq8(inventoryBalances.productId, params.productId),
-      eq8(inventoryBalances.variantKey, variantKey),
-      eq8(inventoryBalances.warehouseId, params.warehouseId)
-    )
-  ).limit(1);
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const availDelta = params.availableDelta ?? 0;
-  const resDelta = params.reservedDelta ?? 0;
-  const incDelta = params.incomingDelta ?? 0;
-  const outDelta = params.outgoingDelta ?? 0;
-  let beforeAvailable = 0;
-  let afterAvailable = 0;
-  if (existing.length === 0) {
-    if (availDelta < 0) {
-      throw new Error("Insufficient available stock for this operation. Negative stock is prohibited.");
-    }
-    afterAvailable = availDelta;
-    await tx.insert(inventoryBalances).values({
-      id: crypto13.randomUUID(),
-      productId: params.productId,
-      variantId: params.variantId,
-      variantKey,
-      warehouseId: params.warehouseId,
-      quantityAvailable: Math.max(0, availDelta),
-      quantityReserved: Math.max(0, resDelta),
-      quantityIncoming: Math.max(0, incDelta),
-      quantityOutgoing: Math.max(0, outDelta),
-      reorderThreshold: params.reorderThreshold ?? 10,
-      updatedAt: nowIso
-    });
-  } else {
-    const row = existing[0];
-    beforeAvailable = row.quantityAvailable;
-    afterAvailable = row.quantityAvailable + availDelta;
-    if (afterAvailable < 0) {
-      throw new Error(
-        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
-      );
-    }
-    await tx.update(inventoryBalances).set({
-      quantityAvailable: afterAvailable,
-      quantityReserved: Math.max(0, row.quantityReserved + resDelta),
-      quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
-      quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
-      reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
-      updatedAt: nowIso
-    }).where(eq8(inventoryBalances.id, row.id));
-  }
-  const whRows = await tx.select({
-    id: warehouses.id,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId
-  }).from(warehouses).where(eq8(warehouses.id, params.warehouseId)).limit(1);
-  if (whRows.length > 0) {
-    const wh = whRows[0];
-    const totalProdRows = await tx.select({
-      avail: sql6`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
-      resv: sql6`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`
-    }).from(inventoryBalances).where(
-      and6(
-        eq8(inventoryBalances.productId, params.productId),
-        eq8(inventoryBalances.warehouseId, params.warehouseId)
-      )
-    );
-    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
-    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
-    const locLabel = wh.partnerProfileId ? wh.name : "Central Warehouse";
-    const stockRows = await tx.select({ id: inventoryStocks.id }).from(inventoryStocks).where(
-      and6(
-        eq8(inventoryStocks.productId, params.productId),
-        eq8(inventoryStocks.locationLabel, locLabel)
-      )
-    ).limit(1);
-    if (stockRows.length > 0) {
-      await tx.update(inventoryStocks).set({
-        quantityAvailable: totalAvail,
-        quantityReserved: totalResv,
-        updatedAt: nowIso
-      }).where(eq8(inventoryStocks.id, stockRows[0].id));
-    } else {
-      await tx.insert(inventoryStocks).values({
-        id: crypto13.randomUUID(),
-        productId: params.productId,
-        partnerProfileId: wh.partnerProfileId,
-        locationLabel: locLabel,
-        quantityAvailable: totalAvail,
-        quantityReserved: totalResv,
-        updatedAt: nowIso
-      });
-    }
-  }
-  return { beforeAvailable, afterAvailable };
-}
 function registerPrompt4OperationsRoutes(app) {
   const canDashboard = requireCapability("operations.dashboard.read");
   const canSuppliers = requireCapability("suppliers.manage");
@@ -15342,7 +15265,7 @@ function registerPrompt4OperationsRoutes(app) {
           categoryName: productCategories.name,
           priceAmount: products.priceAmount,
           status: products.status
-        }).from(products).leftJoin(productCategories, eq8(products.categoryId, productCategories.id)),
+        }).from(products).leftJoin(productCategories, eq9(products.categoryId, productCategories.id)),
         db.select().from(inventoryBalances),
         db.select().from(warehouses).orderBy(asc6(warehouses.name)),
         db.select().from(orders).orderBy(desc8(orders.createdAt)),
@@ -15499,7 +15422,7 @@ function registerPrompt4OperationsRoutes(app) {
       return res.status(400).json({ ok: false, errors: check.errors, message: "Please review supplier fields." });
     }
     try {
-      const id = crypto13.randomUUID();
+      const id = crypto14.randomUUID();
       await db.insert(suppliers).values({
         id,
         code: input.code,
@@ -15533,7 +15456,7 @@ function registerPrompt4OperationsRoutes(app) {
       if (typeof req.body?.status === "string") {
         updates.status = req.body.status === "inactive" ? "inactive" : "active";
       }
-      await db.update(suppliers).set(updates).where(eq8(suppliers.id, id));
+      await db.update(suppliers).set(updates).where(eq9(suppliers.id, id));
       await writeAuditLog(db, actor.id, "supplier_updated", "suppliers", id, updates);
       return res.json({ ok: true, message: "Supplier updated." });
     } catch (err) {
@@ -15557,7 +15480,7 @@ function registerPrompt4OperationsRoutes(app) {
           phone: warehouses.phone,
           status: warehouses.status,
           createdAt: warehouses.createdAt
-        }).from(warehouses).leftJoin(partnerProfiles, eq8(warehouses.partnerProfileId, partnerProfiles.id)).orderBy(asc6(warehouses.warehouseType), asc6(warehouses.name)),
+        }).from(warehouses).leftJoin(partnerProfiles, eq9(warehouses.partnerProfileId, partnerProfiles.id)).orderBy(asc6(warehouses.warehouseType), asc6(warehouses.name)),
         db.select({
           id: warehouseUsers.id,
           warehouseId: warehouseUsers.warehouseId,
@@ -15566,11 +15489,11 @@ function registerPrompt4OperationsRoutes(app) {
           userEmail: users.email,
           roleLabel: warehouseUsers.roleLabel,
           isActive: warehouseUsers.isActive
-        }).from(warehouseUsers).innerJoin(users, eq8(warehouseUsers.userId, users.id)),
+        }).from(warehouseUsers).innerJoin(users, eq9(warehouseUsers.userId, users.id)),
         db.select({ id: users.id, fullName: users.fullName, email: users.email, memberId: users.memberId }).from(users).orderBy(asc6(users.fullName)),
         db.select({
           warehouseId: inventoryBalances.warehouseId,
-          totalUnits: sql6`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`
+          totalUnits: sql7`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`
         }).from(inventoryBalances).groupBy(inventoryBalances.warehouseId)
       ]);
       const unitMap = new Map(balSummary.map((b) => [b.warehouseId, Number(b.totalUnits ?? 0)]));
@@ -15607,7 +15530,7 @@ function registerPrompt4OperationsRoutes(app) {
       return res.status(400).json({ ok: false, errors: check.errors, message: "Please review warehouse fields." });
     }
     try {
-      const id = crypto13.randomUUID();
+      const id = crypto14.randomUUID();
       await db.insert(warehouses).values({
         id,
         code: input.code,
@@ -15638,7 +15561,7 @@ function registerPrompt4OperationsRoutes(app) {
       if (typeof req.body?.status === "string") {
         updates.status = req.body.status === "inactive" ? "inactive" : "active";
       }
-      await db.update(warehouses).set(updates).where(eq8(warehouses.id, id));
+      await db.update(warehouses).set(updates).where(eq9(warehouses.id, id));
       await writeAuditLog(db, actor.id, "warehouse_updated", "warehouses", id, updates);
       return res.json({ ok: true, message: "Warehouse updated." });
     } catch (err) {
@@ -15656,7 +15579,7 @@ function registerPrompt4OperationsRoutes(app) {
     }
     try {
       await db.insert(warehouseUsers).values({
-        id: crypto13.randomUUID(),
+        id: crypto14.randomUUID(),
         warehouseId,
         userId,
         roleLabel,
@@ -15680,7 +15603,7 @@ function registerPrompt4OperationsRoutes(app) {
     const warehouseId = String(req.params.id ?? "");
     const userId = String(req.params.userId ?? "");
     try {
-      await db.delete(warehouseUsers).where(and6(eq8(warehouseUsers.warehouseId, warehouseId), eq8(warehouseUsers.userId, userId)));
+      await db.delete(warehouseUsers).where(and7(eq9(warehouseUsers.warehouseId, warehouseId), eq9(warehouseUsers.userId, userId)));
       return res.json({ ok: true });
     } catch (err) {
       return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : "Remove failed." });
@@ -15710,7 +15633,7 @@ function registerPrompt4OperationsRoutes(app) {
         quantityOutgoing: inventoryBalances.quantityOutgoing,
         reorderThreshold: inventoryBalances.reorderThreshold,
         updatedAt: inventoryBalances.updatedAt
-      }).from(inventoryBalances).innerJoin(products, eq8(inventoryBalances.productId, products.id)).innerJoin(warehouses, eq8(inventoryBalances.warehouseId, warehouses.id)).leftJoin(productVariants, eq8(inventoryBalances.variantId, productVariants.id)).orderBy(asc6(warehouses.name), asc6(products.name));
+      }).from(inventoryBalances).innerJoin(products, eq9(inventoryBalances.productId, products.id)).innerJoin(warehouses, eq9(inventoryBalances.warehouseId, warehouses.id)).leftJoin(productVariants, eq9(inventoryBalances.variantId, productVariants.id)).orderBy(asc6(warehouses.name), asc6(products.name));
       const filtered = rows.filter((r) => {
         if (warehouseId && r.warehouseId !== warehouseId) return false;
         if (lowStockOnly && r.quantityAvailable > r.reorderThreshold) return false;
@@ -15744,7 +15667,7 @@ function registerPrompt4OperationsRoutes(app) {
     }
     try {
       if (idempotencyKey) {
-        const dup = await db.select().from(inventoryMovements).where(eq8(inventoryMovements.idempotencyKey, idempotencyKey)).limit(1);
+        const dup = await db.select().from(inventoryMovements).where(eq9(inventoryMovements.idempotencyKey, idempotencyKey)).limit(1);
         if (dup.length > 0) {
           return res.json({ ok: true, idempotentReplay: true, movement: dup[0], message: "Adjustment already recorded." });
         }
@@ -15757,10 +15680,10 @@ function registerPrompt4OperationsRoutes(app) {
       };
       await db.transaction(async (tx) => {
         const balRows = await tx.select().from(inventoryBalances).where(
-          and6(
-            eq8(inventoryBalances.productId, productId),
-            eq8(inventoryBalances.variantKey, variantKey),
-            eq8(inventoryBalances.warehouseId, warehouseId)
+          and7(
+            eq9(inventoryBalances.productId, productId),
+            eq9(inventoryBalances.variantKey, variantKey),
+            eq9(inventoryBalances.warehouseId, warehouseId)
           )
         ).limit(1);
         const current = balRows[0] ?? {
@@ -15780,8 +15703,9 @@ function registerPrompt4OperationsRoutes(app) {
           availableDelta: adjCheck.delta,
           reorderThreshold
         });
+        const ownerMeta = await getWarehouseOwnerMeta(tx, warehouseId);
         await tx.insert(inventoryMovements).values({
-          id: crypto13.randomUUID(),
+          id: crypto14.randomUUID(),
           productId,
           variantId,
           warehouseId,
@@ -15792,6 +15716,8 @@ function registerPrompt4OperationsRoutes(app) {
           referenceType: "manual_adjustment",
           referenceId: null,
           idempotencyKey,
+          stockOwnerType: ownerMeta.stockOwnerType,
+          stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
           reason,
           actorUserId: actor.id
         });
@@ -15868,10 +15794,12 @@ function registerPrompt4OperationsRoutes(app) {
         quantityAfter: inventoryMovements.quantityAfter,
         referenceType: inventoryMovements.referenceType,
         referenceId: inventoryMovements.referenceId,
+        stockOwnerType: inventoryMovements.stockOwnerType,
+        stockOwnerPartnerId: inventoryMovements.stockOwnerPartnerId,
         reason: inventoryMovements.reason,
         actorName: users.fullName,
         createdAt: inventoryMovements.createdAt
-      }).from(inventoryMovements).innerJoin(products, eq8(inventoryMovements.productId, products.id)).innerJoin(warehouses, eq8(inventoryMovements.warehouseId, warehouses.id)).leftJoin(productVariants, eq8(inventoryMovements.variantId, productVariants.id)).leftJoin(users, eq8(inventoryMovements.actorUserId, users.id)).orderBy(desc8(inventoryMovements.createdAt)).limit(200);
+      }).from(inventoryMovements).innerJoin(products, eq9(inventoryMovements.productId, products.id)).innerJoin(warehouses, eq9(inventoryMovements.warehouseId, warehouses.id)).leftJoin(productVariants, eq9(inventoryMovements.variantId, productVariants.id)).leftJoin(users, eq9(inventoryMovements.actorUserId, users.id)).orderBy(desc8(inventoryMovements.createdAt)).limit(200);
       const filtered = rows.filter((r) => {
         if (warehouseId && r.warehouseId !== warehouseId) return false;
         if (movementType && r.movementType !== movementType) return false;
@@ -15926,8 +15854,8 @@ function registerPrompt4OperationsRoutes(app) {
       return res.status(400).json({ ok: false, message: "Add at least one item to transfer." });
     }
     try {
-      const transferId = crypto13.randomUUID();
-      const transferNumber = generateOperationalCode("TRF", crypto13.randomBytes(3).toString("hex"));
+      const transferId = crypto14.randomUUID();
+      const transferNumber = generateOperationalCode("TRF", crypto14.randomBytes(3).toString("hex"));
       await db.transaction(async (tx) => {
         await tx.insert(stockTransfers).values({
           id: transferId,
@@ -15946,7 +15874,7 @@ function registerPrompt4OperationsRoutes(app) {
             throw new Error("Each transfer line requires a valid product and positive quantity.");
           }
           await tx.insert(stockTransferItems).values({
-            id: crypto13.randomUUID(),
+            id: crypto14.randomUUID(),
             transferId,
             productId,
             variantId,
@@ -15991,7 +15919,7 @@ function registerPrompt4OperationsRoutes(app) {
     const nextStatus = String(req.body?.status ?? "").trim();
     const trackingReference = String(req.body?.trackingReference ?? "").trim() || void 0;
     try {
-      const trRows = await db.select().from(stockTransfers).where(eq8(stockTransfers.id, id)).limit(1);
+      const trRows = await db.select().from(stockTransfers).where(eq9(stockTransfers.id, id)).limit(1);
       if (trRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Transfer record not found." });
       }
@@ -16003,7 +15931,7 @@ function registerPrompt4OperationsRoutes(app) {
           message: `Cannot transition stock transfer from "${current}" to "${nextStatus}".`
         });
       }
-      const items = await db.select().from(stockTransferItems).where(eq8(stockTransferItems.transferId, id));
+      const items = await db.select().from(stockTransferItems).where(eq9(stockTransferItems.transferId, id));
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       await db.transaction(async (tx) => {
         const updates = { status: nextStatus, updatedAt: nowIso };
@@ -16031,8 +15959,9 @@ function registerPrompt4OperationsRoutes(app) {
               warehouseId: tr.targetWarehouseId,
               incomingDelta: qty
             });
+            const srcOwner = await getWarehouseOwnerMeta(tx, tr.sourceWarehouseId);
             await tx.insert(inventoryMovements).values({
-              id: crypto13.randomUUID(),
+              id: crypto14.randomUUID(),
               productId: item.productId,
               variantId: item.variantId,
               warehouseId: tr.sourceWarehouseId,
@@ -16042,10 +15971,12 @@ function registerPrompt4OperationsRoutes(app) {
               quantityAfter: afterAvailable,
               referenceType: "stock_transfer",
               referenceId: tr.id,
+              stockOwnerType: srcOwner.stockOwnerType,
+              stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
               reason: `Dispatched transfer ${tr.transferNumber}`,
               actorUserId: actor.id
             });
-            await tx.update(stockTransferItems).set({ quantityDispatched: qty }).where(eq8(stockTransferItems.id, item.id));
+            await tx.update(stockTransferItems).set({ quantityDispatched: qty }).where(eq9(stockTransferItems.id, item.id));
           }
         }
         if (nextStatus === "completed") {
@@ -16066,8 +15997,9 @@ function registerPrompt4OperationsRoutes(app) {
               availableDelta: qty,
               incomingDelta: -qty
             });
+            const tgtOwner = await getWarehouseOwnerMeta(tx, tr.targetWarehouseId);
             await tx.insert(inventoryMovements).values({
-              id: crypto13.randomUUID(),
+              id: crypto14.randomUUID(),
               productId: item.productId,
               variantId: item.variantId,
               warehouseId: tr.targetWarehouseId,
@@ -16077,13 +16009,15 @@ function registerPrompt4OperationsRoutes(app) {
               quantityAfter: afterAvailable,
               referenceType: "stock_transfer",
               referenceId: tr.id,
+              stockOwnerType: tgtOwner.stockOwnerType,
+              stockOwnerPartnerId: tgtOwner.stockOwnerPartnerId,
               reason: `Received transfer ${tr.transferNumber}`,
               actorUserId: actor.id
             });
-            await tx.update(stockTransferItems).set({ quantityReceived: qty }).where(eq8(stockTransferItems.id, item.id));
+            await tx.update(stockTransferItems).set({ quantityReceived: qty }).where(eq9(stockTransferItems.id, item.id));
           }
         }
-        await tx.update(stockTransfers).set(updates).where(eq8(stockTransfers.id, id));
+        await tx.update(stockTransfers).set(updates).where(eq9(stockTransfers.id, id));
       });
       await writeAuditLog(db, actor.id, "stock_transfer_transition", "stock_transfers", id, {
         fromStatus: current,
@@ -16174,8 +16108,8 @@ function registerPrompt4OperationsRoutes(app) {
       );
       const dbProds = await db.select().from(products).where(inArray7(products.id, prodIds));
       const prodMap = new Map(dbProds.map((p) => [p.id, p]));
-      const poId = crypto13.randomUUID();
-      const poNumber = generateOperationalCode("PO", crypto13.randomBytes(3).toString("hex"));
+      const poId = crypto14.randomUUID();
+      const poNumber = generateOperationalCode("PO", crypto14.randomBytes(3).toString("hex"));
       await db.transaction(async (tx) => {
         let subtotal = 0;
         const linesToInsert = rawItems.map((it) => {
@@ -16190,7 +16124,7 @@ function registerPrompt4OperationsRoutes(app) {
           const lineTotal = unitCost * qty;
           subtotal += lineTotal;
           return {
-            id: crypto13.randomUUID(),
+            id: crypto14.randomUUID(),
             purchaseOrderId: poId,
             productId,
             variantId: it?.variantId ? String(it.variantId).trim() : null,
@@ -16235,14 +16169,14 @@ function registerPrompt4OperationsRoutes(app) {
     const id = String(req.params.id ?? "");
     const nextStatus = String(req.body?.status ?? "").trim();
     try {
-      const poRows = await db.select().from(purchaseOrders).where(eq8(purchaseOrders.id, id)).limit(1);
+      const poRows = await db.select().from(purchaseOrders).where(eq9(purchaseOrders.id, id)).limit(1);
       if (poRows.length === 0) return res.status(404).json({ ok: false, message: "Purchase Order not found." });
       const po = poRows[0];
       const current = po.status;
       if (!canTransitionPurchaseOrderStatus(current, nextStatus)) {
         return res.status(400).json({ ok: false, message: `Cannot move PO from "${current}" to "${nextStatus}".` });
       }
-      const items = await db.select().from(purchaseOrderItems).where(eq8(purchaseOrderItems.purchaseOrderId, id));
+      const items = await db.select().from(purchaseOrderItems).where(eq9(purchaseOrderItems.purchaseOrderId, id));
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       await db.transaction(async (tx) => {
         const updates = { status: nextStatus, updatedAt: nowIso };
@@ -16271,7 +16205,7 @@ function registerPrompt4OperationsRoutes(app) {
             }
           }
         }
-        await tx.update(purchaseOrders).set(updates).where(eq8(purchaseOrders.id, id));
+        await tx.update(purchaseOrders).set(updates).where(eq9(purchaseOrders.id, id));
       });
       await writeAuditLog(db, actor.id, "purchase_order_status_updated", "purchase_orders", id, {
         fromStatus: current,
@@ -16325,21 +16259,21 @@ function registerPrompt4OperationsRoutes(app) {
     }
     try {
       if (idempotencyKey) {
-        const dup = await db.select().from(goodsReceipts).where(eq8(goodsReceipts.idempotencyKey, idempotencyKey)).limit(1);
+        const dup = await db.select().from(goodsReceipts).where(eq9(goodsReceipts.idempotencyKey, idempotencyKey)).limit(1);
         if (dup.length > 0) {
           return res.json({ ok: true, idempotentReplay: true, receipt: dup[0] });
         }
       }
-      const poRows = await db.select().from(purchaseOrders).where(eq8(purchaseOrders.id, poId)).limit(1);
+      const poRows = await db.select().from(purchaseOrders).where(eq9(purchaseOrders.id, poId)).limit(1);
       if (poRows.length === 0) return res.status(404).json({ ok: false, message: "Purchase Order not found." });
       const po = poRows[0];
       if (!["ordered", "partially_received"].includes(po.status)) {
         return res.status(400).json({ ok: false, message: "Goods receipts are only permitted when PO is ordered or partially received." });
       }
-      const poItems = await db.select().from(purchaseOrderItems).where(eq8(purchaseOrderItems.purchaseOrderId, poId));
+      const poItems = await db.select().from(purchaseOrderItems).where(eq9(purchaseOrderItems.purchaseOrderId, poId));
       const poItemMap = new Map(poItems.map((i) => [i.id, i]));
-      const receiptId = crypto13.randomUUID();
-      const receiptNumber = generateOperationalCode("GRN", crypto13.randomBytes(3).toString("hex"));
+      const receiptId = crypto14.randomUUID();
+      const receiptNumber = generateOperationalCode("GRN", crypto14.randomBytes(3).toString("hex"));
       await db.transaction(async (tx) => {
         await tx.insert(goodsReceipts).values({
           id: receiptId,
@@ -16363,7 +16297,7 @@ function registerPrompt4OperationsRoutes(app) {
           }
           lineQtyByPoItem.set(poItemId, qty);
           await tx.insert(goodsReceiptItems).values({
-            id: crypto13.randomUUID(),
+            id: crypto14.randomUUID(),
             goodsReceiptId: receiptId,
             poItemId,
             productId: poItem.productId,
@@ -16371,7 +16305,7 @@ function registerPrompt4OperationsRoutes(app) {
             quantityReceived: qty,
             conditionNotes: l?.conditionNotes ? String(l.conditionNotes).trim() : null
           });
-          await tx.update(purchaseOrderItems).set({ quantityReceived: poItem.quantityReceived + qty }).where(eq8(purchaseOrderItems.id, poItemId));
+          await tx.update(purchaseOrderItems).set({ quantityReceived: poItem.quantityReceived + qty }).where(eq9(purchaseOrderItems.id, poItemId));
           const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
             productId: poItem.productId,
             variantId: poItem.variantId,
@@ -16379,8 +16313,9 @@ function registerPrompt4OperationsRoutes(app) {
             availableDelta: qty,
             incomingDelta: -qty
           });
+          const whOwner = await getWarehouseOwnerMeta(tx, po.targetWarehouseId);
           await tx.insert(inventoryMovements).values({
-            id: crypto13.randomUUID(),
+            id: crypto14.randomUUID(),
             productId: poItem.productId,
             variantId: poItem.variantId,
             warehouseId: po.targetWarehouseId,
@@ -16390,6 +16325,8 @@ function registerPrompt4OperationsRoutes(app) {
             quantityAfter: afterAvailable,
             referenceType: "goods_receipt",
             referenceId: receiptId,
+            stockOwnerType: whOwner.stockOwnerType,
+            stockOwnerPartnerId: whOwner.stockOwnerPartnerId,
             reason: `Goods receipt ${receiptNumber} for PO ${po.poNumber}`,
             actorUserId: actor.id
           });
@@ -16405,7 +16342,7 @@ function registerPrompt4OperationsRoutes(app) {
           });
         }
         const nextPoStatus = computePoStatusAfterReceipt(updatedTracker);
-        await tx.update(purchaseOrders).set({ status: nextPoStatus, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq8(purchaseOrders.id, poId));
+        await tx.update(purchaseOrders).set({ status: nextPoStatus, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq9(purchaseOrders.id, poId));
       });
       await writeAuditLog(db, actor.id, "goods_receipt_recorded", "goods_receipts", receiptId, {
         poId,
@@ -16466,7 +16403,7 @@ function registerPrompt4OperationsRoutes(app) {
           notes: orders.notes,
           createdAt: orders.createdAt,
           updatedAt: orders.updatedAt
-        }).from(orders).leftJoin(users, eq8(orders.buyerUserId, users.id)).orderBy(desc8(orders.createdAt)),
+        }).from(orders).leftJoin(users, eq9(orders.buyerUserId, users.id)).orderBy(desc8(orders.createdAt)),
         db.select().from(orderItems),
         db.select().from(payments),
         db.select().from(orderStatusHistory).orderBy(desc8(orderStatusHistory.createdAt)),
@@ -16556,7 +16493,7 @@ function registerPrompt4OperationsRoutes(app) {
     const nextPaymentStatus = req.body?.paymentStatus ? String(req.body.paymentStatus).trim() : null;
     const reason = String(req.body?.reason ?? "").trim() || null;
     try {
-      const orderRows = await db.select().from(orders).where(eq8(orders.id, orderId)).limit(1);
+      const orderRows = await db.select().from(orders).where(eq9(orders.id, orderId)).limit(1);
       if (orderRows.length === 0) return res.status(404).json({ ok: false, message: "Order not found." });
       const order = orderRows[0];
       const currentStatus = order.orderStatus;
@@ -16575,7 +16512,7 @@ function registerPrompt4OperationsRoutes(app) {
           message: 'Payment verification authority ("payments.verify") is required to update payment status.'
         });
       }
-      const items = await db.select().from(orderItems).where(eq8(orderItems.orderId, orderId));
+      const items = await db.select().from(orderItems).where(eq9(orderItems.orderId, orderId));
       const whId = order.warehouseId || "wh-main-central";
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       await db.transaction(async (tx) => {
@@ -16585,12 +16522,12 @@ function registerPrompt4OperationsRoutes(app) {
             payUpdates.paidAt = nowIso;
             payUpdates.amountPaid = order.totalAmount;
           }
-          await tx.update(payments).set(payUpdates).where(eq8(payments.orderId, orderId));
+          await tx.update(payments).set(payUpdates).where(eq9(payments.orderId, orderId));
         }
         if (nextOrderStatus && nextOrderStatus !== currentStatus) {
-          await tx.update(orders).set({ orderStatus: nextOrderStatus, updatedAt: nowIso }).where(eq8(orders.id, orderId));
+          await tx.update(orders).set({ orderStatus: nextOrderStatus, updatedAt: nowIso }).where(eq9(orders.id, orderId));
           await tx.insert(orderStatusHistory).values({
-            id: crypto13.randomUUID(),
+            id: crypto14.randomUUID(),
             orderId,
             fromStatus: currentStatus,
             toStatus: nextOrderStatus,
@@ -16599,40 +16536,20 @@ function registerPrompt4OperationsRoutes(app) {
           });
           const wasReserved = isStockReservedStatus(currentStatus);
           if (wasReserved && nextOrderStatus === "cancelled") {
-            for (const item of items) {
-              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: whId,
-                availableDelta: item.quantity,
-                reservedDelta: -item.quantity
-              });
-              await tx.insert(inventoryMovements).values({
-                id: crypto13.randomUUID(),
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: whId,
-                movementType: "adjustment_increase",
-                quantityDelta: item.quantity,
-                quantityBefore: beforeAvailable,
-                quantityAfter: afterAvailable,
-                referenceType: "order",
-                referenceId: orderId,
-                reason: `Released reserved stock upon order ${order.orderNumber} cancellation`,
-                actorUserId: actor.id
-              });
-            }
-            await tx.update(stockReservations).set({ status: "released", updatedAt: nowIso }).where(eq8(stockReservations.orderId, orderId));
+            await releaseOrderStockReservationsTx(tx, {
+              orderId,
+              orderNumber: order.orderNumber,
+              fallbackWarehouseId: whId,
+              items,
+              actorUserId: actor.id,
+              reason: `Released reserved stock upon order ${order.orderNumber} cancellation`
+            });
           } else if (wasReserved && isStockCommittedStatus(nextOrderStatus)) {
-            for (const item of items) {
-              await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: whId,
-                reservedDelta: -item.quantity
-              });
-            }
-            await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(eq8(stockReservations.orderId, orderId));
+            await commitOrderStockReservationsTx(tx, {
+              orderId,
+              fallbackWarehouseId: whId,
+              items
+            });
           }
         }
       });
@@ -16722,13 +16639,13 @@ function registerPrompt4OperationsRoutes(app) {
     const nextStatus = String(req.body?.status ?? "picking").trim();
     const notes = String(req.body?.notes ?? "").trim() || null;
     try {
-      const orderRows = await db.select().from(orders).where(eq8(orders.id, orderId)).limit(1);
+      const orderRows = await db.select().from(orders).where(eq9(orders.id, orderId)).limit(1);
       if (orderRows.length === 0) return res.status(404).json({ ok: false, message: "Order not found." });
       const order = orderRows[0];
       const whId = warehouseId || order.warehouseId || "wh-main-central";
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const fulId = crypto13.randomUUID();
-      const fulNumber = generateOperationalCode("FUL", crypto13.randomBytes(3).toString("hex"));
+      const fulId = crypto14.randomUUID();
+      const fulNumber = generateOperationalCode("FUL", crypto14.randomBytes(3).toString("hex"));
       await db.transaction(async (tx) => {
         await tx.insert(fulfillments).values({
           id: fulId,
@@ -16748,9 +16665,9 @@ function registerPrompt4OperationsRoutes(app) {
           fulfillmentStatus: nextStatus,
           orderStatus: nextStatus === "delivered" ? "completed" : nextStatus === "shipped" ? "shipped" : nextStatus === "ready_to_ship" ? "ready_for_fulfillment" : "processing",
           updatedAt: nowIso
-        }).where(eq8(orders.id, orderId));
+        }).where(eq9(orders.id, orderId));
         if (nextStatus === "shipped" || nextStatus === "delivered") {
-          const activeRes = await tx.select().from(stockReservations).where(and6(eq8(stockReservations.orderId, orderId), eq8(stockReservations.status, "active")));
+          const activeRes = await tx.select().from(stockReservations).where(and7(eq9(stockReservations.orderId, orderId), eq9(stockReservations.status, "active")));
           if (activeRes.length > 0) {
             for (const r of activeRes) {
               await upsertBalanceAndSyncLegacyStock(tx, {
@@ -16760,7 +16677,7 @@ function registerPrompt4OperationsRoutes(app) {
                 reservedDelta: -r.quantityReserved
               });
             }
-            await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(eq8(stockReservations.orderId, orderId));
+            await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(eq9(stockReservations.orderId, orderId));
           }
         }
       });
@@ -16782,7 +16699,7 @@ function registerPrompt4OperationsRoutes(app) {
     const id = String(req.params.id ?? "");
     const nextStatus = req.body?.status ? String(req.body.status).trim() : null;
     try {
-      const rows = await db.select().from(fulfillments).where(eq8(fulfillments.id, id)).limit(1);
+      const rows = await db.select().from(fulfillments).where(eq9(fulfillments.id, id)).limit(1);
       if (rows.length === 0) return res.status(404).json({ ok: false, message: "Fulfillment not found." });
       const ful = rows[0];
       if (nextStatus && nextStatus !== ful.status && !canTransitionFulfillmentStatus(ful.status, nextStatus)) {
@@ -16803,9 +16720,9 @@ function registerPrompt4OperationsRoutes(app) {
             fulfillmentStatus: nextStatus,
             orderStatus: nextStatus === "delivered" ? "completed" : nextStatus === "shipped" ? "shipped" : nextStatus === "ready_to_ship" ? "ready_for_fulfillment" : "processing",
             updatedAt: nowIso
-          }).where(eq8(orders.id, ful.orderId));
+          }).where(eq9(orders.id, ful.orderId));
           if (nextStatus === "shipped" || nextStatus === "delivered") {
-            const activeRes = await tx.select().from(stockReservations).where(and6(eq8(stockReservations.orderId, ful.orderId), eq8(stockReservations.status, "active")));
+            const activeRes = await tx.select().from(stockReservations).where(and7(eq9(stockReservations.orderId, ful.orderId), eq9(stockReservations.status, "active")));
             for (const r of activeRes) {
               await upsertBalanceAndSyncLegacyStock(tx, {
                 productId: r.productId,
@@ -16815,11 +16732,11 @@ function registerPrompt4OperationsRoutes(app) {
               });
             }
             if (activeRes.length > 0) {
-              await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(eq8(stockReservations.orderId, ful.orderId));
+              await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(eq9(stockReservations.orderId, ful.orderId));
             }
           }
         }
-        await tx.update(fulfillments).set(updates).where(eq8(fulfillments.id, id));
+        await tx.update(fulfillments).set(updates).where(eq9(fulfillments.id, id));
       });
       return res.json({ ok: true, message: "Fulfillment updated cleanly." });
     } catch (err) {
@@ -16863,7 +16780,7 @@ function registerPrompt4OperationsRoutes(app) {
       return res.status(400).json({ ok: false, message: "Provide a clear return reason (at least 5 characters)." });
     }
     try {
-      const orderRows = await db.select().from(orders).where(eq8(orders.id, orderId)).limit(1);
+      const orderRows = await db.select().from(orders).where(eq9(orders.id, orderId)).limit(1);
       if (orderRows.length === 0) return res.status(404).json({ ok: false, message: "Order not found." });
       const order = orderRows[0];
       const isStaff = user && ["admin", "super_admin", "order_manager", "warehouse_manager"].includes(user.roleCode);
@@ -16873,10 +16790,10 @@ function registerPrompt4OperationsRoutes(app) {
       if (!["shipped", "completed"].includes(order.orderStatus)) {
         return res.status(400).json({ ok: false, message: "Returns can only be requested on shipped or completed orders." });
       }
-      const oItems = await db.select().from(orderItems).where(eq8(orderItems.orderId, orderId));
+      const oItems = await db.select().from(orderItems).where(eq9(orderItems.orderId, orderId));
       const oItemMap = new Map(oItems.map((i) => [i.id, i]));
-      const returnId = crypto13.randomUUID();
-      const returnNumber = generateOperationalCode("RET", crypto13.randomBytes(3).toString("hex"));
+      const returnId = crypto14.randomUUID();
+      const returnNumber = generateOperationalCode("RET", crypto14.randomBytes(3).toString("hex"));
       await db.transaction(async (tx) => {
         await tx.insert(returns).values({
           id: returnId,
@@ -16896,7 +16813,7 @@ function registerPrompt4OperationsRoutes(app) {
             throw new Error("Invalid return item quantity.");
           }
           await tx.insert(returnItems).values({
-            id: crypto13.randomUUID(),
+            id: crypto14.randomUUID(),
             returnId,
             orderItemId: oi.id,
             productId: oi.productId,
@@ -16905,9 +16822,9 @@ function registerPrompt4OperationsRoutes(app) {
             conditionStatus: "pending_inspection"
           });
         }
-        await tx.update(orders).set({ orderStatus: "return_requested", updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq8(orders.id, orderId));
+        await tx.update(orders).set({ orderStatus: "return_requested", updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq9(orders.id, orderId));
         await tx.insert(orderStatusHistory).values({
-          id: crypto13.randomUUID(),
+          id: crypto14.randomUUID(),
           orderId,
           fromStatus: order.orderStatus,
           toStatus: "return_requested",
@@ -16951,7 +16868,7 @@ function registerPrompt4OperationsRoutes(app) {
     const nextStatus = String(req.body?.status ?? "").trim();
     const inspectionNotes = String(req.body?.inspectionNotes ?? "").trim() || null;
     try {
-      const retRows = await db.select().from(returns).where(eq8(returns.id, id)).limit(1);
+      const retRows = await db.select().from(returns).where(eq9(returns.id, id)).limit(1);
       if (retRows.length === 0) return res.status(404).json({ ok: false, message: "Return record not found." });
       const ret = retRows[0];
       if (!canTransitionReturnStatus(ret.status, nextStatus)) {
@@ -16960,7 +16877,7 @@ function registerPrompt4OperationsRoutes(app) {
           message: `Cannot transition return from "${ret.status}" to "${nextStatus}". Warehouse inspection must precede approval.`
         });
       }
-      const rItems = await db.select().from(returnItems).where(eq8(returnItems.returnId, id));
+      const rItems = await db.select().from(returnItems).where(eq9(returnItems.returnId, id));
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       await db.transaction(async (tx) => {
         await tx.update(returns).set({
@@ -16969,7 +16886,7 @@ function registerPrompt4OperationsRoutes(app) {
           inspectedByUserId: actor.id,
           refundPrepStatus: nextStatus === "approved_restock" || nextStatus === "approved_damaged" ? "pending_finance" : ret.refundPrepStatus,
           updatedAt: nowIso
-        }).where(eq8(returns.id, id));
+        }).where(eq9(returns.id, id));
         if (nextStatus === "approved_restock") {
           for (const item of rItems) {
             const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
@@ -16978,8 +16895,9 @@ function registerPrompt4OperationsRoutes(app) {
               warehouseId: ret.warehouseId,
               availableDelta: item.quantityRequested
             });
+            const retOwner = await getWarehouseOwnerMeta(tx, ret.warehouseId);
             await tx.insert(inventoryMovements).values({
-              id: crypto13.randomUUID(),
+              id: crypto14.randomUUID(),
               productId: item.productId,
               variantId: item.variantId,
               warehouseId: ret.warehouseId,
@@ -16989,23 +16907,25 @@ function registerPrompt4OperationsRoutes(app) {
               quantityAfter: afterAvailable,
               referenceType: "return",
               referenceId: ret.id,
+              stockOwnerType: retOwner.stockOwnerType,
+              stockOwnerPartnerId: retOwner.stockOwnerPartnerId,
               reason: `Verified restock from return ${ret.returnNumber}`,
               actorUserId: actor.id
             });
             await tx.update(returnItems).set({
               quantityApprovedRestock: item.quantityRequested,
               conditionStatus: "good_restocked"
-            }).where(eq8(returnItems.id, item.id));
+            }).where(eq9(returnItems.id, item.id));
           }
-          await tx.update(orders).set({ orderStatus: "returned", updatedAt: nowIso }).where(eq8(orders.id, ret.orderId));
+          await tx.update(orders).set({ orderStatus: "returned", updatedAt: nowIso }).where(eq9(orders.id, ret.orderId));
         } else if (nextStatus === "approved_damaged") {
           for (const item of rItems) {
             await tx.update(returnItems).set({
               quantityDamaged: item.quantityRequested,
               conditionStatus: "damaged_not_restocked"
-            }).where(eq8(returnItems.id, item.id));
+            }).where(eq9(returnItems.id, item.id));
           }
-          await tx.update(orders).set({ orderStatus: "returned", updatedAt: nowIso }).where(eq8(orders.id, ret.orderId));
+          await tx.update(orders).set({ orderStatus: "returned", updatedAt: nowIso }).where(eq9(orders.id, ret.orderId));
         }
       });
       await writeAuditLog(db, actor.id, "return_inspected", "returns", id, {
@@ -17021,7 +16941,7 @@ function registerPrompt4OperationsRoutes(app) {
           `Retur ${ret.returnNumber} disetujui (${nextStatus})`
         ).catch(() => void 0);
       }
-      const retOrderRows = await db.select({ buyerUserId: orders.buyerUserId, orderNumber: orders.orderNumber }).from(orders).where(eq8(orders.id, ret.orderId)).limit(1);
+      const retOrderRows = await db.select({ buyerUserId: orders.buyerUserId, orderNumber: orders.orderNumber }).from(orders).where(eq9(orders.id, ret.orderId)).limit(1);
       const retBuyerId = retOrderRows[0]?.buyerUserId;
       const retOrderNum = retOrderRows[0]?.orderNumber ?? ret.orderId;
       if (retBuyerId) {
@@ -17048,8 +16968,8 @@ function registerPrompt4OperationsRoutes(app) {
 }
 
 // src/server/stage3Routes.ts
-import crypto14 from "node:crypto";
-import { and as and7, asc as asc7, desc as desc9, eq as eq9, gte, inArray as inArray8, isNull, sql as sql7 } from "drizzle-orm";
+import crypto15 from "node:crypto";
+import { and as and8, asc as asc7, desc as desc9, eq as eq10, gte, inArray as inArray8, isNull, sql as sql8 } from "drizzle-orm";
 function safeParseShippingSnapshot(raw) {
   if (!raw) return null;
   try {
@@ -17123,6 +17043,9 @@ async function hydrateOrders(db, orderRows) {
     totalAmount: row.totalAmount,
     currency: row.currency,
     notes: row.notes,
+    resellerPartnerId: row.resellerPartnerId ?? null,
+    fulfillmentMode: row.fulfillmentMode ?? null,
+    estimatedGrossProfit: row.estimatedGrossProfit ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     items: itemsByOrder.get(row.id) ?? [],
@@ -17154,7 +17077,7 @@ function registerStage3Routes(app) {
           cityProvince: partnerProfiles.cityProvince,
           publicAddress: partnerProfiles.publicAddress,
           operatingHours: partnerProfiles.operatingHours
-        }).from(partnerProfiles).where(eq9(partnerProfiles.verificationStatus, "approved")).orderBy(asc7(partnerProfiles.cityProvince), asc7(partnerProfiles.businessName))
+        }).from(partnerProfiles).where(eq10(partnerProfiles.verificationStatus, "approved")).orderBy(asc7(partnerProfiles.cityProvince), asc7(partnerProfiles.businessName))
       ]);
       const centralStockByProduct = {};
       const partnerStockMap = /* @__PURE__ */ new Map();
@@ -17177,7 +17100,7 @@ function registerStage3Routes(app) {
           operatingHours: "Mon\u2013Sat 08:30\u201317:00 WIB",
           stockByProductId: centralStockByProduct
         },
-        ...approvedPartners.map((p) => ({
+        ...approvedPartners.filter((p) => p.partnerTier !== "reseller").map((p) => ({
           partnerProfileId: p.id,
           locationLabel: `${p.businessName} (${p.partnerCode})`,
           cityProvince: p.cityProvince,
@@ -17205,7 +17128,7 @@ function registerStage3Routes(app) {
     const user = await resolveSessionUser(req);
     const idempotencyKey = typeof req.body?.idempotencyKey === "string" && req.body.idempotencyKey.trim() ? req.body.idempotencyKey.trim() : null;
     if (idempotencyKey) {
-      const existingOrd = await db.select().from(orders).where(eq9(orders.idempotencyKey, idempotencyKey)).limit(1);
+      const existingOrd = await db.select().from(orders).where(eq10(orders.idempotencyKey, idempotencyKey)).limit(1);
       if (existingOrd.length > 0) {
         const hydratedExisting = await hydrateOrders(db, existingOrd);
         return res.status(200).json({
@@ -17322,7 +17245,7 @@ function registerStage3Routes(app) {
           cityProvince: partnerProfiles.cityProvince,
           publicAddress: partnerProfiles.publicAddress,
           verificationStatus: partnerProfiles.verificationStatus
-        }).from(partnerProfiles).where(eq9(partnerProfiles.id, fulfillmentPartnerId)).limit(1);
+        }).from(partnerProfiles).where(eq10(partnerProfiles.id, fulfillmentPartnerId)).limit(1);
         if (partnerRows.length === 0 || partnerRows[0].verificationStatus !== "approved") {
           return res.status(400).json({
             ok: false,
@@ -17332,7 +17255,7 @@ function registerStage3Routes(app) {
         partnerRecord = partnerRows[0];
         fulfillmentLocationLabel = `${partnerRecord.businessName} (${partnerRecord.partnerCode})`;
         if (!requestedWarehouseId) {
-          const whPartner = await db.select({ id: warehouses.id }).from(warehouses).where(eq9(warehouses.partnerProfileId, fulfillmentPartnerId)).limit(1);
+          const whPartner = await db.select({ id: warehouses.id }).from(warehouses).where(eq10(warehouses.partnerProfileId, fulfillmentPartnerId)).limit(1);
           if (whPartner.length > 0) resolvedWarehouseId = whPartner[0].id;
         }
       }
@@ -17340,7 +17263,7 @@ function registerStage3Routes(app) {
       let resolvedAddressId = null;
       if (deliveryMode === "delivery") {
         if (user && shippingAddressId) {
-          const addrRows = await db.select().from(addresses).where(and7(eq9(addresses.id, shippingAddressId), eq9(addresses.userId, user.id))).limit(1);
+          const addrRows = await db.select().from(addresses).where(and8(eq10(addresses.id, shippingAddressId), eq10(addresses.userId, user.id))).limit(1);
           if (addrRows.length === 0) {
             return res.status(400).json({
               ok: false,
@@ -17385,8 +17308,8 @@ function registerStage3Routes(app) {
           postalCode: null
         };
       }
-      const orderId = crypto14.randomUUID();
-      const orderNumber = generateOrderNumber(/* @__PURE__ */ new Date(), crypto14.randomBytes(3).toString("hex"));
+      const orderId = crypto15.randomUUID();
+      const orderNumber = generateOrderNumber(/* @__PURE__ */ new Date(), crypto15.randomBytes(3).toString("hex"));
       const initialOrderStatus = paymentMethod === "cod" ? "confirmed" : "pending_payment";
       const orderChannel = deliveryMode === "pickup" ? "hub_pickup" : user?.partnerProfile ? "partner_reseller" : user ? "member_direct" : "guest_direct";
       await db.transaction(async (tx) => {
@@ -17415,37 +17338,37 @@ function registerStage3Routes(app) {
           notes
         });
         for (const line of pricedLines) {
-          const stockWhere = fulfillmentPartnerId ? and7(
-            eq9(inventoryStocks.productId, line.productId),
-            eq9(inventoryStocks.partnerProfileId, fulfillmentPartnerId),
+          const stockWhere = fulfillmentPartnerId ? and8(
+            eq10(inventoryStocks.productId, line.productId),
+            eq10(inventoryStocks.partnerProfileId, fulfillmentPartnerId),
             gte(inventoryStocks.quantityAvailable, line.quantity)
-          ) : and7(
-            eq9(inventoryStocks.productId, line.productId),
+          ) : and8(
+            eq10(inventoryStocks.productId, line.productId),
             isNull(inventoryStocks.partnerProfileId),
             gte(inventoryStocks.quantityAvailable, line.quantity)
           );
           const updateResult = await tx.update(inventoryStocks).set({
-            quantityAvailable: sql7`${inventoryStocks.quantityAvailable} - ${line.quantity}`,
-            quantityReserved: sql7`${inventoryStocks.quantityReserved} + ${line.quantity}`,
+            quantityAvailable: sql8`${inventoryStocks.quantityAvailable} - ${line.quantity}`,
+            quantityReserved: sql8`${inventoryStocks.quantityReserved} + ${line.quantity}`,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString()
           }).where(stockWhere);
           const variantKey = line.variantId || "__BASE__";
           const existingBalRows = await tx.select({ id: inventoryBalances.id }).from(inventoryBalances).where(
-            and7(
-              eq9(inventoryBalances.productId, line.productId),
-              eq9(inventoryBalances.variantKey, variantKey),
-              eq9(inventoryBalances.warehouseId, resolvedWarehouseId)
+            and8(
+              eq10(inventoryBalances.productId, line.productId),
+              eq10(inventoryBalances.variantKey, variantKey),
+              eq10(inventoryBalances.warehouseId, resolvedWarehouseId)
             )
           ).limit(1);
-          const balWhere = and7(
-            eq9(inventoryBalances.productId, line.productId),
-            eq9(inventoryBalances.variantKey, variantKey),
-            eq9(inventoryBalances.warehouseId, resolvedWarehouseId),
+          const balWhere = and8(
+            eq10(inventoryBalances.productId, line.productId),
+            eq10(inventoryBalances.variantKey, variantKey),
+            eq10(inventoryBalances.warehouseId, resolvedWarehouseId),
             gte(inventoryBalances.quantityAvailable, line.quantity)
           );
           const balRes = await tx.update(inventoryBalances).set({
-            quantityAvailable: sql7`${inventoryBalances.quantityAvailable} - ${line.quantity}`,
-            quantityReserved: sql7`${inventoryBalances.quantityReserved} + ${line.quantity}`,
+            quantityAvailable: sql8`${inventoryBalances.quantityAvailable} - ${line.quantity}`,
+            quantityReserved: sql8`${inventoryBalances.quantityReserved} + ${line.quantity}`,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString()
           }).where(balWhere);
           if (existingBalRows.length > 0 && balRes.rowsAffected === 0 || updateResult.rowsAffected === 0 && balRes.rowsAffected === 0) {
@@ -17454,7 +17377,7 @@ function registerStage3Routes(app) {
             );
           }
           await tx.insert(stockReservations).values({
-            id: crypto14.randomUUID(),
+            id: crypto15.randomUUID(),
             orderId,
             warehouseId: resolvedWarehouseId,
             productId: line.productId,
@@ -17464,7 +17387,7 @@ function registerStage3Routes(app) {
           });
         }
         await tx.insert(orderStatusHistory).values({
-          id: crypto14.randomUUID(),
+          id: crypto15.randomUUID(),
           orderId,
           fromStatus: null,
           toStatus: initialOrderStatus,
@@ -17473,7 +17396,7 @@ function registerStage3Routes(app) {
         });
         for (const line of pricedLines) {
           await tx.insert(orderItems).values({
-            id: crypto14.randomUUID(),
+            id: crypto15.randomUUID(),
             orderId,
             productId: line.productId,
             variantId: line.variantId,
@@ -17486,7 +17409,7 @@ function registerStage3Routes(app) {
           });
         }
         await tx.insert(payments).values({
-          id: crypto14.randomUUID(),
+          id: crypto15.randomUUID(),
           orderId,
           paymentMethod,
           paymentReference: null,
@@ -17535,7 +17458,7 @@ function registerStage3Routes(app) {
         });
       }
       if (fulfillmentPartnerId) {
-        const partnerOwners = await db.select({ userId: partnerProfiles.userId }).from(partnerProfiles).where(eq9(partnerProfiles.id, fulfillmentPartnerId)).limit(1);
+        const partnerOwners = await db.select({ userId: partnerProfiles.userId }).from(partnerProfiles).where(eq10(partnerProfiles.id, fulfillmentPartnerId)).limit(1);
         const partnerUserId = partnerOwners[0]?.userId;
         if (partnerUserId && partnerUserId !== user?.id) {
           await createAndQueueBusinessNotification(db, {
@@ -17559,7 +17482,7 @@ function registerStage3Routes(app) {
           });
         }
       }
-      const createdRows = await db.select().from(orders).where(eq9(orders.id, orderId)).limit(1);
+      const createdRows = await db.select().from(orders).where(eq10(orders.id, orderId)).limit(1);
       const hydrated = await hydrateOrders(db, createdRows);
       return res.status(201).json({
         ok: true,
@@ -17618,7 +17541,7 @@ function registerStage3Routes(app) {
         notes: orders.notes,
         createdAt: orders.createdAt,
         updatedAt: orders.updatedAt
-      }).from(orders).leftJoin(users, eq9(orders.buyerUserId, users.id)).where(sql7`upper(${orders.orderNumber}) = ${orderNumber}`).limit(1);
+      }).from(orders).leftJoin(users, eq10(orders.buyerUserId, users.id)).where(sql8`upper(${orders.orderNumber}) = ${orderNumber}`).limit(1);
       if (foundRows.length === 0) {
         return res.status(404).json({
           ok: false,
@@ -17688,7 +17611,7 @@ function registerStage3Routes(app) {
         notes: orders.notes,
         createdAt: orders.createdAt,
         updatedAt: orders.updatedAt
-      }).from(orders).leftJoin(users, eq9(orders.buyerUserId, users.id)).where(eq9(orders.buyerUserId, user.id)).orderBy(desc9(orders.createdAt));
+      }).from(orders).leftJoin(users, eq10(orders.buyerUserId, users.id)).where(eq10(orders.buyerUserId, user.id)).orderBy(desc9(orders.createdAt));
       const hydrated = await hydrateOrders(db, orderRows);
       return res.json({ items: hydrated });
     } catch (err) {
@@ -17730,7 +17653,7 @@ function registerStage3Routes(app) {
         notes: orders.notes,
         createdAt: orders.createdAt,
         updatedAt: orders.updatedAt
-      }).from(orders).leftJoin(users, eq9(orders.buyerUserId, users.id)).where(and7(eq9(orders.id, orderId), eq9(orders.buyerUserId, user.id))).limit(1);
+      }).from(orders).leftJoin(users, eq10(orders.buyerUserId, users.id)).where(and8(eq10(orders.id, orderId), eq10(orders.buyerUserId, user.id))).limit(1);
       if (orderRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Order not found." });
       }
@@ -17755,7 +17678,7 @@ function registerStage3Routes(app) {
       });
     }
     try {
-      const orderRows = await db.select().from(orders).where(and7(eq9(orders.id, orderId), eq9(orders.buyerUserId, user.id))).limit(1);
+      const orderRows = await db.select().from(orders).where(and8(eq10(orders.id, orderId), eq10(orders.buyerUserId, user.id))).limit(1);
       if (orderRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Order not found." });
       }
@@ -17769,7 +17692,7 @@ function registerStage3Routes(app) {
       await db.update(payments).set({
         paymentReference,
         paymentStatus: "pending_verification"
-      }).where(eq9(payments.orderId, orderId));
+      }).where(eq10(payments.orderId, orderId));
       await writeAuditLog(db, user.id, "payment_reference_submitted", "payments", orderId, {
         orderNumber: order.orderNumber,
         paymentReference
@@ -17812,7 +17735,7 @@ function registerStage3Routes(app) {
     const user = req.authUser;
     const orderId = String(req.params.id ?? "");
     try {
-      const orderRows = await db.select().from(orders).where(and7(eq9(orders.id, orderId), eq9(orders.buyerUserId, user.id))).limit(1);
+      const orderRows = await db.select().from(orders).where(and8(eq10(orders.id, orderId), eq10(orders.buyerUserId, user.id))).limit(1);
       if (orderRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Order not found." });
       }
@@ -17823,11 +17746,11 @@ function registerStage3Routes(app) {
           message: "Orders already confirmed or in processing can no longer be self-cancelled."
         });
       }
-      const items = await db.select().from(orderItems).where(eq9(orderItems.orderId, orderId));
+      const items = await db.select().from(orderItems).where(eq10(orderItems.orderId, orderId));
       await db.transaction(async (tx) => {
-        await tx.update(orders).set({ orderStatus: "cancelled", updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq9(orders.id, orderId));
+        await tx.update(orders).set({ orderStatus: "cancelled", updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq10(orders.id, orderId));
         await tx.insert(orderStatusHistory).values({
-          id: crypto14.randomUUID(),
+          id: crypto15.randomUUID(),
           orderId,
           fromStatus: order.orderStatus,
           toStatus: "cancelled",
@@ -17835,20 +17758,14 @@ function registerStage3Routes(app) {
           reason: "Cancelled by buyer via Order Tracking"
         });
         if (isStockReservedStatus(order.orderStatus)) {
-          for (const item of items) {
-            const stockWhere = order.fulfillmentPartnerId ? and7(
-              eq9(inventoryStocks.productId, item.productId),
-              eq9(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
-            ) : and7(
-              eq9(inventoryStocks.productId, item.productId),
-              isNull(inventoryStocks.partnerProfileId)
-            );
-            await tx.update(inventoryStocks).set({
-              quantityAvailable: sql7`${inventoryStocks.quantityAvailable} + ${item.quantity}`,
-              quantityReserved: sql7`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
-              updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-            }).where(stockWhere);
-          }
+          await releaseOrderStockReservationsTx(tx, {
+            orderId,
+            orderNumber: order.orderNumber,
+            fallbackWarehouseId: order.warehouseId || "wh-main-central",
+            items,
+            actorUserId: user.id,
+            reason: `Cancelled by buyer via Order Tracking (${order.orderNumber})`
+          });
         }
       });
       await writeAuditLog(db, user.id, "order_cancelled_by_buyer", "orders", orderId, {
@@ -17878,7 +17795,7 @@ function registerStage3Routes(app) {
         }
       });
       if (order.fulfillmentPartnerId) {
-        const partnerOwners = await db.select({ userId: partnerProfiles.userId }).from(partnerProfiles).where(eq9(partnerProfiles.id, order.fulfillmentPartnerId)).limit(1);
+        const partnerOwners = await db.select({ userId: partnerProfiles.userId }).from(partnerProfiles).where(eq10(partnerProfiles.id, order.fulfillmentPartnerId)).limit(1);
         const partnerUserId = partnerOwners[0]?.userId;
         if (partnerUserId && partnerUserId !== user.id) {
           await createAndQueueBusinessNotification(db, {
@@ -17936,8 +17853,8 @@ function registerStage3Routes(app) {
         notes: orders.notes,
         createdAt: orders.createdAt,
         updatedAt: orders.updatedAt
-      }).from(orders).leftJoin(users, eq9(orders.buyerUserId, users.id));
-      const orderRows = isAdmin ? await baseQuery.orderBy(desc9(orders.createdAt)) : await baseQuery.where(eq9(orders.fulfillmentPartnerId, partnerId)).orderBy(desc9(orders.createdAt));
+      }).from(orders).leftJoin(users, eq10(orders.buyerUserId, users.id));
+      const orderRows = isAdmin ? await baseQuery.orderBy(desc9(orders.createdAt)) : await baseQuery.where(eq10(orders.fulfillmentPartnerId, partnerId)).orderBy(desc9(orders.createdAt));
       const hydrated = await hydrateOrders(db, orderRows);
       return res.json({ items: hydrated });
     } catch (err) {
@@ -17959,7 +17876,7 @@ function registerStage3Routes(app) {
     const isAdmin = isAdminRole(user.roleCode);
     const partnerId = user.partnerProfile && user.partnerProfile.verificationStatus === "approved" ? user.partnerProfile.id : null;
     try {
-      const orderRows = await db.select().from(orders).where(eq9(orders.id, orderId)).limit(1);
+      const orderRows = await db.select().from(orders).where(eq10(orders.id, orderId)).limit(1);
       if (orderRows.length === 0) {
         return res.status(404).json({ ok: false, message: "Order not found." });
       }
@@ -17986,43 +17903,29 @@ function registerStage3Routes(app) {
       if (nextPaymentStatus && !["unpaid", "pending_verification", "paid", "failed", "refunded"].includes(nextPaymentStatus)) {
         return res.status(400).json({ ok: false, message: "Invalid payment status." });
       }
-      const items = await db.select().from(orderItems).where(eq9(orderItems.orderId, orderId));
+      const items = await db.select().from(orderItems).where(eq10(orderItems.orderId, orderId));
       await db.transaction(async (tx) => {
         if (nextOrderStatus && nextOrderStatus !== currentStatus) {
           await tx.update(orders).set({
             orderStatus: nextOrderStatus,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-          }).where(eq9(orders.id, orderId));
+          }).where(eq10(orders.id, orderId));
           const wasReserved = isStockReservedStatus(currentStatus);
           if (wasReserved && nextOrderStatus === "cancelled") {
-            for (const item of items) {
-              const stockWhere = order.fulfillmentPartnerId ? and7(
-                eq9(inventoryStocks.productId, item.productId),
-                eq9(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
-              ) : and7(
-                eq9(inventoryStocks.productId, item.productId),
-                isNull(inventoryStocks.partnerProfileId)
-              );
-              await tx.update(inventoryStocks).set({
-                quantityAvailable: sql7`${inventoryStocks.quantityAvailable} + ${item.quantity}`,
-                quantityReserved: sql7`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
-                updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-              }).where(stockWhere);
-            }
+            await releaseOrderStockReservationsTx(tx, {
+              orderId,
+              orderNumber: order.orderNumber,
+              fallbackWarehouseId: order.warehouseId || "wh-main-central",
+              items,
+              actorUserId: user.id,
+              reason: `Cancelled via Fulfillment Manager (${order.orderNumber})`
+            });
           } else if (wasReserved && isStockCommittedStatus(nextOrderStatus)) {
-            for (const item of items) {
-              const stockWhere = order.fulfillmentPartnerId ? and7(
-                eq9(inventoryStocks.productId, item.productId),
-                eq9(inventoryStocks.partnerProfileId, order.fulfillmentPartnerId)
-              ) : and7(
-                eq9(inventoryStocks.productId, item.productId),
-                isNull(inventoryStocks.partnerProfileId)
-              );
-              await tx.update(inventoryStocks).set({
-                quantityReserved: sql7`MAX(0, ${inventoryStocks.quantityReserved} - ${item.quantity})`,
-                updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-              }).where(stockWhere);
-            }
+            await commitOrderStockReservationsTx(tx, {
+              orderId,
+              fallbackWarehouseId: order.warehouseId || "wh-main-central",
+              items
+            });
           }
         }
         if (nextPaymentStatus) {
@@ -18033,7 +17936,7 @@ function registerStage3Routes(app) {
             paymentUpdates.paidAt = (/* @__PURE__ */ new Date()).toISOString();
             paymentUpdates.amountPaid = order.totalAmount;
           }
-          await tx.update(payments).set(paymentUpdates).where(eq9(payments.orderId, orderId));
+          await tx.update(payments).set(paymentUpdates).where(eq10(payments.orderId, orderId));
         }
       });
       await writeAuditLog(db, user.id, "order_fulfillment_updated", "orders", orderId, {
@@ -18123,14 +18026,14 @@ function registerStage3Routes(app) {
 }
 
 // src/server/wishlistRoutes.ts
-import crypto15 from "node:crypto";
-import { and as and8, desc as desc10, eq as eq10, inArray as inArray9, isNull as isNull2 } from "drizzle-orm";
+import crypto16 from "node:crypto";
+import { and as and9, desc as desc10, eq as eq11, inArray as inArray9, isNull as isNull2 } from "drizzle-orm";
 function registerWishlistRoutes(app) {
   app.get("/api/wishlist", requireAuth, async (req, res) => {
     const db = getDb();
     const user = req.authUser;
     try {
-      const savedRows = await db.select().from(wishlistItems).where(eq10(wishlistItems.userId, user.id)).orderBy(desc10(wishlistItems.createdAt));
+      const savedRows = await db.select().from(wishlistItems).where(eq11(wishlistItems.userId, user.id)).orderBy(desc10(wishlistItems.createdAt));
       if (savedRows.length === 0) {
         return res.json({ ok: true, items: [] });
       }
@@ -18141,7 +18044,7 @@ function registerWishlistRoutes(app) {
         db.select().from(productVariants).where(inArray9(productVariants.productId, productIds)),
         db.select().from(productPrices).where(inArray9(productPrices.productId, productIds)),
         db.select().from(inventoryBalances).where(inArray9(inventoryBalances.productId, productIds)),
-        db.select().from(inventoryStocks).where(and8(inArray9(inventoryStocks.productId, productIds), isNull2(inventoryStocks.partnerProfileId)))
+        db.select().from(inventoryStocks).where(and9(inArray9(inventoryStocks.productId, productIds), isNull2(inventoryStocks.partnerProfileId)))
       ]);
       const productMap = new Map(prodRows.map((p) => [p.id, p]));
       const categoryMap = new Map(catRows.map((c) => [c.id, c.name]));
@@ -18230,13 +18133,13 @@ function registerWishlistRoutes(app) {
         return res.status(400).json({ ok: false, message: "Product ID is required." });
       }
       try {
-        const prodRows = await db.select({ id: products.id, name: products.name, status: products.status }).from(products).where(eq10(products.id, productId)).limit(1);
+        const prodRows = await db.select({ id: products.id, name: products.name, status: products.status }).from(products).where(eq11(products.id, productId)).limit(1);
         if (prodRows.length === 0) {
           return res.status(404).json({ ok: false, message: "Product not found." });
         }
         let variantId = null;
         if (rawVariantId) {
-          const varRows = await db.select({ id: productVariants.id }).from(productVariants).where(and8(eq10(productVariants.id, rawVariantId), eq10(productVariants.productId, productId))).limit(1);
+          const varRows = await db.select({ id: productVariants.id }).from(productVariants).where(and9(eq11(productVariants.id, rawVariantId), eq11(productVariants.productId, productId))).limit(1);
           if (varRows.length === 0) {
             return res.status(400).json({
               ok: false,
@@ -18247,10 +18150,10 @@ function registerWishlistRoutes(app) {
         }
         const variantKey = variantId ?? "__BASE__";
         const existing = await db.select({ id: wishlistItems.id, createdAt: wishlistItems.createdAt }).from(wishlistItems).where(
-          and8(
-            eq10(wishlistItems.userId, user.id),
-            eq10(wishlistItems.productId, productId),
-            eq10(wishlistItems.variantKey, variantKey)
+          and9(
+            eq11(wishlistItems.userId, user.id),
+            eq11(wishlistItems.productId, productId),
+            eq11(wishlistItems.variantKey, variantKey)
           )
         ).limit(1);
         if (existing.length > 0) {
@@ -18263,7 +18166,7 @@ function registerWishlistRoutes(app) {
             message: `${prodRows[0].name} is already in your saved wishlist.`
           });
         }
-        const id = crypto15.randomUUID();
+        const id = crypto16.randomUUID();
         await db.insert(wishlistItems).values({
           id,
           userId: user.id,
@@ -18304,14 +18207,14 @@ function registerWishlistRoutes(app) {
         return res.status(400).json({ ok: false, message: "Product ID is required." });
       }
       try {
-        const whereCondition = removeAllVariants ? and8(eq10(wishlistItems.userId, user.id), eq10(wishlistItems.productId, productId)) : variantId ? and8(
-          eq10(wishlistItems.userId, user.id),
-          eq10(wishlistItems.productId, productId),
-          eq10(wishlistItems.variantKey, variantId)
-        ) : and8(
-          eq10(wishlistItems.userId, user.id),
-          eq10(wishlistItems.productId, productId),
-          eq10(wishlistItems.variantKey, "__BASE__")
+        const whereCondition = removeAllVariants ? and9(eq11(wishlistItems.userId, user.id), eq11(wishlistItems.productId, productId)) : variantId ? and9(
+          eq11(wishlistItems.userId, user.id),
+          eq11(wishlistItems.productId, productId),
+          eq11(wishlistItems.variantKey, variantId)
+        ) : and9(
+          eq11(wishlistItems.userId, user.id),
+          eq11(wishlistItems.productId, productId),
+          eq11(wishlistItems.variantKey, "__BASE__")
         );
         const result = await db.delete(wishlistItems).where(whereCondition);
         await writeAuditLog(db, user.id, "wishlist_item_removed", "wishlist_items", productId, {
@@ -18334,8 +18237,8 @@ function registerWishlistRoutes(app) {
 }
 
 // src/server/prompt7BiRoutes.ts
-import crypto16 from "node:crypto";
-import { desc as desc11, eq as eq11 } from "drizzle-orm";
+import crypto17 from "node:crypto";
+import { desc as desc11, eq as eq12 } from "drizzle-orm";
 
 // src/shared/businessIntelligence.ts
 var ASIA_JAKARTA_TZ = "Asia/Jakarta";
@@ -20687,7 +20590,7 @@ ${xrefOffset}
 // src/server/prompt7BiRoutes.ts
 function genCode(prefix) {
   const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10).replace(/-/g, "");
-  const rand = crypto16.randomBytes(3).toString("hex").toUpperCase();
+  const rand = crypto17.randomBytes(3).toString("hex").toUpperCase();
   return `${prefix}-${day}-${rand}`;
 }
 async function safeSelect(fn) {
@@ -20737,7 +20640,7 @@ async function loadBiDatasetBundle(db) {
         accountStatus: users.accountStatus,
         referredByMemberId: users.referredByMemberId,
         createdAt: users.createdAt
-      }).from(users).innerJoin(roles, eq11(users.roleId, roles.id)).orderBy(desc11(users.createdAt))
+      }).from(users).innerJoin(roles, eq12(users.roleId, roles.id)).orderBy(desc11(users.createdAt))
     ),
     safeSelect(() => db.select().from(partnerProfiles).orderBy(desc11(partnerProfiles.createdAt))),
     safeSelect(() => db.select().from(partnerApplications).orderBy(desc11(partnerApplications.createdAt))),
@@ -21475,7 +21378,7 @@ function registerPrompt7BiRoutes(app) {
         const varianceAmount = Math.abs(
           exec.ledgerDerivedWalletTotalAvailable - walletReportedAvailable
         );
-        const recId = crypto16.randomUUID();
+        const recId = crypto17.randomUUID();
         const recNum = genCode("REC");
         const mismatchCount = detection.discrepancyCount + detection.unmatchedCount;
         await db.insert(financialReconciliation).values({
@@ -21519,7 +21422,7 @@ function registerPrompt7BiRoutes(app) {
                 nominalAmount: f.nominalAmount,
                 detailsJson: JSON.stringify(f.details),
                 updatedAt: nowIso
-              }).where(eq11(reconciliationFindings.id, existing.id));
+              }).where(eq12(reconciliationFindings.id, existing.id));
             } else {
               await db.update(reconciliationFindings).set({
                 reconciliationId: recId,
@@ -21529,11 +21432,11 @@ function registerPrompt7BiRoutes(app) {
                 inspectionStatus: f.inspectionStatus,
                 detailsJson: JSON.stringify(f.details),
                 updatedAt: nowIso
-              }).where(eq11(reconciliationFindings.id, existing.id));
+              }).where(eq12(reconciliationFindings.id, existing.id));
             }
             updatedCount += 1;
           } else {
-            const fid = crypto16.randomUUID();
+            const fid = crypto17.randomUUID();
             await db.insert(reconciliationFindings).values({
               id: fid,
               findingNumber: genCode("FND"),
@@ -21557,7 +21460,7 @@ function registerPrompt7BiRoutes(app) {
               detailsJson: JSON.stringify(f.details)
             });
             await db.insert(reconciliationFindingHistory).values({
-              id: crypto16.randomUUID(),
+              id: crypto17.randomUUID(),
               findingId: fid,
               fromStatus: null,
               toStatus: f.inspectionStatus,
@@ -21646,7 +21549,7 @@ function registerPrompt7BiRoutes(app) {
         });
       }
       try {
-        const existingRows = await db.select().from(reconciliationFindings).where(eq11(reconciliationFindings.id, findingId)).limit(1);
+        const existingRows = await db.select().from(reconciliationFindings).where(eq12(reconciliationFindings.id, findingId)).limit(1);
         if (existingRows.length === 0) {
           return res.status(404).json({ ok: false, message: "Temuan rekonsiliasi tidak ditemukan." });
         }
@@ -21658,9 +21561,9 @@ function registerPrompt7BiRoutes(app) {
           inspectedByUserId: user.id,
           inspectedAt: nowIso,
           updatedAt: nowIso
-        }).where(eq11(reconciliationFindings.id, findingId));
+        }).where(eq12(reconciliationFindings.id, findingId));
         await db.insert(reconciliationFindingHistory).values({
-          id: crypto16.randomUUID(),
+          id: crypto17.randomUUID(),
           findingId,
           fromStatus: existing.inspectionStatus,
           toStatus: nextStatus,
@@ -21903,9 +21806,9 @@ function registerPrompt7BiRoutes(app) {
 }
 
 // src/server/prompt8CommRoutes.ts
-import crypto17 from "node:crypto";
+import crypto18 from "node:crypto";
 import express2 from "express";
-import { and as and10, desc as desc12, eq as eq12, sql as sql8 } from "drizzle-orm";
+import { and as and11, desc as desc12, eq as eq13, sql as sql9 } from "drizzle-orm";
 var webhookRateLimiter = new SlidingWindowRateLimiter(120, 60 * 1e3);
 var bulkSendRateLimiter = new SlidingWindowRateLimiter(10, 5 * 60 * 1e3);
 var mediaUploadRateLimiter = new SlidingWindowRateLimiter(30, 5 * 60 * 1e3);
@@ -21934,10 +21837,10 @@ function registerPrompt8CommRoutes(app, options) {
     const db = getDb();
     const user = req.authUser;
     try {
-      const rows = await db.select({ cnt: sql8`COUNT(*)` }).from(notifications).where(
-        and10(
-          eq12(notifications.recipientUserId, user.id),
-          eq12(notifications.isRead, false)
+      const rows = await db.select({ cnt: sql9`COUNT(*)` }).from(notifications).where(
+        and11(
+          eq13(notifications.recipientUserId, user.id),
+          eq13(notifications.isRead, false)
         )
       );
       return res.json({
@@ -21962,7 +21865,7 @@ function registerPrompt8CommRoutes(app, options) {
     const dateTo = String(req.query.dateTo ?? "").trim();
     const { page, pageSize, offset } = parsePagination2(req.query);
     try {
-      const allUserRows = await db.select().from(notifications).where(eq12(notifications.recipientUserId, user.id)).orderBy(desc12(notifications.createdAt));
+      const allUserRows = await db.select().from(notifications).where(eq13(notifications.recipientUserId, user.id)).orderBy(desc12(notifications.createdAt));
       const unreadCount = allUserRows.filter((r) => !r.isRead).length;
       const filtered = allUserRows.filter((r) => {
         if (statusFilter === "unread" && r.isRead) return false;
@@ -22001,7 +21904,7 @@ function registerPrompt8CommRoutes(app, options) {
       const id = String(req.params.id ?? "").trim();
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       try {
-        const updated = await db.update(notifications).set({ isRead: true, readAt: nowIso, updatedAt: nowIso }).where(and10(eq12(notifications.id, id), eq12(notifications.recipientUserId, user.id))).returning({ id: notifications.id, relatedRecordId: notifications.relatedRecordId });
+        const updated = await db.update(notifications).set({ isRead: true, readAt: nowIso, updatedAt: nowIso }).where(and11(eq13(notifications.id, id), eq13(notifications.recipientUserId, user.id))).returning({ id: notifications.id, relatedRecordId: notifications.relatedRecordId });
         if (updated.length === 0) {
           return res.status(404).json({
             ok: false,
@@ -22009,9 +21912,9 @@ function registerPrompt8CommRoutes(app, options) {
           });
         }
         await db.update(notificationRecipients).set({ isRead: true, readAt: nowIso }).where(
-          and10(
-            eq12(notificationRecipients.notificationId, id),
-            eq12(notificationRecipients.recipientUserId, user.id)
+          and11(
+            eq13(notificationRecipients.notificationId, id),
+            eq13(notificationRecipients.recipientUserId, user.id)
           )
         ).catch(() => void 0);
         return res.json({ ok: true, id, isRead: true, readAt: nowIso });
@@ -22033,7 +21936,7 @@ function registerPrompt8CommRoutes(app, options) {
       const id = String(req.params.id ?? "").trim();
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       try {
-        const updated = await db.update(notifications).set({ isRead: false, readAt: null, updatedAt: nowIso }).where(and10(eq12(notifications.id, id), eq12(notifications.recipientUserId, user.id))).returning({ id: notifications.id });
+        const updated = await db.update(notifications).set({ isRead: false, readAt: null, updatedAt: nowIso }).where(and11(eq13(notifications.id, id), eq13(notifications.recipientUserId, user.id))).returning({ id: notifications.id });
         if (updated.length === 0) {
           return res.status(404).json({
             ok: false,
@@ -22041,9 +21944,9 @@ function registerPrompt8CommRoutes(app, options) {
           });
         }
         await db.update(notificationRecipients).set({ isRead: false, readAt: null }).where(
-          and10(
-            eq12(notificationRecipients.notificationId, id),
-            eq12(notificationRecipients.recipientUserId, user.id)
+          and11(
+            eq13(notificationRecipients.notificationId, id),
+            eq13(notificationRecipients.recipientUserId, user.id)
           )
         ).catch(() => void 0);
         return res.json({ ok: true, id, isRead: false, readAt: null });
@@ -22064,11 +21967,11 @@ function registerPrompt8CommRoutes(app, options) {
       const user = req.authUser;
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       try {
-        const updated = await db.update(notifications).set({ isRead: true, readAt: nowIso, updatedAt: nowIso }).where(and10(eq12(notifications.recipientUserId, user.id), eq12(notifications.isRead, false))).returning({ id: notifications.id });
+        const updated = await db.update(notifications).set({ isRead: true, readAt: nowIso, updatedAt: nowIso }).where(and11(eq13(notifications.recipientUserId, user.id), eq13(notifications.isRead, false))).returning({ id: notifications.id });
         await db.update(notificationRecipients).set({ isRead: true, readAt: nowIso }).where(
-          and10(
-            eq12(notificationRecipients.recipientUserId, user.id),
-            eq12(notificationRecipients.isRead, false)
+          and11(
+            eq13(notificationRecipients.recipientUserId, user.id),
+            eq13(notificationRecipients.isRead, false)
           )
         ).catch(() => void 0);
         return res.json({ ok: true, updatedCount: updated.length });
@@ -22093,7 +21996,7 @@ function registerPrompt8CommRoutes(app, options) {
           status: communicationConsents.status,
           source: communicationConsents.source,
           recordedAt: communicationConsents.recordedAt
-        }).from(communicationConsents).where(eq12(communicationConsents.userId, user.id)).orderBy(desc12(communicationConsents.recordedAt)).limit(15)
+        }).from(communicationConsents).where(eq13(communicationConsents.userId, user.id)).orderBy(desc12(communicationConsents.recordedAt)).limit(15)
       ]);
       return res.json({
         ok: true,
@@ -22133,12 +22036,12 @@ function registerPrompt8CommRoutes(app, options) {
           securityEnabled: req.body?.securityEnabled !== void 0 ? Boolean(req.body.securityEnabled) : current.preferences.securityEnabled,
           marketingEnabled: req.body?.marketingEnabled !== void 0 ? Boolean(req.body.marketingEnabled) : current.preferences.marketingEnabled
         };
-        const existingPrefRows = await db.select({ id: notificationPreferences.id }).from(notificationPreferences).where(eq12(notificationPreferences.userId, user.id)).limit(1);
+        const existingPrefRows = await db.select({ id: notificationPreferences.id }).from(notificationPreferences).where(eq13(notificationPreferences.userId, user.id)).limit(1);
         if (existingPrefRows.length > 0) {
-          await db.update(notificationPreferences).set({ ...nextPrefs, updatedAt: nowIso }).where(eq12(notificationPreferences.userId, user.id));
+          await db.update(notificationPreferences).set({ ...nextPrefs, updatedAt: nowIso }).where(eq13(notificationPreferences.userId, user.id));
         } else {
           await db.insert(notificationPreferences).values({
-            id: crypto17.randomUUID(),
+            id: crypto18.randomUUID(),
             userId: user.id,
             ...nextPrefs,
             updatedAt: nowIso
@@ -22148,7 +22051,7 @@ function registerPrompt8CommRoutes(app, options) {
         const userAgent = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null;
         if (typeof req.body?.whatsappOptInConsent === "boolean" && req.body.whatsappOptInConsent !== current.whatsappOptInConsent) {
           await db.insert(communicationConsents).values({
-            id: crypto17.randomUUID(),
+            id: crypto18.randomUUID(),
             userId: user.id,
             channel: "whatsapp",
             consentType: "transactional",
@@ -22161,7 +22064,7 @@ function registerPrompt8CommRoutes(app, options) {
         }
         if (typeof req.body?.marketingEmailOptInConsent === "boolean" && req.body.marketingEmailOptInConsent !== current.marketingEmailOptInConsent) {
           await db.insert(communicationConsents).values({
-            id: crypto17.randomUUID(),
+            id: crypto18.randomUUID(),
             userId: user.id,
             channel: "email",
             consentType: "marketing",
@@ -22215,7 +22118,7 @@ function registerPrompt8CommRoutes(app, options) {
     const db = getDb();
     const user = req.authUser;
     try {
-      const items = await db.select().from(mediaAssets).where(eq12(mediaAssets.ownerUserId, user.id)).orderBy(desc12(mediaAssets.createdAt)).limit(50);
+      const items = await db.select().from(mediaAssets).where(eq13(mediaAssets.ownerUserId, user.id)).orderBy(desc12(mediaAssets.createdAt)).limit(50);
       return res.json({ ok: true, items });
     } catch (err) {
       return res.status(500).json({
@@ -22303,7 +22206,7 @@ function registerPrompt8CommRoutes(app, options) {
     }
     const tokenBuf = Buffer.from(token, "utf8");
     const expectedBuf = Buffer.from(expectedToken, "utf8");
-    if (tokenBuf.length !== expectedBuf.length || !crypto17.timingSafeEqual(tokenBuf, expectedBuf)) {
+    if (tokenBuf.length !== expectedBuf.length || !crypto18.timingSafeEqual(tokenBuf, expectedBuf)) {
       return res.status(403).send("Invalid verify token.");
     }
     return res.status(200).type("text/plain").send(challenge);
@@ -22386,9 +22289,9 @@ function registerPrompt8CommRoutes(app, options) {
               if (!providerMsgId || !mappedStatus) continue;
               const idemKey = `wa_status:${providerMsgId}:${mappedStatus}`;
               const existingEv = await db.select({ id: webhookEvents.id }).from(webhookEvents).where(
-                and10(
-                  eq12(webhookEvents.provider, "whatsapp_cloud_api"),
-                  eq12(webhookEvents.externalEventId, idemKey)
+                and11(
+                  eq13(webhookEvents.provider, "whatsapp_cloud_api"),
+                  eq13(webhookEvents.externalEventId, idemKey)
                 )
               ).limit(1);
               if (existingEv.length > 0) {
@@ -22401,18 +22304,18 @@ function registerPrompt8CommRoutes(app, options) {
                 timestamp: st?.timestamp ?? null
               });
               await db.insert(webhookEvents).values({
-                id: crypto17.randomUUID(),
+                id: crypto18.randomUUID(),
                 provider: "whatsapp_cloud_api",
                 externalEventId: idemKey,
                 signatureVerified: true,
-                payloadHash: crypto17.createHash("sha256").update(summaryJson).digest("hex"),
+                payloadHash: crypto18.createHash("sha256").update(summaryJson).digest("hex"),
                 eventTimestamp: st?.timestamp ? String(st.timestamp) : null,
                 processingStatus: "processed",
                 relatedMessageId: providerMsgId,
                 rawSummaryJson: summaryJson,
                 receivedAt: nowIso
               });
-              const queueRows = await db.select().from(notificationQueue).where(eq12(notificationQueue.providerMessageId, providerMsgId)).limit(1);
+              const queueRows = await db.select().from(notificationQueue).where(eq13(notificationQueue.providerMessageId, providerMsgId)).limit(1);
               if (queueRows.length > 0) {
                 const job = queueRows[0];
                 const queueUpdates = {
@@ -22428,12 +22331,12 @@ function registerPrompt8CommRoutes(app, options) {
                   const errorsArr = Array.isArray(st?.errors) ? st.errors : [];
                   queueUpdates.failureReason = errorsArr[0]?.message || errorsArr[0]?.title || "Reported failed by Meta webhook";
                 }
-                await db.update(notificationQueue).set(queueUpdates).where(eq12(notificationQueue.id, job.id));
+                await db.update(notificationQueue).set(queueUpdates).where(eq13(notificationQueue.id, job.id));
                 if (job.notificationId) {
-                  await db.update(notifications).set({ deliveryStatus: mappedStatus, updatedAt: nowIso }).where(eq12(notifications.id, job.notificationId));
+                  await db.update(notifications).set({ deliveryStatus: mappedStatus, updatedAt: nowIso }).where(eq13(notifications.id, job.notificationId));
                 }
                 await db.insert(notificationDeliveryLogs).values({
-                  id: crypto17.randomUUID(),
+                  id: crypto18.randomUUID(),
                   queueId: job.id,
                   notificationId: job.notificationId,
                   recipientUserId: job.recipientUserId,
@@ -22459,9 +22362,9 @@ function registerPrompt8CommRoutes(app, options) {
               if (!isOptOutKeyword) continue;
               const idemKey = `wa_optout:${msgId}`;
               const dup = await db.select({ id: webhookEvents.id }).from(webhookEvents).where(
-                and10(
-                  eq12(webhookEvents.provider, "whatsapp_cloud_api"),
-                  eq12(webhookEvents.externalEventId, idemKey)
+                and11(
+                  eq13(webhookEvents.provider, "whatsapp_cloud_api"),
+                  eq13(webhookEvents.externalEventId, idemKey)
                 )
               ).limit(1);
               if (dup.length > 0) {
@@ -22470,11 +22373,11 @@ function registerPrompt8CommRoutes(app, options) {
               }
               const optOutSummary = JSON.stringify({ id: msgId, from: maskPhoneForDisplay(fromPhone) });
               await db.insert(webhookEvents).values({
-                id: crypto17.randomUUID(),
+                id: crypto18.randomUUID(),
                 provider: "whatsapp_cloud_api",
                 externalEventId: idemKey,
                 signatureVerified: true,
-                payloadHash: crypto17.createHash("sha256").update(optOutSummary).digest("hex"),
+                payloadHash: crypto18.createHash("sha256").update(optOutSummary).digest("hex"),
                 eventTimestamp: msg?.timestamp ? String(msg.timestamp) : null,
                 processingStatus: "processed",
                 relatedMessageId: msgId,
@@ -22485,7 +22388,7 @@ function registerPrompt8CommRoutes(app, options) {
               for (const u of allUsers) {
                 if (normalizeE164IndonesianPhone(u.phoneWhatsapp) === fromPhone) {
                   await db.insert(communicationConsents).values({
-                    id: crypto17.randomUUID(),
+                    id: crypto18.randomUUID(),
                     userId: u.id,
                     channel: "whatsapp",
                     consentType: "transactional",
@@ -22494,7 +22397,7 @@ function registerPrompt8CommRoutes(app, options) {
                     ipAddress: clientKey,
                     recordedAt: nowIso
                   });
-                  await db.update(notificationPreferences).set({ whatsappEnabled: false, updatedAt: nowIso }).where(eq12(notificationPreferences.userId, u.id));
+                  await db.update(notificationPreferences).set({ whatsappEnabled: false, updatedAt: nowIso }).where(eq13(notificationPreferences.userId, u.id));
                   optOutCount += 1;
                 }
               }
@@ -22610,7 +22513,7 @@ function registerPrompt8CommRoutes(app, options) {
       try {
         await syncIntegrationHealthSnapshots(db);
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        const rows = await db.select().from(communicationIntegrations).where(eq12(communicationIntegrations.providerKey, providerKey)).limit(1);
+        const rows = await db.select().from(communicationIntegrations).where(eq13(communicationIntegrations.providerKey, providerKey)).limit(1);
         if (rows.length === 0) {
           return res.status(404).json({ ok: false, message: "Data integrasi tidak ditemukan." });
         }
@@ -22627,7 +22530,7 @@ function registerPrompt8CommRoutes(app, options) {
           configJson: JSON.stringify(currentConfig),
           updatedByUserId: actor.id,
           updatedAt: nowIso
-        }).where(eq12(communicationIntegrations.providerKey, providerKey));
+        }).where(eq13(communicationIntegrations.providerKey, providerKey));
         await recordActivityEvent(db, {
           userId: actor.id,
           actorEmail: actor.email,
@@ -22640,7 +22543,7 @@ function registerPrompt8CommRoutes(app, options) {
           userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
           metadata: { providerKey }
         });
-        const updated = await db.select().from(communicationIntegrations).where(eq12(communicationIntegrations.providerKey, providerKey)).limit(1);
+        const updated = await db.select().from(communicationIntegrations).where(eq13(communicationIntegrations.providerKey, providerKey)).limit(1);
         return res.json({
           ok: true,
           integration: updated[0],
@@ -22695,14 +22598,14 @@ function registerPrompt8CommRoutes(app, options) {
         });
       }
       try {
-        const dup = await db.select({ id: notificationTemplates.id }).from(notificationTemplates).where(eq12(notificationTemplates.templateKey, templateKey)).limit(1);
+        const dup = await db.select({ id: notificationTemplates.id }).from(notificationTemplates).where(eq13(notificationTemplates.templateKey, templateKey)).limit(1);
         if (dup.length > 0) {
           return res.status(409).json({
             ok: false,
             message: `Template dengan key "${templateKey}" sudah ada.`
           });
         }
-        const id = crypto17.randomUUID();
+        const id = crypto18.randomUUID();
         const approvalStatus = channel === "email" ? "APPROVED" : "PENDING_APPROVAL";
         await db.insert(notificationTemplates).values({
           id,
@@ -22748,7 +22651,7 @@ function registerPrompt8CommRoutes(app, options) {
       const actor = req.authUser;
       const id = String(req.params.id ?? "").trim();
       try {
-        const rows = await db.select().from(notificationTemplates).where(eq12(notificationTemplates.id, id)).limit(1);
+        const rows = await db.select().from(notificationTemplates).where(eq13(notificationTemplates.id, id)).limit(1);
         if (rows.length === 0) {
           return res.status(404).json({ ok: false, message: "Template tidak ditemukan." });
         }
@@ -22767,7 +22670,7 @@ function registerPrompt8CommRoutes(app, options) {
         if (typeof req.body?.providerTemplateName === "string") {
           updates.providerTemplateName = req.body.providerTemplateName.trim() || null;
         }
-        await db.update(notificationTemplates).set(updates).where(eq12(notificationTemplates.id, id));
+        await db.update(notificationTemplates).set(updates).where(eq13(notificationTemplates.id, id));
         await recordActivityEvent(db, {
           userId: actor.id,
           actorEmail: actor.email,
@@ -22819,7 +22722,7 @@ function registerPrompt8CommRoutes(app, options) {
           providerName: notificationQueue.providerName,
           providerMessageId: notificationQueue.providerMessageId,
           createdAt: notificationQueue.createdAt
-        }).from(notificationQueue).leftJoin(users, eq12(notificationQueue.recipientUserId, users.id)).orderBy(desc12(notificationQueue.createdAt));
+        }).from(notificationQueue).leftJoin(users, eq13(notificationQueue.recipientUserId, users.id)).orderBy(desc12(notificationQueue.createdAt));
         const filtered = rows.filter((r) => {
           if (statusFilter !== "ALL" && r.status !== statusFilter) return false;
           if (channelFilter !== "all" && r.channel !== channelFilter) return false;
@@ -22870,7 +22773,7 @@ function registerPrompt8CommRoutes(app, options) {
           createdAt: notificationDeliveryLogs.createdAt,
           templateKey: notificationQueue.templateKey,
           recipientAddress: notificationQueue.recipientAddress
-        }).from(notificationDeliveryLogs).leftJoin(users, eq12(notificationDeliveryLogs.recipientUserId, users.id)).leftJoin(notificationQueue, eq12(notificationDeliveryLogs.queueId, notificationQueue.id)).orderBy(desc12(notificationDeliveryLogs.createdAt));
+        }).from(notificationDeliveryLogs).leftJoin(users, eq13(notificationDeliveryLogs.recipientUserId, users.id)).leftJoin(notificationQueue, eq13(notificationDeliveryLogs.queueId, notificationQueue.id)).orderBy(desc12(notificationDeliveryLogs.createdAt));
         const filtered = rows.filter((r) => {
           if (channelFilter !== "all" && r.channel !== channelFilter) return false;
           if (statusFilter !== "ALL" && r.status !== statusFilter) return false;
@@ -22938,7 +22841,7 @@ function registerPrompt8CommRoutes(app, options) {
       const actor = req.authUser;
       const queueId = String(req.params.id ?? "").trim();
       try {
-        const rows = await db.select().from(notificationQueue).where(eq12(notificationQueue.id, queueId)).limit(1);
+        const rows = await db.select().from(notificationQueue).where(eq13(notificationQueue.id, queueId)).limit(1);
         if (rows.length === 0) {
           return res.status(404).json({ ok: false, message: "Item antrean tidak ditemukan." });
         }
@@ -22956,7 +22859,7 @@ function registerPrompt8CommRoutes(app, options) {
           nextAttemptAt: nowIso,
           maxRetries: Math.min(5, bumpedMaxRetries),
           updatedAt: nowIso
-        }).where(eq12(notificationQueue.id, queueId));
+        }).where(eq13(notificationQueue.id, queueId));
         const summary = await processNotificationQueueBatch(db, {
           queueIds: [queueId],
           limit: 1,
@@ -23007,7 +22910,7 @@ function registerPrompt8CommRoutes(app, options) {
         return res.status(400).json({ ok: false, message: "Format tujuan pengujian tidak valid." });
       }
       try {
-        const queueId = crypto17.randomUUID();
+        const queueId = crypto18.randomUUID();
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         await db.insert(notificationQueue).values({
           id: queueId,
@@ -23049,7 +22952,7 @@ function registerPrompt8CommRoutes(app, options) {
           ipAddress: getRequestClientKey(req),
           metadata: { channel, templateKey, sent: summary.sent, failed: summary.failed }
         });
-        const jobRows = await db.select().from(notificationQueue).where(eq12(notificationQueue.id, queueId)).limit(1);
+        const jobRows = await db.select().from(notificationQueue).where(eq13(notificationQueue.id, queueId)).limit(1);
         return res.json({
           ok: summary.sent > 0,
           queueItem: jobRows[0] ?? null,
@@ -23078,7 +22981,7 @@ function registerPrompt8CommRoutes(app, options) {
             email: users.email,
             phoneWhatsapp: users.phoneWhatsapp,
             roleCode: roles.code
-          }).from(users).innerJoin(roles, eq12(users.roleId, roles.id)),
+          }).from(users).innerJoin(roles, eq13(users.roleId, roles.id)),
           db.select().from(notificationPreferences),
           db.select().from(communicationConsents).orderBy(desc12(communicationConsents.recordedAt))
         ]);
@@ -23148,14 +23051,14 @@ function registerPrompt8CommRoutes(app, options) {
           memberId: users.memberId,
           roleCode: roles.code,
           accountStatus: users.accountStatus
-        }).from(users).innerJoin(roles, eq12(users.roleId, roles.id));
+        }).from(users).innerJoin(roles, eq13(users.roleId, roles.id));
         const targetUsers = userRows.filter(
           (u) => u.accountStatus === "active" && (targetRole === "all" || u.roleCode === targetRole)
         );
         let queuedCount = 0;
         let skippedOptOutCount = 0;
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        const campaignBatchId = crypto17.randomUUID().slice(0, 8);
+        const campaignBatchId = crypto18.randomUUID().slice(0, 8);
         for (const u of targetUsers) {
           const state = await getUserNotificationPreferencesAndConsents(db, u.id);
           const recipientAddr = channel === "whatsapp" ? normalizeE164IndonesianPhone(u.phoneWhatsapp) : u.email;
@@ -23172,7 +23075,7 @@ function registerPrompt8CommRoutes(app, options) {
             continue;
           }
           await db.insert(notificationQueue).values({
-            id: crypto17.randomUUID(),
+            id: crypto18.randomUUID(),
             notificationId: null,
             recipientUserId: u.id,
             channel,
@@ -23245,7 +23148,7 @@ function registerPrompt8CommRoutes(app, options) {
           mimeType: mediaAssets.mimeType,
           bytes: mediaAssets.bytes,
           createdAt: mediaAssets.createdAt
-        }).from(mediaAssets).leftJoin(users, eq12(mediaAssets.ownerUserId, users.id)).orderBy(desc12(mediaAssets.createdAt)).limit(100);
+        }).from(mediaAssets).leftJoin(users, eq13(mediaAssets.ownerUserId, users.id)).orderBy(desc12(mediaAssets.createdAt)).limit(100);
         return res.json({
           ok: true,
           cloudinaryStatus: getCloudinaryConfigStatus(),
@@ -23373,3500 +23276,1974 @@ function registerPrompt8CommRoutes(app, options) {
   );
 }
 
-// src/server/digitalStoreRoutes.ts
-import crypto20 from "node:crypto";
-import { and as and12, desc as desc13, eq as eq15, gte as gte2, inArray as inArray13, lte as lte2, or as or4 } from "drizzle-orm";
-
-// src/server/digiflazzService.ts
-import crypto18 from "node:crypto";
-import { and as and11, eq as eq13, inArray as inArray12, sql as sql9 } from "drizzle-orm";
-function maskUsername(username) {
-  const clean = username.trim();
-  if (clean.length <= 4) return "****";
-  return `${clean.slice(0, 3)}***${clean.slice(-2)}`;
-}
-var cachedOutboundIp = null;
-var OUTBOUND_IP_CACHE_TTL_MS = 5 * 60 * 1e3;
-async function getServerOutboundIp(options) {
-  if (process.env.NODE_ENV === "test" || process.execArgv.includes("--test") || process.argv.includes("--test")) {
-    return null;
-  }
-  const now = Date.now();
-  if (!options?.forceRefresh && cachedOutboundIp && now - cachedOutboundIp.checkedAt < OUTBOUND_IP_CACHE_TTL_MS) {
-    return cachedOutboundIp.value;
-  }
-  try {
-    const reqInit = {
-      method: "GET",
-      headers: { Accept: "application/json" }
-    };
-    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-      reqInit.signal = AbortSignal.timeout(2500);
-    }
-    const resp = await fetch("https://api.ipify.org?format=json", reqInit);
-    if (!resp.ok) {
-      cachedOutboundIp = { value: null, checkedAt: now };
-      return null;
-    }
-    const json = await resp.json().catch(() => null);
-    const ip = typeof json?.ip === "string" ? json.ip.trim() : "";
-    const validIp = /^[0-9a-fA-F:.]{7,45}$/.test(ip) ? ip : null;
-    cachedOutboundIp = { value: validIp, checkedAt: now };
-    return validIp;
-  } catch {
-    cachedOutboundIp = { value: null, checkedAt: now };
-    return null;
-  }
-}
-function getDigiflazzConfigStatus() {
-  const username = process.env.DIGIFLAZZ_USERNAME?.trim() || "";
-  const apiKey = process.env.DIGIFLAZZ_API_KEY?.trim() || "";
-  const testingMode = process.env.DIGIFLAZZ_TESTING === "true";
-  const webhookSecretConfigured = Boolean(process.env.DIGIFLAZZ_WEBHOOK_SECRET?.trim());
-  const configured = Boolean(username && apiKey);
-  return {
-    configured,
-    usernameMasked: username ? maskUsername(username) : null,
-    testingMode,
-    webhookSecretConfigured,
-    status: !configured ? "NOT_CONFIGURED" : testingMode ? "SANDBOX" : "CONFIGURED",
-    apiBaseUrl: "https://api.digiflazz.com/v1",
-    requiredEnvVars: [
-      "DIGIFLAZZ_USERNAME",
-      "DIGIFLAZZ_API_KEY",
-      "DIGIFLAZZ_WEBHOOK_SECRET",
-      "DIGIFLAZZ_TESTING"
-    ],
-    message: !configured ? "Integrasi Digiflazz belum dikonfigurasi (DIGIFLAZZ_USERNAME dan DIGIFLAZZ_API_KEY belum disetel)." : testingMode ? "Digiflazz aktif dalam mode TESTING (DIGIFLAZZ_TESTING=true)." : "Digiflazz Buyer API aktif."
-  };
-}
-function generateDigiflazzSign(username, apiKey, suffix) {
-  return crypto18.createHash("md5").update(`${username}${apiKey}${suffix}`).digest("hex");
-}
-function verifyDigiflazzWebhookSignature(rawBody, signatureHeader) {
-  const secret = process.env.DIGIFLAZZ_WEBHOOK_SECRET?.trim() || "";
-  if (!secret) {
-    return { valid: false, reason: "digiflazz_webhook_secret_not_configured" };
-  }
-  if (!rawBody || !signatureHeader) {
-    return { valid: false, reason: "missing_body_or_signature" };
-  }
-  const trimmedSig = signatureHeader.trim().toLowerCase();
-  const bodyBuf = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : rawBody;
-  let algo = "sha1";
-  let expectedPrefix = "sha1=";
-  let receivedDigest = trimmedSig;
-  if (trimmedSig.startsWith("sha256=")) {
-    algo = "sha256";
-    expectedPrefix = "sha256=";
-    receivedDigest = trimmedSig.slice("sha256=".length);
-  } else if (trimmedSig.startsWith("sha1=")) {
-    algo = "sha1";
-    expectedPrefix = "sha1=";
-    receivedDigest = trimmedSig.slice("sha1=".length);
-  } else {
-    expectedPrefix = "";
-  }
-  const computedDigest = crypto18.createHmac(algo, secret).update(bodyBuf).digest("hex").toLowerCase();
-  const a = Buffer.from(`${expectedPrefix}${computedDigest}`, "utf8");
-  const b = Buffer.from(`${expectedPrefix}${receivedDigest}`, "utf8");
-  if (a.length !== b.length) {
-    return { valid: false, reason: "signature_length_mismatch" };
-  }
-  const ok = crypto18.timingSafeEqual(a, b);
-  return ok ? { valid: true } : { valid: false, reason: "invalid_hmac_signature" };
-}
-async function getActiveDefaultDigitalMarkup(db) {
-  const rows = await db.select().from(digitalMarkupSettings).where(
-    and11(
-      eq13(digitalMarkupSettings.settingKey, "default_unit_markup"),
-      eq13(digitalMarkupSettings.isActive, true)
-    )
-  ).limit(1);
-  if (rows.length === 0) return DEFAULT_DIGITAL_MARKUP_IDR;
-  const val = Number(rows[0].markupAmount);
-  return Number.isFinite(val) && val >= 0 ? Math.round(val) : DEFAULT_DIGITAL_MARKUP_IDR;
-}
-async function syncDigiflazzPriceList(db, options) {
-  const startedMs = Date.now();
-  const startedIso = (/* @__PURE__ */ new Date()).toISOString();
-  const syncLogId = crypto18.randomUUID();
-  const triggerType = options?.triggerType ?? "manual";
-  await db.insert(digitalCatalogSyncLogs).values({
-    id: syncLogId,
-    triggerType,
-    triggeredByUserId: options?.triggeredByUserId ?? null,
-    status: "STARTED",
-    totalFetched: 0,
-    upsertedCount: 0,
-    disabledCount: 0,
-    cutoffCount: 0,
-    startedAt: startedIso
-  });
-  const failAndLog = async (errMsg, extra) => {
-    try {
-      await db.update(digitalCatalogSyncLogs).set({
-        status: extra?.notConfigured ? "NOT_CONFIGURED" : "FAILED",
-        errorMessage: errMsg.slice(0, 1e3),
-        durationMs: Date.now() - startedMs,
-        completedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where(eq13(digitalCatalogSyncLogs.id, syncLogId));
-    } catch {
-    }
-    return {
-      ok: false,
-      ...extra?.notConfigured ? { notConfigured: true } : {},
-      syncLogId,
-      totalFetched: 0,
-      upsertedCount: 0,
-      disabledCount: 0,
-      cutoffCount: 0,
-      message: extra?.notConfigured ? errMsg : `Sinkronisasi Digiflazz gagal: ${errMsg}`
-    };
-  };
-  const config = getDigiflazzConfigStatus();
-  if (!config.configured) {
-    return failAndLog(config.message, { notConfigured: true });
-  }
-  const username = process.env.DIGIFLAZZ_USERNAME.trim();
-  const apiKey = process.env.DIGIFLAZZ_API_KEY.trim();
-  const sign = generateDigiflazzSign(username, apiKey, "pricelist");
-  const fetchImpl = options?.fetchFn ?? fetch;
-  let rawResponse = {};
-  try {
-    const requestInit = {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        cmd: "prepaid",
-        username,
-        sign
-      })
-    };
-    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-      requestInit.signal = AbortSignal.timeout(25e3);
-    }
-    const resp = await fetchImpl(`${config.apiBaseUrl}/price-list`, requestInit);
-    const rawText = await resp.text();
-    try {
-      rawResponse = rawText ? JSON.parse(rawText) : {};
-    } catch {
-      return failAndLog(
-        `Digiflazz price-list mengembalikan respons non-JSON (HTTP ${resp.status}): ${rawText.slice(0, 160)}`
-      );
-    }
-    if (!resp.ok || !Array.isArray(rawResponse.data)) {
-      const dataObj = rawResponse.data && !Array.isArray(rawResponse.data) ? rawResponse.data : {};
-      const rc = dataObj.rc !== void 0 ? String(dataObj.rc).trim() : "";
-      const rawMsg = String(
-        dataObj.message || rawResponse.message || `Digiflazz price-list HTTP ${resp.status}`
-      );
-      let hint = "";
-      if (rc === "45" || /ip anda tidak kami kenali|whitelist/i.test(rawMsg)) {
-        const inlineIpMatch = rawMsg.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
-        const detectedIp = inlineIpMatch?.[0] ?? (!options?.fetchFn ? await getServerOutboundIp() : null);
-        hint = detectedIp ? ` IP keluar server terdeteksi: ${detectedIp}. Daftarkan IP ini ke Whitelist IP Buyer API di dashboard Digiflazz (Atur Koneksi -> Buyer API -> IP Whitelist).` : " Pastikan IP keluar (outbound IP) server sudah ditambahkan ke Whitelist IP Buyer API di dashboard Digiflazz (Atur Koneksi -> Buyer API).";
-      } else if (rc === "41" || /signature/i.test(rawMsg)) {
-        hint = " Periksa kecocokan DIGIFLAZZ_USERNAME dan DIGIFLAZZ_API_KEY (Development vs Production Key) pada secret server.";
-      } else if (rc === "83" || resp.status === 429 || /limit|tunggu/i.test(rawMsg)) {
-        hint = " Digiflazz membatasi frekuensi cek daftar harga. Tunggu beberapa menit sebelum mencoba lagi.";
-      }
-      const errMsg = `${rc ? `[RC ${rc}] ` : ""}${rawMsg}${hint}`;
-      return failAndLog(errMsg);
-    }
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : "Koneksi ke Digiflazz API gagal.";
-    return failAndLog(errMsg);
-  }
-  try {
-    const items = rawResponse.data;
-    const defaultMarkup = await getActiveDefaultDigitalMarkup(db);
-    for (const cat of DIGITAL_STORE_CATEGORIES) {
-      await db.insert(digitalProductCategories).values({
-        id: `dcat_${cat.slug}`,
-        slug: cat.slug,
-        name: cat.name,
-        description: cat.description,
-        iconKey: cat.iconKey,
-        sortOrder: cat.sortOrder,
-        isActive: true
-      }).onConflictDoNothing();
-    }
-    const categoryRows = await db.select().from(digitalProductCategories);
-    const categoryIdBySlug = /* @__PURE__ */ new Map();
-    for (const row of categoryRows) {
-      categoryIdBySlug.set(row.slug, row.id);
-    }
-    const existingRows = await db.select().from(digitalProducts);
-    const existingBySku = new Map(existingRows.map((r) => [r.buyerSkuCode, r]));
-    const dedupedBySku = /* @__PURE__ */ new Map();
-    for (const raw of items) {
-      const sku = String(raw.buyer_sku_code ?? "").trim();
-      if (!sku) continue;
-      dedupedBySku.set(sku, raw);
-    }
-    const syncedAt = (/* @__PURE__ */ new Date()).toISOString();
-    const seenSkus = /* @__PURE__ */ new Set();
-    let upsertedCount = 0;
-    let cutoffCount = 0;
-    const toInsertProducts = [];
-    const toUpdateProducts = [];
-    const unchangedProductIds = [];
-    const toInsertSnapshots = [];
-    for (const [sku, raw] of dedupedBySku.entries()) {
-      const productName = String(raw.product_name ?? "").trim();
-      const brand = String(raw.brand ?? "").trim().toUpperCase();
-      const basePrice = Math.round(Number(raw.price ?? 0));
-      const categorySlug = mapDigiflazzCategoryToStoreSlug(raw.category, productName);
-      if (!productName || !brand || !categorySlug) continue;
-      if (!Number.isFinite(basePrice) || basePrice <= 0) continue;
-      const categoryId = categoryIdBySlug.get(categorySlug);
-      if (!categoryId) continue;
-      seenSkus.add(sku);
-      const buyerStatus = Boolean(raw.buyer_product_status);
-      const sellerStatus = Boolean(raw.seller_product_status);
-      const unlimitedStock = raw.unlimited_stock === void 0 ? true : Boolean(raw.unlimited_stock);
-      const stock = raw.stock !== void 0 && raw.stock !== null && Number.isFinite(Number(raw.stock)) ? Math.max(0, Math.round(Number(raw.stock))) : null;
-      const multi = Boolean(raw.multi);
-      const startCutOff = raw.start_cut_off ? String(raw.start_cut_off).trim() : null;
-      const endCutOff = raw.end_cut_off ? String(raw.end_cut_off).trim() : null;
-      const description = raw.desc ? String(raw.desc).trim() : null;
-      const requiresZoneId = inferGameRequiresZoneId(brand, description);
-      if (isProductInCutOff({ startCutOff, endCutOff })) {
-        cutoffCount += 1;
-      }
-      const sellingPrice = basePrice + defaultMarkup;
-      const rawHash = crypto18.createHash("sha256").update(
-        JSON.stringify({
-          sku,
-          productName,
-          brand,
-          basePrice,
-          defaultMarkup,
-          buyerStatus,
-          sellerStatus,
-          unlimitedStock,
-          stock,
-          startCutOff,
-          endCutOff
-        })
-      ).digest("hex");
-      const prev = existingBySku.get(sku);
-      let productId;
-      if (prev) {
-        productId = prev.id;
-        if (prev.rawHash === rawHash && prev.markupAmount === defaultMarkup) {
-          unchangedProductIds.push(prev.id);
-        } else {
-          toUpdateProducts.push({
-            id: prev.id,
-            values: {
-              categoryId,
-              categorySlug,
-              productName,
-              brand,
-              typeName: raw.type ? String(raw.type).trim() : null,
-              sellerName: raw.seller_name ? String(raw.seller_name).trim() : null,
-              basePrice,
-              markupAmount: defaultMarkup,
-              sellingPrice,
-              buyerProductStatus: buyerStatus,
-              sellerProductStatus: sellerStatus,
-              unlimitedStock,
-              stock,
-              multi,
-              startCutOff,
-              endCutOff,
-              description,
-              requiresZoneId,
-              inputSchemaJson: JSON.stringify({ requiresZoneId }),
-              lastSyncedAt: syncedAt,
-              rawHash,
-              updatedAt: syncedAt
-            }
-          });
-        }
-      } else {
-        productId = crypto18.randomUUID();
-        toInsertProducts.push({
-          id: productId,
-          categoryId,
-          categorySlug,
-          buyerSkuCode: sku,
-          productName,
-          brand,
-          typeName: raw.type ? String(raw.type).trim() : null,
-          sellerName: raw.seller_name ? String(raw.seller_name).trim() : null,
-          basePrice,
-          markupAmount: defaultMarkup,
-          sellingPrice,
-          buyerProductStatus: buyerStatus,
-          sellerProductStatus: sellerStatus,
-          isAdminEnabled: true,
-          unlimitedStock,
-          stock,
-          multi,
-          startCutOff,
-          endCutOff,
-          description,
-          requiresZoneId,
-          inputSchemaJson: JSON.stringify({ requiresZoneId }),
-          lastSyncedAt: syncedAt,
-          rawHash,
-          createdAt: syncedAt,
-          updatedAt: syncedAt
-        });
-      }
-      upsertedCount += 1;
-      const priceOrStatusChanged = !prev || prev.basePrice !== basePrice || prev.sellingPrice !== sellingPrice || Boolean(prev.buyerProductStatus) !== buyerStatus || Boolean(prev.sellerProductStatus) !== sellerStatus;
-      if (priceOrStatusChanged) {
-        toInsertSnapshots.push({
-          id: crypto18.randomUUID(),
-          digitalProductId: productId,
-          buyerSkuCode: sku,
-          basePrice,
-          markupAmount: defaultMarkup,
-          sellingPrice,
-          buyerProductStatus: buyerStatus,
-          sellerProductStatus: sellerStatus,
-          syncLogId,
-          capturedAt: syncedAt
-        });
-      }
-    }
-    const PRODUCT_INSERT_CHUNK = 25;
-    const insertStatements = [];
-    for (let i = 0; i < toInsertProducts.length; i += PRODUCT_INSERT_CHUNK) {
-      const chunk = toInsertProducts.slice(i, i + PRODUCT_INSERT_CHUNK);
-      insertStatements.push(db.insert(digitalProducts).values(chunk));
-    }
-    for (let i = 0; i < insertStatements.length; i += 10) {
-      const batchSlice = insertStatements.slice(i, i + 10);
-      await db.batch(batchSlice);
-    }
-    const UPDATE_BATCH_CHUNK = 50;
-    for (let i = 0; i < toUpdateProducts.length; i += UPDATE_BATCH_CHUNK) {
-      const chunk = toUpdateProducts.slice(i, i + UPDATE_BATCH_CHUNK);
-      const stmts = chunk.map(
-        (u) => db.update(digitalProducts).set(u.values).where(eq13(digitalProducts.id, u.id))
-      );
-      await db.batch(stmts);
-    }
-    const ID_CHUNK = 100;
-    for (let i = 0; i < unchangedProductIds.length; i += ID_CHUNK) {
-      const idSlice = unchangedProductIds.slice(i, i + ID_CHUNK);
-      await db.update(digitalProducts).set({ lastSyncedAt: syncedAt }).where(inArray12(digitalProducts.id, idSlice));
-    }
-    const SNAP_INSERT_CHUNK = 80;
-    const snapStatements = [];
-    for (let i = 0; i < toInsertSnapshots.length; i += SNAP_INSERT_CHUNK) {
-      const chunk = toInsertSnapshots.slice(i, i + SNAP_INSERT_CHUNK);
-      snapStatements.push(db.insert(digitalProductPriceSnapshots).values(chunk));
-    }
-    for (let i = 0; i < snapStatements.length; i += 10) {
-      const batchSlice = snapStatements.slice(i, i + 10);
-      await db.batch(batchSlice);
-    }
-    const missingOldIds = existingRows.filter((r) => !seenSkus.has(r.buyerSkuCode) && (r.buyerProductStatus || r.sellerProductStatus)).map((r) => r.id);
-    const disabledCount = missingOldIds.length;
-    for (let i = 0; i < missingOldIds.length; i += ID_CHUNK) {
-      const idSlice = missingOldIds.slice(i, i + ID_CHUNK);
-      await db.update(digitalProducts).set({
-        buyerProductStatus: false,
-        sellerProductStatus: false,
-        lastSyncedAt: syncedAt,
-        updatedAt: syncedAt
-      }).where(inArray12(digitalProducts.id, idSlice));
-    }
-    const completedIso = (/* @__PURE__ */ new Date()).toISOString();
-    await db.update(digitalCatalogSyncLogs).set({
-      status: "SUCCESS",
-      totalFetched: items.length,
-      upsertedCount,
-      disabledCount,
-      cutoffCount,
-      durationMs: Date.now() - startedMs,
-      completedAt: completedIso
-    }).where(eq13(digitalCatalogSyncLogs.id, syncLogId));
-    await recordActivityEvent(db, {
-      userId: options?.triggeredByUserId ?? null,
-      activityType: "digital_catalog_synced",
-      category: "catalog",
-      entityType: "digital_catalog_sync_log",
-      entityId: syncLogId,
-      metadata: {
-        triggerType,
-        totalFetched: items.length,
-        upsertedCount,
-        disabledCount,
-        cutoffCount
-      }
-    });
-    return {
-      ok: true,
-      syncLogId,
-      totalFetched: items.length,
-      upsertedCount,
-      disabledCount,
-      cutoffCount,
-      message: `Sinkronisasi selesai: ${upsertedCount} produk kategori Digital Store diproses dari ${items.length} SKU Digiflazz (${cutoffCount} sedang cut-off).`
-    };
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : "Gagal menyimpan hasil sinkronisasi Digiflazz ke database.";
-    return failAndLog(errMsg);
-  }
-}
-async function recalculateDigitalCatalogSellingPrices(db, newMarkupAmount) {
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const safeMarkup = Math.max(0, Math.round(newMarkupAmount));
-  const toChangeRows = await db.select({ id: digitalProducts.id }).from(digitalProducts).where(
-    sql9`${digitalProducts.markupAmount} != ${safeMarkup} OR ${digitalProducts.sellingPrice} != (${digitalProducts.basePrice} + ${safeMarkup})`
-  );
-  if (toChangeRows.length === 0) return 0;
-  await db.update(digitalProducts).set({
-    markupAmount: safeMarkup,
-    sellingPrice: sql9`${digitalProducts.basePrice} + ${safeMarkup}`,
-    updatedAt: nowIso
-  });
-  return toChangeRows.length;
-}
-function normalizeDigiflazzStatus(rawStatus) {
-  const s = String(rawStatus ?? "").trim().toLowerCase();
-  if (s === "sukses" || s === "success") return "SUCCESS";
-  if (s === "gagal" || s === "failed") return "FAILED";
-  return "PENDING";
-}
-async function applyDigiflazzOutcomeToOrder(db, order, outcome, notifyTransports) {
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const currentStatus = order.status;
-  if (outcome.providerStatus === "SUCCESS") {
-    if (currentStatus !== "SUCCESS") {
-      const nextStatus = canTransitionDigitalOrderStatus(currentStatus, "SUCCESS") ? "SUCCESS" : "SUCCESS";
-      await db.update(digitalOrders).set({
-        status: nextStatus,
-        fulfillmentStatus: "DELIVERED",
-        serialNumber: outcome.serialNumber ?? order.serialNumber ?? null,
-        failureReason: null,
-        reconciledAt: nowIso,
-        updatedAt: nowIso
-      }).where(eq13(digitalOrders.id, order.id));
-      await db.insert(digitalOrderStatusHistory).values({
-        id: crypto18.randomUUID(),
-        digitalOrderId: order.id,
-        fromStatus: currentStatus,
-        toStatus: nextStatus,
-        actorType: "digiflazz",
-        notes: `Transaksi Digiflazz sukses (${outcome.source})${outcome.serialNumber ? ` \u2014 SN: ${outcome.serialNumber}` : ""}.`,
-        createdAt: nowIso
-      });
-      await db.insert(digitalTransactionAuditLogs).values({
-        id: crypto18.randomUUID(),
-        digitalOrderId: order.id,
-        entityType: "digiflazz_transaction",
-        entityId: order.digiflazzRefId,
-        action: "digiflazz_topup_success",
-        afterJson: JSON.stringify(
-          sanitizeActivityMetadata({
-            source: outcome.source,
-            rc: outcome.rc,
-            serialNumber: outcome.serialNumber
-          })
-        ),
-        createdAt: nowIso
-      });
-      if (order.userId) {
-        await createAndQueueBusinessNotification(db, {
-          recipientUserId: order.userId,
-          category: "order",
-          notificationType: "digital_order_success",
-          title: `Pesanan Digital ${order.orderNumber} Berhasil`,
-          message: `${order.productName} untuk ${order.customerNoMasked} telah diproses${outcome.serialNumber ? `. SN/Token: ${outcome.serialNumber}` : "."}`,
-          relatedEntityType: "digital_order",
-          relatedRecordId: order.id,
-          priority: "normal",
-          idempotencyKey: `digital_order_success:${order.id}`,
-          transports: notifyTransports
-        });
-      }
-      await recordActivityEvent(db, {
-        userId: order.userId,
-        actorRole: order.buyerRoleCode,
-        activityType: "digital_order_fulfilled",
-        category: "commerce",
-        entityType: "digital_order",
-        entityId: order.id,
-        metadata: {
-          orderNumber: order.orderNumber,
-          buyerSkuCode: order.buyerSkuCode,
-          grossAmount: order.grossAmount
-        }
-      });
-    }
-    return "SUCCESS";
-  }
-  if (outcome.providerStatus === "FAILED") {
-    if (currentStatus !== "FAILED" && currentStatus !== "SUCCESS") {
-      await db.update(digitalOrders).set({
-        status: "FAILED",
-        fulfillmentStatus: "FAILED",
-        failureReason: outcome.message || outcome.rc || "Transaksi ditolak atau gagal oleh Digiflazz.",
-        updatedAt: nowIso
-      }).where(eq13(digitalOrders.id, order.id));
-      await db.insert(digitalOrderStatusHistory).values({
-        id: crypto18.randomUUID(),
-        digitalOrderId: order.id,
-        fromStatus: currentStatus,
-        toStatus: "FAILED",
-        actorType: "digiflazz",
-        notes: `Transaksi Digiflazz gagal (${outcome.source}): ${outcome.message || outcome.rc || "Unknown error"}`,
-        createdAt: nowIso
-      });
-      if (order.userId) {
-        await createAndQueueBusinessNotification(db, {
-          recipientUserId: order.userId,
-          category: "order",
-          notificationType: "digital_order_failed",
-          title: `Pesanan Digital ${order.orderNumber} Gagal`,
-          message: `Pemrosesan ${order.productName} gagal (${outcome.message || "kesalahan provider"}). Silakan hubungi admin untuk tindak lanjut atau refund.`,
-          relatedEntityType: "digital_order",
-          relatedRecordId: order.id,
-          priority: "high",
-          idempotencyKey: `digital_order_failed:${order.id}`,
-          transports: notifyTransports
-        });
-      }
-      await notifyAdminsDirectInAppOnly(db, {
-        category: "order",
-        notificationType: "digital_order_failed_admin",
-        title: `Transaksi Digital Gagal \u2014 ${order.orderNumber}`,
-        message: `${order.productName} (${order.buyerSkuCode}) gagal di Digiflazz setelah pembayaran terverifikasi. Perlu tinjauan/refund admin.`,
-        relatedEntityType: "digital_order",
-        relatedRecordId: order.id,
-        priority: "high"
-      });
-    }
-    return "FAILED";
-  }
-  if (currentStatus !== "PROCESSING" && currentStatus !== "SUCCESS" && currentStatus !== "FAILED") {
-    await db.update(digitalOrders).set({
-      status: "PROCESSING",
-      fulfillmentStatus: "PROCESSING",
-      updatedAt: nowIso
-    }).where(eq13(digitalOrders.id, order.id));
-  }
-  return "PROCESSING";
-}
-function isUniqueConstraintError(err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(msg);
-}
-async function sendDigiflazzTopup(db, digitalOrderId, options) {
-  const orderRows = await db.select().from(digitalOrders).where(eq13(digitalOrders.id, digitalOrderId)).limit(1);
-  if (orderRows.length === 0) {
-    throw new Error("Pesanan digital tidak ditemukan.");
-  }
-  const order = orderRows[0];
-  if (order.paymentStatus !== "VERIFIED") {
-    return {
-      ok: false,
-      providerStatus: "BLOCKED_UNPAID",
-      orderStatus: order.status,
-      refId: order.digiflazzRefId,
-      message: "Topup Digiflazz ditolak: pembayaran Midtrans belum terverifikasi."
-    };
-  }
-  if (order.status === "SUCCESS" || order.fulfillmentStatus === "DELIVERED") {
-    return {
-      ok: true,
-      idempotentSkip: true,
-      providerStatus: "SUCCESS",
-      orderStatus: "SUCCESS",
-      refId: order.digiflazzRefId,
-      serialNumber: order.serialNumber,
-      message: "Pesanan digital sudah berhasil diproses sebelumnya."
-    };
-  }
-  const existingTxRows = await db.select().from(digiflazzTransactions).where(eq13(digiflazzTransactions.digitalOrderId, order.id)).limit(1);
-  if (existingTxRows.length > 0) {
-    const existingTx = existingTxRows[0];
-    if (existingTx.providerStatus === "SUCCESS") {
-      await applyDigiflazzOutcomeToOrder(
-        db,
-        order,
-        {
-          providerStatus: "SUCCESS",
-          rc: existingTx.rc,
-          message: existingTx.message,
-          serialNumber: existingTx.serialNumber,
-          providerPrice: existingTx.providerPrice,
-          source: "topup_response"
-        },
-        options?.notifyTransports
-      );
-      return {
-        ok: true,
-        idempotentSkip: true,
-        providerStatus: "SUCCESS",
-        orderStatus: "SUCCESS",
-        refId: existingTx.refId,
-        serialNumber: existingTx.serialNumber,
-        message: "Topup Digiflazz sudah sukses (idempotent)."
-      };
-    }
-    return {
-      ok: true,
-      idempotentSkip: true,
-      providerStatus: existingTx.providerStatus,
-      orderStatus: order.status,
-      refId: existingTx.refId,
-      serialNumber: existingTx.serialNumber,
-      message: "Transaksi Digiflazz untuk pesanan ini sudah pernah dikirim dengan ref_id yang sama; dilarang melakukan pembelian ulang otomatis."
-    };
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const txId = crypto18.randomUUID();
-  try {
-    await db.insert(digiflazzTransactions).values({
-      id: txId,
-      digitalOrderId: order.id,
-      refId: order.digiflazzRefId,
-      buyerSkuCode: order.buyerSkuCode,
-      customerNo: order.customerNo,
-      requestCount: 1,
-      providerStatus: "PENDING",
-      lastStatusCheckAt: nowIso,
-      rawRequestSummaryJson: JSON.stringify({
-        buyer_sku_code: order.buyerSkuCode,
-        customer_no_masked: order.customerNoMasked,
-        ref_id: order.digiflazzRefId
-      }),
-      createdAt: nowIso,
-      updatedAt: nowIso
-    });
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      return {
-        ok: true,
-        idempotentSkip: true,
-        providerStatus: "PENDING",
-        orderStatus: order.status,
-        refId: order.digiflazzRefId,
-        message: "Permintaan topup duplikat dicegah oleh kunci idempotensi database."
-      };
-    }
-    throw err;
-  }
-  if (order.status !== "PROCESSING") {
-    await db.update(digitalOrders).set({
-      status: "PROCESSING",
-      fulfillmentStatus: "PROCESSING",
-      updatedAt: nowIso
-    }).where(eq13(digitalOrders.id, order.id));
-    await db.insert(digitalOrderStatusHistory).values({
-      id: crypto18.randomUUID(),
-      digitalOrderId: order.id,
-      fromStatus: order.status,
-      toStatus: "PROCESSING",
-      actorType: "system",
-      notes: `Mengirim transaksi topup ke Digiflazz (ref_id: ${order.digiflazzRefId}).`,
-      createdAt: nowIso
-    });
-  }
-  const config = getDigiflazzConfigStatus();
-  if (!config.configured) {
-    const errIso = (/* @__PURE__ */ new Date()).toISOString();
-    await db.update(digiflazzTransactions).set({
-      providerStatus: "NOT_CONFIGURED",
-      lastError: config.message,
-      updatedAt: errIso
-    }).where(eq13(digiflazzTransactions.id, txId));
-    await db.update(digitalOrders).set({
-      status: "MANUAL_REVIEW",
-      fulfillmentStatus: "MANUAL_REVIEW",
-      failureReason: "Pembayaran terverifikasi, namun integrasi Digiflazz belum dikonfigurasi.",
-      updatedAt: errIso
-    }).where(eq13(digitalOrders.id, order.id));
-    await db.insert(digitalOrderStatusHistory).values({
-      id: crypto18.randomUUID(),
-      digitalOrderId: order.id,
-      fromStatus: "PROCESSING",
-      toStatus: "MANUAL_REVIEW",
-      actorType: "system",
-      notes: "Kredensial Digiflazz belum disetel; dialihkan ke Manual Review Admin.",
-      createdAt: errIso
-    });
-    await notifyAdminsDirectInAppOnly(db, {
-      category: "order",
-      notificationType: "digital_order_manual_review",
-      title: `Manual Review Digiflazz \u2014 ${order.orderNumber}`,
-      message: `Pembayaran Midtrans terverifikasi untuk ${order.productName}, tetapi kredensial Digiflazz belum dikonfigurasi.`,
-      relatedEntityType: "digital_order",
-      relatedRecordId: order.id,
-      priority: "critical"
-    });
-    return {
-      ok: false,
-      notConfigured: true,
-      providerStatus: "NOT_CONFIGURED",
-      orderStatus: "MANUAL_REVIEW",
-      refId: order.digiflazzRefId,
-      message: config.message
-    };
-  }
-  const username = process.env.DIGIFLAZZ_USERNAME.trim();
-  const apiKey = process.env.DIGIFLAZZ_API_KEY.trim();
-  const sign = generateDigiflazzSign(username, apiKey, order.digiflazzRefId);
-  const fetchImpl = options?.fetchFn ?? fetch;
-  const requestBody = {
-    username,
-    buyer_sku_code: order.buyerSkuCode,
-    customer_no: order.customerNo,
-    ref_id: order.digiflazzRefId,
-    sign
-  };
-  if (config.testingMode) {
-    requestBody.testing = true;
-  }
-  let dataObj = null;
-  try {
-    const resp = await fetchImpl(`${config.apiBaseUrl}/transaction`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(requestBody)
-    });
-    const parsed = await resp.json().catch(() => null);
-    if (!resp.ok || !parsed || typeof parsed.data !== "object" || parsed.data === null) {
-      throw new Error(
-        String(
-          parsed?.data?.message || parsed?.message || `Digiflazz HTTP ${resp.status}`
-        )
-      );
-    }
-    dataObj = parsed.data;
-  } catch (err) {
-    const timeoutMsg = err instanceof Error ? err.message : "Timeout saat menghubungi Digiflazz API.";
-    const errIso = (/* @__PURE__ */ new Date()).toISOString();
-    await db.update(digiflazzTransactions).set({
-      providerStatus: "TIMEOUT",
-      lastError: timeoutMsg,
-      updatedAt: errIso
-    }).where(eq13(digiflazzTransactions.id, txId));
-    await db.update(digitalOrders).set({
-      status: "MANUAL_REVIEW",
-      fulfillmentStatus: "MANUAL_REVIEW",
-      failureReason: `Timeout provider: ${timeoutMsg}. Cek status menggunakan ref_id yang sama.`,
-      updatedAt: errIso
-    }).where(eq13(digitalOrders.id, order.id));
-    await db.insert(digitalOrderStatusHistory).values({
-      id: crypto18.randomUUID(),
-      digitalOrderId: order.id,
-      fromStatus: "PROCESSING",
-      toStatus: "MANUAL_REVIEW",
-      actorType: "system",
-      notes: `Timeout Digiflazz (${timeoutMsg}). Tidak dilakukan pembelian ulang otomatis; ref_id dipertahankan.`,
-      createdAt: errIso
-    });
-    await notifyAdminsDirectInAppOnly(db, {
-      category: "order",
-      notificationType: "digital_order_timeout",
-      title: `Timeout Digiflazz \u2014 ${order.orderNumber}`,
-      message: `Permintaan topup timeout untuk ref_id ${order.digiflazzRefId}. Gunakan Cek Status pada Manual Review.`,
-      relatedEntityType: "digital_order",
-      relatedRecordId: order.id,
-      priority: "high"
-    });
-    return {
-      ok: false,
-      providerStatus: "TIMEOUT",
-      orderStatus: "MANUAL_REVIEW",
-      refId: order.digiflazzRefId,
-      message: `Timeout menghubungi Digiflazz (${timeoutMsg}). Pesanan masuk antrean cek status dengan ref_id ${order.digiflazzRefId}.`
-    };
-  }
-  const normalized = normalizeDigiflazzStatus(dataObj.status);
-  const rc = dataObj.rc !== void 0 ? String(dataObj.rc) : null;
-  const msg = dataObj.message !== void 0 ? String(dataObj.message) : null;
-  const sn = dataObj.sn !== void 0 && dataObj.sn !== null ? String(dataObj.sn).trim() || null : null;
-  const providerPrice = dataObj.price !== void 0 && Number.isFinite(Number(dataObj.price)) ? Math.round(Number(dataObj.price)) : null;
-  const buyerLastSaldo = dataObj.buyer_last_saldo !== void 0 && Number.isFinite(Number(dataObj.buyer_last_saldo)) ? Math.round(Number(dataObj.buyer_last_saldo)) : null;
-  const doneIso = (/* @__PURE__ */ new Date()).toISOString();
-  await db.update(digiflazzTransactions).set({
-    providerStatus: normalized,
-    rc,
-    message: msg,
-    serialNumber: sn,
-    providerPrice,
-    buyerLastSaldo,
-    lastError: normalized === "FAILED" ? msg : null,
-    rawResponseJson: JSON.stringify(sanitizeActivityMetadata(dataObj)),
-    updatedAt: doneIso
-  }).where(eq13(digiflazzTransactions.id, txId));
-  const freshOrderRows = await db.select().from(digitalOrders).where(eq13(digitalOrders.id, order.id)).limit(1);
-  const latestOrder = freshOrderRows[0] ?? order;
-  const orderStatus = await applyDigiflazzOutcomeToOrder(
-    db,
-    latestOrder,
-    {
-      providerStatus: normalized,
-      rc,
-      message: msg,
-      serialNumber: sn,
-      providerPrice,
-      source: "topup_response"
-    },
-    options?.notifyTransports
-  );
-  return {
-    ok: normalized !== "FAILED",
-    providerStatus: normalized,
-    orderStatus,
-    refId: order.digiflazzRefId,
-    serialNumber: sn,
-    message: msg || `Status Digiflazz: ${normalized}`
-  };
-}
-var MIN_STATUS_CHECK_INTERVAL_MS = 45e3;
-async function checkDigiflazzTransactionStatus(db, digitalOrderId, options) {
-  const orderRows = await db.select().from(digitalOrders).where(eq13(digitalOrders.id, digitalOrderId)).limit(1);
-  if (orderRows.length === 0) {
-    throw new Error("Pesanan digital tidak ditemukan.");
-  }
-  const order = orderRows[0];
-  const txRows = await db.select().from(digiflazzTransactions).where(eq13(digiflazzTransactions.digitalOrderId, order.id)).limit(1);
-  if (txRows.length === 0) {
-    throw new Error(
-      "Belum ada catatan transaksi Digiflazz untuk pesanan ini. Gunakan topup terlebih dahulu jika pembayaran sudah terverifikasi."
-    );
-  }
-  const tx = txRows[0];
-  if (tx.providerStatus === "SUCCESS") {
-    const orderStatus2 = await applyDigiflazzOutcomeToOrder(
-      db,
-      order,
-      {
-        providerStatus: "SUCCESS",
-        rc: tx.rc,
-        message: tx.message,
-        serialNumber: tx.serialNumber,
-        providerPrice: tx.providerPrice,
-        source: "status_check"
-      },
-      options?.notifyTransports
-    );
-    return {
-      ok: true,
-      providerStatus: "SUCCESS",
-      orderStatus: orderStatus2,
-      refId: tx.refId,
-      serialNumber: tx.serialNumber,
-      message: "Transaksi sudah berstatus Sukses."
-    };
-  }
-  if (!options?.bypassCooldown && tx.providerStatus === "PENDING" && tx.lastStatusCheckAt) {
-    const elapsed = Date.now() - new Date(tx.lastStatusCheckAt).getTime();
-    if (elapsed >= 0 && elapsed < MIN_STATUS_CHECK_INTERVAL_MS) {
-      const waitSec = Math.ceil((MIN_STATUS_CHECK_INTERVAL_MS - elapsed) / 1e3);
-      return {
-        ok: false,
-        throttled: true,
-        providerStatus: tx.providerStatus,
-        orderStatus: order.status,
-        refId: tx.refId,
-        message: `Cek status ke Digiflazz dibatasi interval. Coba lagi dalam ${waitSec} detik.`
-      };
-    }
-  }
-  const config = getDigiflazzConfigStatus();
-  if (!config.configured) {
-    return {
-      ok: false,
-      providerStatus: tx.providerStatus,
-      orderStatus: order.status,
-      refId: tx.refId,
-      message: config.message
-    };
-  }
-  const username = process.env.DIGIFLAZZ_USERNAME.trim();
-  const apiKey = process.env.DIGIFLAZZ_API_KEY.trim();
-  const sign = generateDigiflazzSign(username, apiKey, tx.refId);
-  const fetchImpl = options?.fetchFn ?? fetch;
-  const checkPayload = {
-    username,
-    buyer_sku_code: tx.buyerSkuCode,
-    customer_no: tx.customerNo,
-    ref_id: tx.refId,
-    // STRICTLY IDENTICAL ref_id
-    sign
-  };
-  if (config.testingMode) {
-    checkPayload.testing = true;
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const resp = await fetchImpl(`${config.apiBaseUrl}/transaction`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(checkPayload)
-  });
-  const parsed = await resp.json().catch(() => null);
-  if (!resp.ok || !parsed || typeof parsed.data !== "object" || parsed.data === null) {
-    const errMsg = String(
-      parsed?.data?.message || parsed?.message || `Digiflazz status check HTTP ${resp.status}`
-    );
-    await db.update(digiflazzTransactions).set({
-      lastStatusCheckAt: nowIso,
-      requestCount: tx.requestCount + 1,
-      lastError: errMsg,
-      updatedAt: nowIso
-    }).where(eq13(digiflazzTransactions.id, tx.id));
-    return {
-      ok: false,
-      providerStatus: tx.providerStatus,
-      orderStatus: order.status,
-      refId: tx.refId,
-      message: `Cek status Digiflazz gagal: ${errMsg}`
-    };
-  }
-  const dataObj = parsed.data;
-  const normalized = normalizeDigiflazzStatus(dataObj.status);
-  const rc = dataObj.rc !== void 0 ? String(dataObj.rc) : null;
-  const msg = dataObj.message !== void 0 ? String(dataObj.message) : null;
-  const sn = dataObj.sn !== void 0 && dataObj.sn !== null ? String(dataObj.sn).trim() || null : null;
-  const providerPrice = dataObj.price !== void 0 && Number.isFinite(Number(dataObj.price)) ? Math.round(Number(dataObj.price)) : null;
-  await db.update(digiflazzTransactions).set({
-    providerStatus: normalized,
-    rc,
-    message: msg,
-    serialNumber: sn,
-    providerPrice,
-    lastStatusCheckAt: nowIso,
-    requestCount: tx.requestCount + 1,
-    lastError: normalized === "FAILED" ? msg : null,
-    rawResponseJson: JSON.stringify(sanitizeActivityMetadata(dataObj)),
-    updatedAt: nowIso
-  }).where(eq13(digiflazzTransactions.id, tx.id));
-  await db.insert(digitalTransactionAuditLogs).values({
-    id: crypto18.randomUUID(),
-    digitalOrderId: order.id,
-    entityType: "digiflazz_transaction",
-    entityId: tx.refId,
-    action: "digiflazz_status_checked",
-    actorUserId: options?.actorUserId ?? null,
-    afterJson: JSON.stringify(
-      sanitizeActivityMetadata({
-        refId: tx.refId,
-        providerStatus: normalized,
-        rc,
-        serialNumber: sn
-      })
-    ),
-    createdAt: nowIso
-  });
-  const orderStatus = await applyDigiflazzOutcomeToOrder(
-    db,
-    order,
-    {
-      providerStatus: normalized,
-      rc,
-      message: msg,
-      serialNumber: sn,
-      providerPrice,
-      source: "status_check"
-    },
-    options?.notifyTransports
-  );
-  return {
-    ok: true,
-    providerStatus: normalized,
-    orderStatus,
-    refId: tx.refId,
-    serialNumber: sn,
-    message: msg || `Status Digiflazz diperbarui: ${normalized}`
-  };
-}
-
-// src/server/midtransService.ts
+// src/server/resellerHybridRoutes.ts
 import crypto19 from "node:crypto";
-import { eq as eq14 } from "drizzle-orm";
-function getMidtransConfigStatus() {
-  const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim() || "";
-  const clientKey = process.env.MIDTRANS_CLIENT_KEY?.trim() || "";
-  const signatureSecret = process.env.MIDTRANS_SIGNATURE_SECRET_KEY?.trim() || "";
-  const merchantId = process.env.MIDTRANS_MERCHANT_ID?.trim() || null;
-  const isProduction = process.env.MIDTRANS_IS_PRODUCTION === "true";
-  const configured = Boolean(serverKey && clientKey);
-  const environment = isProduction ? "PRODUCTION" : "SANDBOX";
-  const status = !configured ? "NOT_CONFIGURED" : isProduction ? "PRODUCTION" : "SANDBOX";
-  return {
-    configured,
-    environment,
-    status,
-    isProduction,
-    clientKey: configured ? clientKey : null,
-    merchantId,
-    signatureSecretConfigured: Boolean(signatureSecret || serverKey),
-    snapJsUrl: isProduction ? "https://app.midtrans.com/snap/snap.js" : "https://app.sandbox.midtrans.com/snap/snap.js",
-    snapApiBase: isProduction ? "https://app.midtrans.com/snap/v1" : "https://app.sandbox.midtrans.com/snap/v1",
-    coreApiBase: isProduction ? "https://api.midtrans.com/v2" : "https://api.sandbox.midtrans.com/v2",
-    requiredEnvVars: [
-      "MIDTRANS_SERVER_KEY",
-      "MIDTRANS_CLIENT_KEY",
-      "MIDTRANS_IS_PRODUCTION",
-      "MIDTRANS_MERCHANT_ID",
-      "MIDTRANS_SIGNATURE_SECRET_KEY"
-    ],
-    message: !configured ? "Payment gateway Midtrans belum dikonfigurasi (MIDTRANS_SERVER_KEY & MIDTRANS_CLIENT_KEY belum disetel)." : isProduction ? "Midtrans Production Gateway aktif." : "Midtrans Sandbox Gateway aktif untuk pengujian."
-  };
-}
-function buildMidtransBasicAuthHeader() {
-  const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim() || "";
-  if (!serverKey) return null;
-  return `Basic ${Buffer.from(`${serverKey}:`).toString("base64")}`;
-}
-function computeMidtransWebhookSignature(params) {
-  return crypto19.createHash("sha512").update(`${params.orderId}${params.statusCode}${params.grossAmount}${params.secretKey}`).digest("hex");
-}
-function verifyMidtransWebhookSignature(payload) {
-  const orderId = String(payload.order_id ?? "").trim();
-  const statusCode = String(payload.status_code ?? "").trim();
-  const grossAmount = String(payload.gross_amount ?? "").trim();
-  const signatureKey = String(payload.signature_key ?? "").trim().toLowerCase();
-  const secretKey = process.env.MIDTRANS_SIGNATURE_SECRET_KEY?.trim() || process.env.MIDTRANS_SERVER_KEY?.trim() || "";
-  if (!secretKey) {
-    return { valid: false, reason: "midtrans_signature_secret_missing" };
-  }
-  if (!orderId || !statusCode || !grossAmount || !signatureKey) {
-    return { valid: false, reason: "missing_required_signature_fields" };
-  }
-  const configuredMerchantId = process.env.MIDTRANS_MERCHANT_ID?.trim();
-  if (configuredMerchantId && payload.merchant_id !== void 0 && payload.merchant_id !== null) {
-    if (String(payload.merchant_id).trim() !== configuredMerchantId) {
-      return { valid: false, reason: "merchant_id_mismatch" };
-    }
-  }
-  const expected = computeMidtransWebhookSignature({
-    orderId,
-    statusCode,
-    grossAmount,
-    secretKey
-  }).toLowerCase();
-  const expectedBuf = Buffer.from(expected, "utf8");
-  const receivedBuf = Buffer.from(signatureKey, "utf8");
-  if (expectedBuf.length !== receivedBuf.length) {
-    return { valid: false, reason: "signature_length_mismatch" };
-  }
-  const matches = crypto19.timingSafeEqual(expectedBuf, receivedBuf);
-  return matches ? { valid: true } : { valid: false, reason: "invalid_signature" };
-}
-function classifyMidtransTransactionStatus(params) {
-  const tx = String(params.transactionStatus ?? "").trim().toLowerCase();
-  const fraud = String(params.fraudStatus ?? "").trim().toLowerCase();
-  if (tx === "settlement") return "VERIFIED";
-  if (tx === "capture") {
-    if (fraud === "deny") return "FAILED";
-    if (fraud === "challenge") return "PENDING";
-    return "VERIFIED";
-  }
-  if (tx === "pending" || tx === "authorize") return "PENDING";
-  if (tx === "expire") return "EXPIRED";
-  if (tx === "refund" || tx === "partial_refund") return "REFUNDED";
-  if (tx === "cancel" || tx === "deny" || tx === "failure") return "FAILED";
-  return "PENDING";
-}
-async function createMidtransTransaction(db, digitalOrderId, options) {
-  const config = getMidtransConfigStatus();
-  const orderRows = await db.select().from(digitalOrders).where(eq14(digitalOrders.id, digitalOrderId)).limit(1);
-  if (orderRows.length === 0) {
-    throw new Error("Pesanan digital tidak ditemukan.");
-  }
-  const order = orderRows[0];
-  const existingPayRows = await db.select().from(digitalPaymentRecords).where(eq14(digitalPaymentRecords.digitalOrderId, order.id)).limit(1);
-  const existingPay = existingPayRows[0];
-  if (existingPay?.snapToken && existingPay?.snapRedirectUrl && existingPay.grossAmount === order.grossAmount && order.paymentStatus !== "EXPIRED" && order.paymentStatus !== "FAILED") {
-    return {
-      ok: true,
-      snapToken: existingPay.snapToken,
-      redirectUrl: existingPay.snapRedirectUrl,
-      midtransOrderId: order.midtransOrderId,
-      clientKey: config.clientKey,
-      snapJsUrl: config.snapJsUrl,
-      isProduction: config.isProduction,
-      message: "Token pembayaran Midtrans sudah tersedia."
-    };
-  }
-  if (!config.configured) {
-    return {
-      ok: false,
-      notConfigured: true,
-      snapToken: null,
-      redirectUrl: null,
-      midtransOrderId: order.midtransOrderId,
-      clientKey: null,
-      snapJsUrl: config.snapJsUrl,
-      isProduction: config.isProduction,
-      message: config.message
-    };
-  }
-  let customerDetails = {
-    first_name: order.isGuest ? "Pelanggan Digital DGOINKS" : "Member DGOINKS"
-  };
-  if (order.userId) {
-    const userRows = await db.select({
-      fullName: users.fullName,
-      email: users.email,
-      phoneWhatsapp: users.phoneWhatsapp
-    }).from(users).where(eq14(users.id, order.userId)).limit(1);
-    if (userRows[0]) {
-      customerDetails = {
-        first_name: userRows[0].fullName.slice(0, 60),
-        email: userRows[0].email,
-        ...userRows[0].phoneWhatsapp ? { phone: userRows[0].phoneWhatsapp } : {}
-      };
-    }
-  } else {
-    if (order.guestEmail) customerDetails.email = order.guestEmail;
-    if (order.guestPhone) customerDetails.phone = order.guestPhone;
-  }
-  const baseUrl = (options?.appBaseUrl || process.env.APP_URL || "").replace(/\/$/, "");
-  const callbacks = baseUrl ? {
-    finish: `${baseUrl}/digital-store/payment-pending?order_id=${encodeURIComponent(order.midtransOrderId)}`,
-    error: `${baseUrl}/digital-store/payment-failed?order_id=${encodeURIComponent(order.midtransOrderId)}`,
-    pending: `${baseUrl}/digital-store/payment-pending?order_id=${encodeURIComponent(order.midtransOrderId)}`
-  } : void 0;
-  const snapRequestBody = {
-    transaction_details: {
-      order_id: order.midtransOrderId,
-      gross_amount: order.grossAmount
-    },
-    item_details: [
-      {
-        id: order.buyerSkuCode.slice(0, 50),
-        price: order.unitSellingPrice,
-        quantity: order.quantity,
-        name: order.productName.slice(0, 50),
-        category: order.categorySlug
-      }
-    ],
-    customer_details: customerDetails,
-    ...callbacks ? { callbacks } : {},
-    expiry: {
-      unit: "minutes",
-      duration: 30
-    }
-  };
-  const authHeader = buildMidtransBasicAuthHeader();
-  const fetchImpl = options?.fetchFn ?? fetch;
-  const resp = await fetchImpl(`${config.snapApiBase}/transactions`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: authHeader
-    },
-    body: JSON.stringify(snapRequestBody)
-  });
-  const respData = await resp.json().catch(() => ({}));
-  if (!resp.ok || typeof respData.token !== "string") {
-    const errMessages = Array.isArray(respData.error_messages) ? respData.error_messages.join("; ") : String(respData.status_message || `Midtrans Snap HTTP ${resp.status}`);
-    await db.insert(digitalTransactionAuditLogs).values({
-      id: crypto19.randomUUID(),
-      digitalOrderId: order.id,
-      entityType: "digital_payment",
-      entityId: order.midtransOrderId,
-      action: "midtrans_snap_create_failed",
-      actorUserId: order.userId,
-      actorRole: order.buyerRoleCode,
-      afterJson: JSON.stringify(sanitizeActivityMetadata({ httpStatus: resp.status, error: errMessages })),
-      notes: errMessages
-    });
-    return {
-      ok: false,
-      snapToken: null,
-      redirectUrl: null,
-      midtransOrderId: order.midtransOrderId,
-      clientKey: config.clientKey,
-      snapJsUrl: config.snapJsUrl,
-      isProduction: config.isProduction,
-      message: `Gagal membuat sesi pembayaran Midtrans: ${errMessages}`
-    };
-  }
-  const snapToken = respData.token;
-  const redirectUrl = typeof respData.redirect_url === "string" ? respData.redirect_url : `${config.isProduction ? "https://app.midtrans.com" : "https://app.sandbox.midtrans.com"}/snap/v4/redirection/${snapToken}`;
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const expiresAt = new Date(Date.now() + 30 * 60 * 1e3).toISOString();
-  if (existingPay) {
-    await db.update(digitalPaymentRecords).set({
-      snapToken,
-      snapRedirectUrl: redirectUrl,
-      isProduction: config.isProduction,
-      grossAmount: order.grossAmount,
-      expiryTime: expiresAt,
-      rawResponseJson: JSON.stringify(
-        sanitizeActivityMetadata({
-          hasToken: true,
-          redirectUrl,
-          environment: config.environment
-        })
-      ),
-      updatedAt: nowIso
-    }).where(eq14(digitalPaymentRecords.id, existingPay.id));
-  } else {
-    await db.insert(digitalPaymentRecords).values({
-      id: crypto19.randomUUID(),
-      digitalOrderId: order.id,
-      midtransOrderId: order.midtransOrderId,
-      snapToken,
-      snapRedirectUrl: redirectUrl,
-      isProduction: config.isProduction,
-      grossAmount: order.grossAmount,
-      gatewayFeeAmount: 0,
-      transactionStatus: "pending",
-      expiryTime: expiresAt,
-      verifiedByWebhook: false,
-      verifiedByStatusApi: false,
-      rawResponseJson: JSON.stringify(
-        sanitizeActivityMetadata({
-          hasToken: true,
-          redirectUrl,
-          environment: config.environment
-        })
-      ),
-      createdAt: nowIso,
-      updatedAt: nowIso
-    });
-  }
-  if (order.status === "CREATED" && canTransitionDigitalOrderStatus("CREATED", "WAITING_PAYMENT")) {
-    await db.update(digitalOrders).set({
-      status: "WAITING_PAYMENT",
-      expiresAt,
-      updatedAt: nowIso
-    }).where(eq14(digitalOrders.id, order.id));
-    await db.insert(digitalOrderStatusHistory).values({
-      id: crypto19.randomUUID(),
-      digitalOrderId: order.id,
-      fromStatus: "CREATED",
-      toStatus: "WAITING_PAYMENT",
-      actorType: "system",
-      actorId: order.userId,
-      notes: `Sesi Midtrans Snap (${config.environment}) berhasil dibuat.`,
-      createdAt: nowIso
-    });
-  }
-  await db.insert(digitalTransactionAuditLogs).values({
-    id: crypto19.randomUUID(),
-    digitalOrderId: order.id,
-    entityType: "digital_payment",
-    entityId: order.midtransOrderId,
-    action: "midtrans_snap_created",
-    actorUserId: order.userId,
-    actorRole: order.buyerRoleCode,
-    afterJson: JSON.stringify({
-      environment: config.environment,
-      grossAmount: order.grossAmount
-    }),
-    createdAt: nowIso
-  });
-  await recordActivityEvent(db, {
-    userId: order.userId,
-    actorRole: order.buyerRoleCode,
-    activityType: "digital_payment_snap_created",
-    category: "commerce",
-    entityType: "digital_order",
-    entityId: order.id,
-    metadata: {
-      orderNumber: order.orderNumber,
-      grossAmount: order.grossAmount,
-      environment: config.environment
-    }
-  });
-  return {
-    ok: true,
-    snapToken,
-    redirectUrl,
-    midtransOrderId: order.midtransOrderId,
-    clientKey: config.clientKey,
-    snapJsUrl: config.snapJsUrl,
-    isProduction: config.isProduction,
-    message: "Sesi pembayaran Midtrans Snap siap digunakan."
-  };
-}
-async function fetchMidtransTransactionStatus(midtransOrderId, fetchFn = fetch) {
-  const config = getMidtransConfigStatus();
-  const authHeader = buildMidtransBasicAuthHeader();
-  if (!config.configured || !authHeader) {
-    return {
-      ok: false,
-      configured: false,
-      httpStatus: 503,
-      data: null,
-      error: config.message
-    };
+import { and as and12, asc as asc8, desc as desc13, eq as eq14, inArray as inArray12, sql as sql10 } from "drizzle-orm";
+async function requireApprovedReseller(req, res, next) {
+  const config = getTursoConfigStatus();
+  const db = getDb();
+  if (!config.configured || !db) {
+    return res.status(503).json({ ok: false, message: config.message });
   }
   try {
-    const resp = await fetchFn(
-      `${config.coreApiBase}/${encodeURIComponent(midtransOrderId)}/status`,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: authHeader
-        }
-      }
-    );
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok || !data) {
-      return {
+    const user = await resolveSessionUser(req);
+    if (!user) {
+      return res.status(401).json({
         ok: false,
-        configured: true,
-        httpStatus: resp.status,
-        data,
-        error: String(data?.status_message || `Midtrans Status API HTTP ${resp.status}`)
-      };
+        message: "Authentication required. Please sign in to continue."
+      });
     }
-    return {
-      ok: true,
-      configured: true,
-      httpStatus: resp.status,
-      data
+    const pp = user.partnerProfile;
+    if (!pp || pp.partnerTier !== "reseller" || pp.verificationStatus !== "approved") {
+      return res.status(403).json({
+        ok: false,
+        message: "Akses khusus untuk Reseller DGOINKS yang telah diverifikasi dan disetujui administrator."
+      });
+    }
+    const wh = await ensureResellerWarehouse(db, {
+      id: pp.id,
+      partnerCode: pp.partnerCode,
+      businessName: pp.businessName,
+      contactPerson: pp.contactPerson,
+      phoneWhatsapp: pp.phoneWhatsapp,
+      cityProvince: pp.cityProvince,
+      publicAddress: pp.publicAddress
+    });
+    req.authUser = user;
+    req.resellerCtx = {
+      partnerId: pp.id,
+      partnerCode: pp.partnerCode,
+      businessName: pp.businessName,
+      userId: user.id,
+      resellerWarehouseId: wh.id,
+      resellerWarehouseName: wh.name
     };
+    return next();
   } catch (err) {
-    return {
+    return res.status(500).json({
       ok: false,
-      configured: true,
-      httpStatus: 502,
-      data: null,
-      error: err instanceof Error ? err.message : "Midtrans Status API network error."
-    };
+      message: err instanceof Error ? err.message : "Unable to verify reseller access."
+    });
   }
 }
-function extractMidtransGatewayFee(payload) {
-  const raw = payload.fee_amount ?? payload.mdr_amount ?? payload.gateway_fee ?? 0;
-  const num = Math.round(Number(raw));
-  return Number.isFinite(num) && num > 0 ? num : 0;
-}
-
-// src/server/digitalStoreRoutes.ts
-function hashGuestAccessToken(token) {
-  return crypto20.createHash("sha256").update(token.trim()).digest("hex");
-}
-function generateDigitalOrderIdentifiers() {
-  const datePart = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10).replace(/-/g, "");
-  const rand = crypto20.randomBytes(4).toString("hex").toUpperCase();
-  const shortUuid = crypto20.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
-  return {
-    orderNumber: `DGD-${datePart}-${rand}`,
-    midtransOrderId: `DGOINKS-DIG-${datePart}-${shortUuid}`,
-    digiflazzRefId: `DGF-${datePart}-${shortUuid}`
+function registerResellerHybridRoutes(app) {
+  const canReadPricingOrCatalog = async (req, res, next) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ ok: false, message: "Database unavailable." });
+    const user = await resolveSessionUser(req);
+    if (!user) return res.status(401).json({ ok: false, message: "Authentication required." });
+    const allowed = hasOperationalCapability(user.roleCode, user.secondaryRoles, "pricing.manage") || hasOperationalCapability(user.roleCode, user.secondaryRoles, "catalog.manage") || hasOperationalCapability(user.roleCode, user.secondaryRoles, "operations.dashboard.read");
+    if (!allowed) {
+      return res.status(403).json({ ok: false, message: "Insufficient permissions." });
+    }
+    req.authUser = user;
+    return next();
   };
-}
-function parsePagination3(query) {
-  const pageRaw = Number(query.page ?? 1);
-  const sizeRaw = Number(query.pageSize ?? 20);
-  const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
-  const pageSize = Number.isFinite(sizeRaw) && sizeRaw >= 1 ? Math.min(100, Math.floor(sizeRaw)) : 20;
-  return { page, pageSize, offset: (page - 1) * pageSize };
-}
-function resolveAppBaseUrl(req) {
-  const envUrl = process.env.APP_URL?.trim();
-  if (envUrl) return envUrl.replace(/\/$/, "");
-  const host = typeof req.headers.host === "string" ? req.headers.host : "";
-  if (!host) return "";
-  const proto = typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"].split(",")[0].trim() : req.protocol || "http";
-  return `${proto}://${host}`;
-}
-function formatPublicOrderResponse(order, payment, digiflazzTx) {
-  return {
-    id: order.id,
-    orderNumber: order.orderNumber,
-    midtransOrderId: order.midtransOrderId,
-    digiflazzRefId: order.digiflazzRefId,
-    isGuest: Boolean(order.isGuest),
-    buyerRoleCode: order.buyerRoleCode,
-    categorySlug: order.categorySlug,
-    buyerSkuCode: order.buyerSkuCode,
-    productName: order.productName,
-    brand: order.brand,
-    customerNoMasked: order.customerNoMasked,
-    quantity: order.quantity,
-    unitBasePrice: order.unitBasePrice,
-    unitMarkupAmount: order.unitMarkupAmount,
-    unitSellingPrice: order.unitSellingPrice,
-    totalMarkupAmount: order.totalMarkupAmount,
-    grossAmount: order.grossAmount,
-    currency: order.currency,
-    status: order.status,
-    paymentStatus: order.paymentStatus,
-    fulfillmentStatus: order.fulfillmentStatus,
-    serialNumber: order.status === "SUCCESS" ? order.serialNumber : null,
-    failureReason: order.failureReason,
-    expiresAt: order.expiresAt,
-    createdAt: order.createdAt,
-    updatedAt: order.updatedAt,
-    payment: payment ? {
-      paymentType: payment.paymentType,
-      transactionStatus: payment.transactionStatus,
-      settlementTime: payment.settlementTime,
-      expiryTime: payment.expiryTime,
-      snapToken: order.paymentStatus === "UNPAID" || order.paymentStatus === "PENDING" ? payment.snapToken : null,
-      snapRedirectUrl: order.paymentStatus === "UNPAID" || order.paymentStatus === "PENDING" ? payment.snapRedirectUrl : null,
-      isProduction: Boolean(payment.isProduction),
-      verifiedByWebhook: Boolean(payment.verifiedByWebhook)
-    } : null,
-    provider: digiflazzTx ? {
-      providerStatus: digiflazzTx.providerStatus,
-      rc: digiflazzTx.rc,
-      message: digiflazzTx.message,
-      serialNumber: order.status === "SUCCESS" ? digiflazzTx.serialNumber : null,
-      lastStatusCheckAt: digiflazzTx.lastStatusCheckAt
-    } : null
-  };
-}
-async function applyVerifiedOrUpdatedMidtransState(db, params) {
-  const { order, options } = params;
-  const classified = classifyMidtransTransactionStatus({
-    transactionStatus: params.transactionStatus,
-    fraudStatus: params.fraudStatus
-  });
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  if ((order.paymentStatus === "VERIFIED" || order.status === "SUCCESS") && classified !== "REFUNDED" && classified !== "VERIFIED") {
-    return { classified, skippedDowngrade: true };
-  }
-  const existingPayRows = await db.select().from(digitalPaymentRecords).where(eq15(digitalPaymentRecords.digitalOrderId, order.id)).limit(1);
-  if (existingPayRows[0]) {
-    await db.update(digitalPaymentRecords).set({
-      midtransTransactionId: params.transactionId ?? existingPayRows[0].midtransTransactionId,
-      paymentType: params.paymentType ?? existingPayRows[0].paymentType,
-      transactionStatus: params.transactionStatus,
-      fraudStatus: params.fraudStatus,
-      statusCode: params.statusCode,
-      settlementTime: params.settlementTime ?? existingPayRows[0].settlementTime,
-      gatewayFeeAmount: params.gatewayFee || existingPayRows[0].gatewayFeeAmount,
-      verifiedByWebhook: params.verifiedByWebhook || existingPayRows[0].verifiedByWebhook,
-      verifiedByStatusApi: params.verifiedByStatusApi || existingPayRows[0].verifiedByStatusApi,
-      rawResponseJson: JSON.stringify(sanitizeActivityMetadata(params.rawSummary)),
-      updatedAt: nowIso
-    }).where(eq15(digitalPaymentRecords.id, existingPayRows[0].id));
-  } else {
-    await db.insert(digitalPaymentRecords).values({
-      id: crypto20.randomUUID(),
-      digitalOrderId: order.id,
-      midtransOrderId: order.midtransOrderId,
-      midtransTransactionId: params.transactionId,
-      isProduction: process.env.MIDTRANS_IS_PRODUCTION === "true",
-      grossAmount: order.grossAmount,
-      gatewayFeeAmount: params.gatewayFee,
-      paymentType: params.paymentType,
-      transactionStatus: params.transactionStatus,
-      fraudStatus: params.fraudStatus,
-      statusCode: params.statusCode,
-      settlementTime: params.settlementTime,
-      verifiedByWebhook: params.verifiedByWebhook,
-      verifiedByStatusApi: params.verifiedByStatusApi,
-      rawResponseJson: JSON.stringify(sanitizeActivityMetadata(params.rawSummary)),
-      createdAt: nowIso,
-      updatedAt: nowIso
-    });
-  }
-  const effectiveGatewayFee = params.gatewayFee || order.paymentGatewayFee || 0;
-  const netMarginAmount = order.totalMarkupAmount - effectiveGatewayFee;
-  if (classified === "VERIFIED") {
-    const wasAlreadyVerified = order.paymentStatus === "VERIFIED";
-    if (!wasAlreadyVerified) {
-      await db.update(digitalOrders).set({
-        status: "PAYMENT_VERIFIED",
-        paymentStatus: "VERIFIED",
-        paymentGatewayFee: effectiveGatewayFee,
-        netMarginAmount,
-        updatedAt: nowIso
-      }).where(eq15(digitalOrders.id, order.id));
-      await db.insert(digitalOrderStatusHistory).values({
-        id: crypto20.randomUUID(),
-        digitalOrderId: order.id,
-        fromStatus: order.status,
-        toStatus: "PAYMENT_VERIFIED",
-        actorType: params.verifiedByWebhook ? "midtrans_webhook" : "midtrans_status_api",
-        notes: `Pembayaran Midtrans terverifikasi (${params.transactionStatus}${params.paymentType ? ` via ${params.paymentType}` : ""}).`,
-        createdAt: nowIso
-      });
-      await db.insert(digitalTransactionAuditLogs).values({
-        id: crypto20.randomUUID(),
-        digitalOrderId: order.id,
-        entityType: "digital_payment",
-        entityId: order.midtransOrderId,
-        action: "midtrans_payment_verified",
-        afterJson: JSON.stringify({
-          transactionStatus: params.transactionStatus,
-          paymentType: params.paymentType,
-          gatewayFee: effectiveGatewayFee,
-          netMarginAmount
-        }),
-        createdAt: nowIso
-      });
-      if (order.userId) {
-        await createAndQueueBusinessNotification(db, {
-          recipientUserId: order.userId,
-          category: "payment",
-          notificationType: "digital_payment_verified",
-          title: `Pembayaran Digital ${order.orderNumber} Terverifikasi`,
-          message: `Pembayaran sebesar Rp${order.grossAmount.toLocaleString("id-ID")} untuk ${order.productName} telah terverifikasi. Pesanan sedang diteruskan ke provider.`,
-          relatedEntityType: "digital_order",
-          relatedRecordId: order.id,
-          priority: "normal",
-          idempotencyKey: `digital_payment_verified:${order.id}`,
-          transports: options?.notifyTransports
-        });
-      }
-    }
-    const topupResult = await sendDigiflazzTopup(db, order.id, {
-      fetchFn: options?.fetchFn,
-      notifyTransports: options?.notifyTransports
-    });
-    return { classified, topupResult };
-  }
-  if (classified === "PENDING") {
-    if (order.paymentStatus !== "PENDING") {
-      await db.update(digitalOrders).set({
-        status: order.status === "CREATED" || order.status === "WAITING_PAYMENT" ? "PAYMENT_PENDING" : order.status,
-        paymentStatus: "PENDING",
-        updatedAt: nowIso
-      }).where(eq15(digitalOrders.id, order.id));
-    }
-    return { classified };
-  }
-  if (classified === "EXPIRED" && order.paymentStatus !== "VERIFIED") {
-    await db.update(digitalOrders).set({
-      status: "EXPIRED",
-      paymentStatus: "EXPIRED",
-      updatedAt: nowIso
-    }).where(eq15(digitalOrders.id, order.id));
-    await db.insert(digitalOrderStatusHistory).values({
-      id: crypto20.randomUUID(),
-      digitalOrderId: order.id,
-      fromStatus: order.status,
-      toStatus: "EXPIRED",
-      actorType: "midtrans_webhook",
-      notes: "Sesi pembayaran Midtrans kedaluwarsa.",
-      createdAt: nowIso
-    });
-    return { classified };
-  }
-  if (classified === "FAILED" && order.paymentStatus !== "VERIFIED") {
-    await db.update(digitalOrders).set({
-      status: "FAILED",
-      paymentStatus: "FAILED",
-      failureReason: `Pembayaran Midtrans ${params.transactionStatus}.`,
-      updatedAt: nowIso
-    }).where(eq15(digitalOrders.id, order.id));
-    await db.insert(digitalOrderStatusHistory).values({
-      id: crypto20.randomUUID(),
-      digitalOrderId: order.id,
-      fromStatus: order.status,
-      toStatus: "FAILED",
-      actorType: "midtrans_webhook",
-      notes: `Pembayaran Midtrans gagal/dibatalkan (${params.transactionStatus}).`,
-      createdAt: nowIso
-    });
-    return { classified };
-  }
-  return { classified };
-}
-function registerDigitalStoreRoutes(app, options) {
-  app.get("/api/digital-store/config", async (_req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    const midtrans = getMidtransConfigStatus();
-    const digiflazz = getDigiflazzConfigStatus();
-    if (!turso.configured || !db) {
-      return res.json({
-        ok: true,
-        configured: false,
-        categories: DIGITAL_STORE_CATEGORIES,
-        defaultMarkupAmount: DEFAULT_DIGITAL_MARKUP_IDR,
-        midtrans: {
-          configured: midtrans.configured,
-          environment: midtrans.environment,
-          status: midtrans.status,
-          isProduction: midtrans.isProduction,
-          clientKey: midtrans.clientKey,
-          snapJsUrl: midtrans.snapJsUrl,
-          message: midtrans.message
-        },
-        digiflazz: {
-          configured: digiflazz.configured,
-          status: digiflazz.status,
-          testingMode: digiflazz.testingMode,
-          message: digiflazz.message
-        },
-        lastSyncedAt: null
-      });
-    }
-    try {
-      const [catRows, defaultMarkup, latestSyncRows] = await Promise.all([
-        db.select().from(digitalProductCategories).where(eq15(digitalProductCategories.isActive, true)),
-        getActiveDefaultDigitalMarkup(db),
-        db.select({ completedAt: digitalCatalogSyncLogs.completedAt }).from(digitalCatalogSyncLogs).where(eq15(digitalCatalogSyncLogs.status, "SUCCESS")).orderBy(desc13(digitalCatalogSyncLogs.completedAt)).limit(1)
-      ]);
-      const mergedCategories = catRows.length > 0 ? DIGITAL_STORE_CATEGORIES.map((def) => {
-        const dbCat = catRows.find((c) => c.slug === def.slug);
-        return dbCat ? {
-          ...def,
-          name: dbCat.name,
-          description: dbCat.description ?? def.description,
-          sortOrder: dbCat.sortOrder
-        } : def;
-      }).sort((a, b) => a.sortOrder - b.sortOrder) : DIGITAL_STORE_CATEGORIES;
-      return res.json({
-        ok: true,
-        configured: true,
-        categories: mergedCategories,
-        defaultMarkupAmount: defaultMarkup,
-        midtrans: {
-          configured: midtrans.configured,
-          environment: midtrans.environment,
-          status: midtrans.status,
-          isProduction: midtrans.isProduction,
-          clientKey: midtrans.clientKey,
-          snapJsUrl: midtrans.snapJsUrl,
-          message: midtrans.message
-        },
-        digiflazz: {
-          configured: digiflazz.configured,
-          status: digiflazz.status,
-          testingMode: digiflazz.testingMode,
-          message: digiflazz.message
-        },
-        lastSyncedAt: latestSyncRows[0]?.completedAt ?? null
-      });
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : "Gagal memuat konfigurasi Digital Store."
-      });
-    }
-  });
-  app.get("/api/digital-store/catalog", async (req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    if (!turso.configured || !db) {
-      return res.json({
-        ok: true,
-        configured: false,
-        items: [],
-        brands: [],
-        defaultMarkupAmount: DEFAULT_DIGITAL_MARKUP_IDR
-      });
-    }
-    const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "all";
-    const brandFilter = typeof req.query.brand === "string" ? req.query.brand.trim().toUpperCase() : "";
-    const search = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
-    try {
-      const [rows, defaultMarkup] = await Promise.all([
-        db.select().from(digitalProducts).where(
-          and12(
-            eq15(digitalProducts.isAdminEnabled, true),
-            eq15(digitalProducts.buyerProductStatus, true),
-            eq15(digitalProducts.sellerProductStatus, true)
-          )
-        ),
-        getActiveDefaultDigitalMarkup(db)
-      ]);
-      const now = /* @__PURE__ */ new Date();
-      const eligibleRows = rows.map((r) => ({
-        id: r.id,
-        categorySlug: r.categorySlug,
-        buyerSkuCode: r.buyerSkuCode,
-        productName: r.productName,
-        brand: r.brand,
-        typeName: r.typeName,
-        sellerName: r.sellerName,
-        basePrice: r.basePrice,
-        markupAmount: defaultMarkup,
-        sellingPrice: r.basePrice + defaultMarkup,
-        buyerProductStatus: Boolean(r.buyerProductStatus),
-        sellerProductStatus: Boolean(r.sellerProductStatus),
-        isAdminEnabled: Boolean(r.isAdminEnabled),
-        unlimitedStock: Boolean(r.unlimitedStock),
-        stock: r.stock,
-        multi: Boolean(r.multi),
-        startCutOff: r.startCutOff,
-        endCutOff: r.endCutOff,
-        description: r.description,
-        requiresZoneId: Boolean(r.requiresZoneId),
-        inputSchemaJson: r.inputSchemaJson,
-        lastSyncedAt: r.lastSyncedAt
-      })).filter((p) => isDigitalProductPubliclyEligible(p, now));
-      const filtered = eligibleRows.filter((p) => {
-        if (category !== "all" && p.categorySlug !== category) return false;
-        if (brandFilter && p.brand.toUpperCase() !== brandFilter) return false;
-        if (search) {
-          const haystack = `${p.productName} ${p.brand} ${p.buyerSkuCode} ${p.description ?? ""}`.toLowerCase();
-          if (!haystack.includes(search)) return false;
-        }
-        return true;
-      }).sort((a, b) => a.sellingPrice - b.sellingPrice || a.productName.localeCompare(b.productName));
-      const brandSet = /* @__PURE__ */ new Set();
-      for (const item of eligibleRows) {
-        if (category === "all" || item.categorySlug === category) {
-          brandSet.add(item.brand);
-        }
-      }
-      return res.json({
-        ok: true,
-        configured: true,
-        defaultMarkupAmount: defaultMarkup,
-        brands: Array.from(brandSet).sort(),
-        items: filtered.map((p) => ({
-          id: p.id,
-          categorySlug: p.categorySlug,
-          buyerSkuCode: p.buyerSkuCode,
-          productName: p.productName,
-          brand: p.brand,
-          typeName: p.typeName,
-          basePrice: p.basePrice,
-          markupAmount: p.markupAmount,
-          sellingPrice: p.sellingPrice,
-          unlimitedStock: p.unlimitedStock,
-          stock: p.stock,
-          multi: p.multi,
-          description: p.description,
-          requiresZoneId: p.requiresZoneId,
-          inputSchema: resolveDigitalInputSchema(
-            p.categorySlug,
-            p.brand,
-            p.requiresZoneId,
-            p.description
-          ),
-          lastSyncedAt: p.lastSyncedAt
-        }))
-      });
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : "Gagal memuat katalog produk digital."
-      });
-    }
-  });
-  app.post("/api/digital-store/orders", async (req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    if (!turso.configured || !db) {
-      return res.status(503).json({ ok: false, message: turso.message });
-    }
-    try {
-      const sessionUser = await resolveSessionUser(req).catch(() => null);
-      const buyerSkuCode = String(req.body?.buyerSkuCode ?? "").trim();
-      const quantity = req.body?.quantity !== void 0 ? Number(req.body.quantity) : 1;
-      const expectedUnitPrice = req.body?.expectedUnitPrice !== void 0 ? Number(req.body.expectedUnitPrice) : null;
-      const guestEmail = typeof req.body?.guestEmail === "string" && req.body.guestEmail.trim() ? req.body.guestEmail.trim().toLowerCase() : null;
-      const guestPhone = typeof req.body?.guestPhone === "string" && req.body.guestPhone.trim() ? req.body.guestPhone.trim() : null;
-      const rawIdempotencyKey = typeof req.headers["x-idempotency-key"] === "string" && req.headers["x-idempotency-key"].trim() || typeof req.body?.idempotencyKey === "string" && req.body.idempotencyKey.trim() || null;
-      if (!buyerSkuCode) {
-        return res.status(400).json({
-          ok: false,
-          message: "Kode produk digital (buyerSkuCode) wajib dipilih."
-        });
-      }
-      if (rawIdempotencyKey) {
-        const existingRows = await db.select().from(digitalOrders).where(eq15(digitalOrders.idempotencyKey, rawIdempotencyKey)).limit(1);
-        if (existingRows[0]) {
-          const existing = existingRows[0];
-          const [payRows2, snapRes2] = await Promise.all([
-            db.select().from(digitalPaymentRecords).where(eq15(digitalPaymentRecords.digitalOrderId, existing.id)).limit(1),
-            createMidtransTransaction(db, existing.id, {
-              fetchFn: options?.fetchFn,
-              appBaseUrl: resolveAppBaseUrl(req)
-            })
-          ]);
-          return res.status(200).json({
-            ok: true,
-            idempotent: true,
-            order: formatPublicOrderResponse(existing, payRows2[0] ?? null),
-            payment: snapRes2
-          });
-        }
-      }
-      const prodRows = await db.select().from(digitalProducts).where(eq15(digitalProducts.buyerSkuCode, buyerSkuCode)).limit(1);
-      if (prodRows.length === 0) {
-        return res.status(404).json({
-          ok: false,
-          message: "Produk digital tidak ditemukan dalam katalog aktif."
-        });
-      }
-      const prod = prodRows[0];
-      const activeMarkup = await getActiveDefaultDigitalMarkup(db);
-      const currentSellingPrice = prod.basePrice + activeMarkup;
-      const productView = {
-        id: prod.id,
-        categorySlug: prod.categorySlug,
-        buyerSkuCode: prod.buyerSkuCode,
-        productName: prod.productName,
-        brand: prod.brand,
-        typeName: prod.typeName,
-        sellerName: prod.sellerName,
-        basePrice: prod.basePrice,
-        markupAmount: activeMarkup,
-        sellingPrice: currentSellingPrice,
-        buyerProductStatus: Boolean(prod.buyerProductStatus),
-        sellerProductStatus: Boolean(prod.sellerProductStatus),
-        isAdminEnabled: Boolean(prod.isAdminEnabled),
-        unlimitedStock: Boolean(prod.unlimitedStock),
-        stock: prod.stock,
-        multi: Boolean(prod.multi),
-        startCutOff: prod.startCutOff,
-        endCutOff: prod.endCutOff,
-        description: prod.description,
-        requiresZoneId: Boolean(prod.requiresZoneId),
-        inputSchemaJson: prod.inputSchemaJson,
-        lastSyncedAt: prod.lastSyncedAt
-      };
-      if (!isDigitalProductPubliclyEligible(productView)) {
-        const inCutoff = isProductInCutOff(productView);
-        return res.status(409).json({
-          ok: false,
-          message: inCutoff ? `Produk ${prod.productName} sedang berada dalam jam cut-off provider (${prod.startCutOff}\u2013${prod.endCutOff} WIB).` : `Produk ${prod.productName} sedang tidak tersedia atau dinonaktifkan.`
-        });
-      }
-      if (expectedUnitPrice !== null && Number.isFinite(expectedUnitPrice)) {
-        if (Math.round(expectedUnitPrice) !== currentSellingPrice) {
-          return res.status(409).json({
-            ok: false,
-            priceChanged: true,
-            latestUnitPrice: currentSellingPrice,
-            message: `Harga produk telah diperbarui menjadi Rp${currentSellingPrice.toLocaleString("id-ID")}. Silakan konfirmasi harga terbaru.`
-          });
-        }
-      }
-      let pricing;
-      try {
-        pricing = computeDigitalOrderPricing({
-          unitBasePrice: prod.basePrice,
-          unitMarkupAmount: activeMarkup,
-          quantity
-        });
-      } catch (err) {
-        return res.status(400).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Jumlah pembelian tidak valid."
-        });
-      }
-      const inputPayload = {
-        phone: req.body?.input?.phone ?? req.body?.phone,
-        plnCustomerId: req.body?.input?.plnCustomerId ?? req.body?.plnCustomerId,
-        gameUserId: req.body?.input?.gameUserId ?? req.body?.gameUserId,
-        gameZoneId: req.body?.input?.gameZoneId ?? req.body?.gameZoneId
-      };
-      const validation = validateDigitalCustomerInput({
-        categorySlug: productView.categorySlug,
-        brand: prod.brand,
-        requiresZoneId: Boolean(prod.requiresZoneId),
-        description: prod.description,
-        input: inputPayload
-      });
-      if (!validation.valid) {
-        return res.status(400).json({
-          ok: false,
-          message: Object.values(validation.errors)[0] || "Data tujuan transaksi tidak valid.",
-          errors: validation.errors
-        });
-      }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const orderId = crypto20.randomUUID();
-      const { orderNumber, midtransOrderId, digiflazzRefId } = generateDigitalOrderIdentifiers();
-      const isGuest = !sessionUser;
-      const rawGuestAccessToken = isGuest ? crypto20.randomBytes(24).toString("hex") : null;
-      const guestTokenExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1e3).toISOString();
-      const orderExpiresAt = new Date(Date.now() + 30 * 60 * 1e3).toISOString();
-      await db.insert(digitalOrders).values({
-        id: orderId,
-        orderNumber,
-        idempotencyKey: rawIdempotencyKey,
-        userId: sessionUser?.id ?? null,
-        buyerRoleCode: sessionUser?.roleCode ?? "guest_customer",
-        isGuest,
-        guestEmail,
-        guestPhone,
-        categorySlug: productView.categorySlug,
-        digitalProductId: prod.id,
-        buyerSkuCode: prod.buyerSkuCode,
-        productName: prod.productName,
-        brand: prod.brand,
-        customerNo: validation.normalizedCustomerNo,
-        customerNoMasked: validation.maskedCustomerNo,
-        customerInputJson: JSON.stringify(
-          sanitizeActivityMetadata({
-            categorySlug: productView.categorySlug,
-            detectedOperator: validation.detectedOperator
-          })
-        ),
-        quantity: pricing.quantity,
-        unitBasePrice: pricing.unitBasePrice,
-        unitMarkupAmount: pricing.unitMarkupAmount,
-        unitSellingPrice: pricing.unitSellingPrice,
-        totalBaseCost: pricing.totalBaseCost,
-        totalMarkupAmount: pricing.totalMarkupAmount,
-        grossAmount: pricing.grossAmount,
-        paymentGatewayFee: 0,
-        netMarginAmount: pricing.totalMarkupAmount,
-        currency: "IDR",
-        status: "CREATED",
-        paymentStatus: "UNPAID",
-        fulfillmentStatus: "PENDING",
-        midtransOrderId,
-        digiflazzRefId,
-        expiresAt: orderExpiresAt,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      });
-      await db.insert(digitalOrderStatusHistory).values({
-        id: crypto20.randomUUID(),
-        digitalOrderId: orderId,
-        fromStatus: null,
-        toStatus: "CREATED",
-        actorType: isGuest ? "guest" : "user",
-        actorId: sessionUser?.id ?? null,
-        notes: `Pesanan digital dibuat untuk ${prod.productName} (${validation.maskedCustomerNo}).`,
-        createdAt: nowIso
-      });
-      if (rawGuestAccessToken) {
-        await db.insert(guestTransactionAccess).values({
-          id: crypto20.randomUUID(),
-          digitalOrderId: orderId,
-          orderNumber,
-          tokenHash: hashGuestAccessToken(rawGuestAccessToken),
-          expiresAt: guestTokenExpiresAt,
-          createdAt: nowIso
-        });
-      }
-      await db.insert(digitalTransactionAuditLogs).values({
-        id: crypto20.randomUUID(),
-        digitalOrderId: orderId,
-        entityType: "digital_order",
-        entityId: orderNumber,
-        action: "digital_order_created",
-        actorUserId: sessionUser?.id ?? null,
-        actorRole: sessionUser?.roleCode ?? "guest_customer",
-        afterJson: JSON.stringify({
-          buyerSkuCode: prod.buyerSkuCode,
-          quantity: pricing.quantity,
-          grossAmount: pricing.grossAmount,
-          unitMarkupAmount: pricing.unitMarkupAmount
-        }),
-        ipAddress: getRequestClientKey(req),
-        createdAt: nowIso
-      });
-      const snapRes = await createMidtransTransaction(db, orderId, {
-        fetchFn: options?.fetchFn,
-        appBaseUrl: resolveAppBaseUrl(req)
-      });
-      const [freshOrderRows, payRows] = await Promise.all([
-        db.select().from(digitalOrders).where(eq15(digitalOrders.id, orderId)).limit(1),
-        db.select().from(digitalPaymentRecords).where(eq15(digitalPaymentRecords.digitalOrderId, orderId)).limit(1)
-      ]);
-      return res.status(201).json({
-        ok: true,
-        order: formatPublicOrderResponse(freshOrderRows[0], payRows[0] ?? null),
-        payment: snapRes,
-        ...rawGuestAccessToken ? {
-          guestAccessToken: rawGuestAccessToken,
-          guestTokenNotice: "Simpan kode akses ini bersama Nomor Pesanan untuk melacak atau mengklaim transaksi tamu Anda."
-        } : {}
-      });
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : "Gagal membuat pesanan digital."
-      });
-    }
-  });
-  app.get("/api/digital-store/orders/guest-lookup", async (req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    if (!turso.configured || !db) {
-      return res.status(503).json({ ok: false, message: turso.message });
-    }
-    const orderNumber = typeof req.query.orderNumber === "string" ? req.query.orderNumber.trim() : "";
-    const accessToken = typeof req.query.accessToken === "string" && req.query.accessToken.trim() || typeof req.headers["x-guest-token"] === "string" && req.headers["x-guest-token"].trim() || "";
-    if (!orderNumber || !accessToken) {
-      return res.status(400).json({
-        ok: false,
-        message: "Pencarian transaksi tamu memerlukan Nomor Pesanan dan Kode Akses Rahasia secara bersamaan."
-      });
-    }
-    try {
-      const tokenHash = hashGuestAccessToken(accessToken);
-      const accessRows = await db.select().from(guestTransactionAccess).where(
-        and12(
-          eq15(guestTransactionAccess.orderNumber, orderNumber),
-          eq15(guestTransactionAccess.tokenHash, tokenHash)
-        )
-      ).limit(1);
-      if (accessRows.length === 0) {
-        return res.status(403).json({
-          ok: false,
-          message: "Nomor Pesanan atau Kode Akses Transaksi tidak cocok."
-        });
-      }
-      const access = accessRows[0];
-      if (access.expiresAt <= (/* @__PURE__ */ new Date()).toISOString()) {
-        return res.status(403).json({
-          ok: false,
-          message: "Masa berlaku kode akses tamu telah berakhir."
-        });
-      }
-      const [orderRows, payRows, digiRows, histRows] = await Promise.all([
-        db.select().from(digitalOrders).where(eq15(digitalOrders.id, access.digitalOrderId)).limit(1),
-        db.select().from(digitalPaymentRecords).where(eq15(digitalPaymentRecords.digitalOrderId, access.digitalOrderId)).limit(1),
-        db.select().from(digiflazzTransactions).where(eq15(digiflazzTransactions.digitalOrderId, access.digitalOrderId)).limit(1),
-        db.select({
-          id: digitalOrderStatusHistory.id,
-          fromStatus: digitalOrderStatusHistory.fromStatus,
-          toStatus: digitalOrderStatusHistory.toStatus,
-          notes: digitalOrderStatusHistory.notes,
-          createdAt: digitalOrderStatusHistory.createdAt
-        }).from(digitalOrderStatusHistory).where(eq15(digitalOrderStatusHistory.digitalOrderId, access.digitalOrderId)).orderBy(desc13(digitalOrderStatusHistory.createdAt))
-      ]);
-      if (orderRows.length === 0) {
-        return res.status(404).json({ ok: false, message: "Pesanan digital tidak ditemukan." });
-      }
-      return res.json({
-        ok: true,
-        order: formatPublicOrderResponse(orderRows[0], payRows[0] ?? null, digiRows[0] ?? null),
-        history: histRows
-      });
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : "Gagal melacak transaksi tamu."
-      });
-    }
-  });
-  app.post(
-    "/api/digital-store/orders/claim",
-    requireSameOriginForCookieMutation,
-    requireAuth,
-    async (req, res) => {
-      const db = getDb();
-      if (!db || !req.authUser) {
-        return res.status(503).json({ ok: false, message: "Database tidak tersedia." });
-      }
-      const orderNumber = String(req.body?.orderNumber ?? "").trim();
-      const accessToken = String(req.body?.accessToken ?? "").trim();
-      if (!orderNumber || !accessToken) {
-        return res.status(400).json({
-          ok: false,
-          message: "Nomor Pesanan dan Kode Akses Transaksi wajib diisi untuk klaim pesanan."
-        });
-      }
-      try {
-        const tokenHash = hashGuestAccessToken(accessToken);
-        const accessRows = await db.select().from(guestTransactionAccess).where(
-          and12(
-            eq15(guestTransactionAccess.orderNumber, orderNumber),
-            eq15(guestTransactionAccess.tokenHash, tokenHash)
-          )
-        ).limit(1);
-        if (accessRows.length === 0) {
-          return res.status(403).json({
-            ok: false,
-            message: "Nomor Pesanan atau Kode Akses Transaksi tamu tidak valid."
-          });
-        }
-        const access = accessRows[0];
-        if (access.claimedUserId && access.claimedUserId !== req.authUser.id) {
-          return res.status(409).json({
-            ok: false,
-            message: "Pesanan digital ini sudah diklaim oleh akun lain."
-          });
-        }
-        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        await db.update(digitalOrders).set({
-          userId: req.authUser.id,
-          isGuest: false,
-          claimedByUserId: req.authUser.id,
-          claimedAt: nowIso,
-          updatedAt: nowIso
-        }).where(eq15(digitalOrders.id, access.digitalOrderId));
-        await db.update(guestTransactionAccess).set({
-          claimedUserId: req.authUser.id,
-          claimedAt: nowIso
-        }).where(eq15(guestTransactionAccess.id, access.id));
-        await db.insert(digitalTransactionAuditLogs).values({
-          id: crypto20.randomUUID(),
-          digitalOrderId: access.digitalOrderId,
-          entityType: "digital_order",
-          entityId: orderNumber,
-          action: "guest_order_claimed",
-          actorUserId: req.authUser.id,
-          actorRole: req.authUser.roleCode,
-          notes: `Pesanan tamu ${orderNumber} diklaim ke akun ${req.authUser.memberId}.`,
-          createdAt: nowIso
-        });
-        return res.json({
-          ok: true,
-          message: `Transaksi ${orderNumber} berhasil dihubungkan ke akun Anda.`
-        });
-      } catch (err) {
-        return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Gagal mengklaim transaksi digital."
-        });
-      }
-    }
-  );
-  app.get("/api/digital-store/history", requireAuth, async (req, res) => {
-    const db = getDb();
-    if (!db || !req.authUser) {
-      return res.status(503).json({ ok: false, message: "Database tidak tersedia." });
-    }
-    const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "all";
-    const status = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "all";
-    const search = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
-    const fromDate = typeof req.query.fromDate === "string" ? req.query.fromDate.trim() : "";
-    const toDate = typeof req.query.toDate === "string" ? req.query.toDate.trim() : "";
-    const { page, pageSize, offset } = parsePagination3(req.query);
-    try {
-      const conditions = [eq15(digitalOrders.userId, req.authUser.id)];
-      if (category !== "all" && DIGITAL_CATEGORY_SLUGS.includes(category)) {
-        conditions.push(eq15(digitalOrders.categorySlug, category));
-      }
-      if (status !== "all") {
-        conditions.push(eq15(digitalOrders.status, status));
-      }
-      if (fromDate) {
-        conditions.push(gte2(digitalOrders.createdAt, fromDate));
-      }
-      if (toDate) {
-        conditions.push(lte2(digitalOrders.createdAt, `${toDate}T23:59:59.999Z`));
-      }
-      const rows = await db.select().from(digitalOrders).where(and12(...conditions)).orderBy(desc13(digitalOrders.createdAt));
-      const filtered = search ? rows.filter(
-        (r) => `${r.orderNumber} ${r.productName} ${r.brand} ${r.customerNoMasked}`.toLowerCase().includes(search)
-      ) : rows;
-      const paged = filtered.slice(offset, offset + pageSize);
-      const orderIds = paged.map((o) => o.id);
-      const [payRows, digiRows] = orderIds.length > 0 ? await Promise.all([
-        db.select().from(digitalPaymentRecords).where(inArray13(digitalPaymentRecords.digitalOrderId, orderIds)),
-        db.select().from(digiflazzTransactions).where(inArray13(digiflazzTransactions.digitalOrderId, orderIds))
-      ]) : [[], []];
-      const payMap = new Map(payRows.map((p) => [p.digitalOrderId, p]));
-      const digiMap = new Map(digiRows.map((d) => [d.digitalOrderId, d]));
-      return res.json({
-        ok: true,
-        total: filtered.length,
-        page,
-        pageSize,
-        items: paged.map(
-          (o) => formatPublicOrderResponse(o, payMap.get(o.id) ?? null, digiMap.get(o.id) ?? null)
-        )
-      });
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : "Gagal memuat riwayat transaksi digital."
-      });
-    }
-  });
-  app.get("/api/digital-store/orders/:orderIdentifier", async (req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    if (!turso.configured || !db) {
-      return res.status(503).json({ ok: false, message: turso.message });
-    }
-    const identifier = String(req.params.orderIdentifier ?? "").trim();
-    if (!identifier) {
-      return res.status(400).json({ ok: false, message: "ID pesanan tidak valid." });
-    }
-    try {
-      const orderRows = await db.select().from(digitalOrders).where(
-        or4(
-          eq15(digitalOrders.orderNumber, identifier),
-          eq15(digitalOrders.midtransOrderId, identifier),
-          eq15(digitalOrders.id, identifier)
-        )
-      ).limit(1);
-      if (orderRows.length === 0) {
-        return res.status(404).json({ ok: false, message: "Pesanan digital tidak ditemukan." });
-      }
-      let order = orderRows[0];
-      const sessionUser = await resolveSessionUser(req).catch(() => null);
-      const guestToken = typeof req.headers["x-guest-token"] === "string" && req.headers["x-guest-token"].trim() || typeof req.query.accessToken === "string" && req.query.accessToken.trim() || "";
-      let authorized = false;
-      if (sessionUser) {
-        if (order.userId && order.userId === sessionUser.id) {
-          authorized = true;
-        } else {
-          const { isSuperAdmin, grants } = await resolveUserGrants(db, sessionUser);
-          if (isSuperAdmin || grants.some((g) => g.moduleKey === "digital_store" && g.actionKey === "view")) {
-            authorized = true;
-          }
-        }
-      }
-      if (!authorized && guestToken) {
-        const accessRows = await db.select().from(guestTransactionAccess).where(
-          and12(
-            eq15(guestTransactionAccess.digitalOrderId, order.id),
-            eq15(guestTransactionAccess.tokenHash, hashGuestAccessToken(guestToken))
-          )
-        ).limit(1);
-        if (accessRows[0] && accessRows[0].expiresAt > (/* @__PURE__ */ new Date()).toISOString()) {
-          authorized = true;
-        }
-      }
-      if (!authorized) {
-        return res.status(403).json({
-          ok: false,
-          message: "Akses ditolak. Masuk ke akun pemilik transaksi atau masukkan Kode Akses Tamu untuk melihat detail pesanan."
-        });
-      }
-      if (req.query.refreshMidtrans === "1" && (order.paymentStatus === "UNPAID" || order.paymentStatus === "PENDING")) {
-        const statusRes = await fetchMidtransTransactionStatus(
-          order.midtransOrderId,
-          options?.fetchFn
-        );
-        if (statusRes.ok && statusRes.data) {
-          const grossMatched = Math.round(Number(statusRes.data.gross_amount ?? 0)) === order.grossAmount;
-          if (grossMatched) {
-            await applyVerifiedOrUpdatedMidtransState(db, {
-              order,
-              transactionStatus: String(statusRes.data.transaction_status ?? "pending"),
-              fraudStatus: statusRes.data.fraud_status !== void 0 ? String(statusRes.data.fraud_status) : null,
-              statusCode: statusRes.data.status_code !== void 0 ? String(statusRes.data.status_code) : null,
-              transactionId: statusRes.data.transaction_id !== void 0 ? String(statusRes.data.transaction_id) : null,
-              paymentType: statusRes.data.payment_type !== void 0 ? String(statusRes.data.payment_type) : null,
-              settlementTime: statusRes.data.settlement_time !== void 0 ? String(statusRes.data.settlement_time) : null,
-              gatewayFee: extractMidtransGatewayFee(statusRes.data),
-              verifiedByWebhook: false,
-              verifiedByStatusApi: true,
-              rawSummary: statusRes.data,
-              options
-            });
-            const reloaded = await db.select().from(digitalOrders).where(eq15(digitalOrders.id, order.id)).limit(1);
-            if (reloaded[0]) order = reloaded[0];
-          }
-        }
-      }
-      const [payRows, digiRows, histRows] = await Promise.all([
-        db.select().from(digitalPaymentRecords).where(eq15(digitalPaymentRecords.digitalOrderId, order.id)).limit(1),
-        db.select().from(digiflazzTransactions).where(eq15(digiflazzTransactions.digitalOrderId, order.id)).limit(1),
-        db.select({
-          id: digitalOrderStatusHistory.id,
-          fromStatus: digitalOrderStatusHistory.fromStatus,
-          toStatus: digitalOrderStatusHistory.toStatus,
-          notes: digitalOrderStatusHistory.notes,
-          createdAt: digitalOrderStatusHistory.createdAt
-        }).from(digitalOrderStatusHistory).where(eq15(digitalOrderStatusHistory.digitalOrderId, order.id)).orderBy(desc13(digitalOrderStatusHistory.createdAt))
-      ]);
-      return res.json({
-        ok: true,
-        order: formatPublicOrderResponse(order, payRows[0] ?? null, digiRows[0] ?? null),
-        history: histRows
-      });
-    } catch (err) {
-      return res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : "Gagal memuat status pesanan digital."
-      });
-    }
-  });
-  app.post("/api/webhooks/midtrans", async (req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    if (!turso.configured || !db) {
-      return res.status(503).json({ ok: false, message: turso.message });
-    }
-    const payload = req.body ?? {};
-    const midtransOrderId = String(payload.order_id ?? "").trim();
-    const transactionStatus = String(payload.transaction_status ?? "").trim();
-    const fraudStatus = payload.fraud_status !== void 0 && payload.fraud_status !== null ? String(payload.fraud_status) : null;
-    const statusCode = payload.status_code !== void 0 && payload.status_code !== null ? String(payload.status_code) : null;
-    const transactionId = payload.transaction_id !== void 0 && payload.transaction_id !== null ? String(payload.transaction_id) : null;
-    const grossAmountRaw = payload.gross_amount !== void 0 && payload.gross_amount !== null ? String(payload.gross_amount) : "";
-    const sigCheck = verifyMidtransWebhookSignature(payload);
-    const payloadHash = crypto20.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-    if (!sigCheck.valid) {
-      await db.insert(midtransWebhookEvents).values({
-        id: crypto20.randomUUID(),
-        idempotencyKey: `rejected_sig:${payloadHash}:${crypto20.randomUUID()}`,
-        midtransOrderId: midtransOrderId || "UNKNOWN",
-        transactionId,
-        transactionStatus,
-        fraudStatus,
-        grossAmount: grossAmountRaw,
-        signatureVerified: false,
-        payloadHash,
-        processingStatus: "rejected_signature",
-        rawSummaryJson: JSON.stringify({ reason: sigCheck.reason })
-      }).onConflictDoNothing();
-      return res.status(401).json({
-        ok: false,
-        message: `Signature Midtrans tidak valid (${sigCheck.reason}).`
-      });
-    }
-    const orderRows = await db.select().from(digitalOrders).where(eq15(digitalOrders.midtransOrderId, midtransOrderId)).limit(1);
-    if (orderRows.length === 0) {
-      return res.status(404).json({
-        ok: false,
-        message: `Pesanan Midtrans ${midtransOrderId} tidak ditemukan.`
-      });
-    }
-    const order = orderRows[0];
-    const webhookAmount = Math.round(Number(grossAmountRaw));
-    if (!Number.isFinite(webhookAmount) || webhookAmount !== order.grossAmount) {
-      await db.insert(midtransWebhookEvents).values({
-        id: crypto20.randomUUID(),
-        idempotencyKey: `rejected_amt:${midtransOrderId}:${payloadHash}`,
-        midtransOrderId,
-        transactionId,
-        transactionStatus,
-        fraudStatus,
-        grossAmount: grossAmountRaw,
-        signatureVerified: true,
-        payloadHash,
-        processingStatus: "rejected_amount_mismatch",
-        rawSummaryJson: JSON.stringify({
-          expected: order.grossAmount,
-          received: webhookAmount
-        })
-      }).onConflictDoNothing();
-      return res.status(400).json({
-        ok: false,
-        message: "Nominal gross_amount webhook Midtrans tidak cocok dengan tagihan server."
-      });
-    }
-    const webhookIdemKey = `midtrans:${midtransOrderId}:${statusCode ?? ""}:${transactionStatus}:${fraudStatus ?? ""}:${transactionId ?? ""}`;
-    const existingEvent = await db.select().from(midtransWebhookEvents).where(eq15(midtransWebhookEvents.idempotencyKey, webhookIdemKey)).limit(1);
-    if (existingEvent.length > 0) {
-      return res.json({
-        ok: true,
-        idempotent: true,
-        message: "Notifikasi webhook Midtrans duplikat diabaikan secara aman."
-      });
-    }
-    let verifiedByStatusApi = false;
-    let effectiveTxStatus = transactionStatus;
-    let effectiveFraudStatus = fraudStatus;
-    if (options?.verifyMidtransStatusOnWebhook || process.env.MIDTRANS_VERIFY_STATUS_ON_WEBHOOK === "true") {
-      const statusApi = await fetchMidtransTransactionStatus(midtransOrderId, options?.fetchFn);
-      if (statusApi.ok && statusApi.data) {
-        if (Math.round(Number(statusApi.data.gross_amount ?? 0)) !== order.grossAmount) {
-          return res.status(400).json({
-            ok: false,
-            message: "Verifikasi silang Status API Midtrans mendeteksi ketidakcocokan nominal."
-          });
-        }
-        verifiedByStatusApi = true;
-        effectiveTxStatus = String(statusApi.data.transaction_status ?? effectiveTxStatus);
-        effectiveFraudStatus = statusApi.data.fraud_status !== void 0 ? String(statusApi.data.fraud_status) : effectiveFraudStatus;
-      }
-    }
-    try {
-      await db.insert(midtransWebhookEvents).values({
-        id: crypto20.randomUUID(),
-        idempotencyKey: webhookIdemKey,
-        midtransOrderId,
-        transactionId,
-        transactionStatus: effectiveTxStatus,
-        fraudStatus: effectiveFraudStatus,
-        grossAmount: grossAmountRaw,
-        signatureVerified: true,
-        payloadHash,
-        processingStatus: "processed",
-        rawSummaryJson: JSON.stringify(sanitizeActivityMetadata(payload))
-      });
-    } catch {
-      return res.json({
-        ok: true,
-        idempotent: true,
-        message: "Notifikasi webhook Midtrans sudah diproses sebelumnya."
-      });
-    }
-    const outcome = await applyVerifiedOrUpdatedMidtransState(db, {
-      order,
-      transactionStatus: effectiveTxStatus,
-      fraudStatus: effectiveFraudStatus,
-      statusCode,
-      transactionId,
-      paymentType: payload.payment_type !== void 0 ? String(payload.payment_type) : null,
-      settlementTime: payload.settlement_time !== void 0 ? String(payload.settlement_time) : null,
-      gatewayFee: extractMidtransGatewayFee(payload),
-      verifiedByWebhook: true,
-      verifiedByStatusApi,
-      rawSummary: payload,
-      options
-    });
-    return res.json({
-      ok: true,
-      classifiedStatus: outcome.classified,
-      topupResult: "topupResult" in outcome ? outcome.topupResult : null
-    });
-  });
-  app.post("/api/webhooks/digiflazz", async (req, res) => {
-    const turso = getTursoConfigStatus();
-    const db = getDb();
-    if (!turso.configured || !db) {
-      return res.status(503).json({ ok: false, message: turso.message });
-    }
-    const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
-    const signatureHeader = typeof req.headers["x-hub-signature"] === "string" ? req.headers["x-hub-signature"] : void 0;
-    const sigCheck = verifyDigiflazzWebhookSignature(rawBody, signatureHeader);
-    const bodyObj = req.body ?? {};
-    const dataObj = bodyObj.data && typeof bodyObj.data === "object" ? bodyObj.data : bodyObj;
-    const refId = String(dataObj.ref_id ?? "").trim();
-    const payloadHash = crypto20.createHash("sha256").update(typeof rawBody === "string" ? rawBody : rawBody.toString("utf8")).digest("hex");
-    if (!sigCheck.valid) {
-      await db.insert(digiflazzWebhookEvents).values({
-        id: crypto20.randomUUID(),
-        externalEventId: `rejected:${payloadHash}:${crypto20.randomUUID()}`,
-        refId: refId || "UNKNOWN",
-        signatureVerified: false,
-        payloadHash,
-        processingStatus: "rejected_signature",
-        rawSummaryJson: JSON.stringify({ reason: sigCheck.reason })
-      }).onConflictDoNothing();
-      return res.status(401).json({
-        ok: false,
-        message: `Signature webhook Digiflazz tidak valid (${sigCheck.reason}).`
-      });
-    }
-    const digiflazzEvent = typeof req.headers["x-digiflazz-event"] === "string" ? req.headers["x-digiflazz-event"].trim().toLowerCase() : "";
-    if (!refId && (digiflazzEvent === "ping" || bodyObj.hook_id !== void 0)) {
-      await db.insert(digiflazzWebhookEvents).values({
-        id: crypto20.randomUUID(),
-        externalEventId: `ping:${payloadHash}:${crypto20.randomUUID()}`,
-        refId: "PING",
-        signatureVerified: true,
-        payloadHash,
-        providerStatus: "PING",
-        processingStatus: "ping_verified",
-        rawSummaryJson: JSON.stringify({ event: digiflazzEvent || "ping" })
-      }).onConflictDoNothing();
-      return res.json({
-        ok: true,
-        event: "ping",
-        signatureVerified: true,
-        message: "Webhook Digiflazz terverifikasi (X-Hub-Signature valid) dan siap menerima update."
-      });
-    }
-    if (!refId) {
-      return res.status(400).json({ ok: false, message: "ref_id Digiflazz wajib ada." });
-    }
-    const normalized = normalizeDigiflazzStatus(dataObj.status);
-    const rc = dataObj.rc !== void 0 ? String(dataObj.rc) : null;
-    const msg = dataObj.message !== void 0 ? String(dataObj.message) : null;
-    const sn = dataObj.sn !== void 0 && dataObj.sn !== null ? String(dataObj.sn).trim() || null : null;
-    const providerPrice = dataObj.price !== void 0 && Number.isFinite(Number(dataObj.price)) ? Math.round(Number(dataObj.price)) : null;
-    const externalEventId = crypto20.createHash("sha256").update(`${refId}:${normalized}:${rc ?? ""}:${sn ?? ""}`).digest("hex");
-    const existingEv = await db.select().from(digiflazzWebhookEvents).where(eq15(digiflazzWebhookEvents.externalEventId, externalEventId)).limit(1);
-    if (existingEv.length > 0) {
-      return res.json({
-        ok: true,
-        idempotent: true,
-        message: "Webhook Digiflazz duplikat diabaikan secara aman."
-      });
-    }
-    const txRows = await db.select().from(digiflazzTransactions).where(eq15(digiflazzTransactions.refId, refId)).limit(1);
-    if (txRows.length === 0) {
-      return res.status(404).json({
-        ok: false,
-        message: `Transaksi Digiflazz dengan ref_id ${refId} tidak ditemukan.`
-      });
-    }
-    const tx = txRows[0];
-    const orderRows = await db.select().from(digitalOrders).where(eq15(digitalOrders.id, tx.digitalOrderId)).limit(1);
-    if (orderRows.length === 0) {
-      return res.status(404).json({ ok: false, message: "Pesanan digital terkait tidak ditemukan." });
-    }
-    await db.insert(digiflazzWebhookEvents).values({
-      id: crypto20.randomUUID(),
-      externalEventId,
-      refId,
-      signatureVerified: true,
-      payloadHash,
-      providerStatus: normalized,
-      rc,
-      processingStatus: "processed",
-      rawSummaryJson: JSON.stringify(sanitizeActivityMetadata(dataObj))
-    });
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    await db.update(digiflazzTransactions).set({
-      providerStatus: normalized,
-      rc,
-      message: msg,
-      serialNumber: sn ?? tx.serialNumber,
-      providerPrice: providerPrice ?? tx.providerPrice,
-      lastError: normalized === "FAILED" ? msg : null,
-      rawResponseJson: JSON.stringify(sanitizeActivityMetadata(dataObj)),
-      updatedAt: nowIso
-    }).where(eq15(digiflazzTransactions.id, tx.id));
-    const orderStatus = await applyDigiflazzOutcomeToOrder(
-      db,
-      orderRows[0],
-      {
-        providerStatus: normalized,
-        rc,
-        message: msg,
-        serialNumber: sn,
-        providerPrice,
-        source: "webhook"
-      },
-      options?.notifyTransports
-    );
-    return res.json({
-      ok: true,
-      refId,
-      providerStatus: normalized,
-      orderStatus
-    });
-  });
   app.get(
-    "/api/enterprise/digital-store/overview",
-    requireEnterprisePermission("digital_store", "view"),
-    async (req, res) => {
+    "/api/operations/reseller-pricing",
+    canReadPricingOrCatalog,
+    async (_req, res) => {
       const db = getDb();
       try {
-        const baseUrl = resolveAppBaseUrl(req);
-        const [allOrders, allProducts, syncLogs, markupAmount] = await Promise.all([
-          db.select().from(digitalOrders),
-          db.select().from(digitalProducts),
-          db.select().from(digitalCatalogSyncLogs).orderBy(desc13(digitalCatalogSyncLogs.startedAt)).limit(5),
-          getActiveDefaultDigitalMarkup(db)
-        ]);
-        const now = /* @__PURE__ */ new Date();
-        let eligibleSkus = 0;
-        let cutoffSkus = 0;
-        let disabledSkus = 0;
-        for (const p of allProducts) {
-          const rec = {
-            id: p.id,
-            categorySlug: p.categorySlug,
-            buyerSkuCode: p.buyerSkuCode,
-            productName: p.productName,
-            brand: p.brand,
-            typeName: p.typeName,
-            sellerName: p.sellerName,
-            basePrice: p.basePrice,
-            markupAmount,
-            sellingPrice: p.basePrice + markupAmount,
-            buyerProductStatus: Boolean(p.buyerProductStatus),
-            sellerProductStatus: Boolean(p.sellerProductStatus),
-            isAdminEnabled: Boolean(p.isAdminEnabled),
-            unlimitedStock: Boolean(p.unlimitedStock),
-            stock: p.stock,
-            multi: Boolean(p.multi),
-            startCutOff: p.startCutOff,
-            endCutOff: p.endCutOff,
-            description: p.description,
-            requiresZoneId: Boolean(p.requiresZoneId),
-            inputSchemaJson: p.inputSchemaJson,
-            lastSyncedAt: p.lastSyncedAt
-          };
-          if (!p.isAdminEnabled || !p.buyerProductStatus || !p.sellerProductStatus) {
-            disabledSkus += 1;
-          } else if (isProductInCutOff(rec, now)) {
-            cutoffSkus += 1;
-          } else if (isDigitalProductPubliclyEligible(rec, now)) {
-            eligibleSkus += 1;
-          }
-        }
-        const verifiedPaidOrders = allOrders.filter((o) => o.paymentStatus === "VERIFIED");
-        const successOrders = allOrders.filter((o) => o.status === "SUCCESS");
-        const processingOrders = allOrders.filter((o) => o.status === "PROCESSING");
-        const failedOrders = allOrders.filter((o) => o.status === "FAILED");
-        const expiredOrders = allOrders.filter((o) => o.status === "EXPIRED");
-        const manualReviewOrders = allOrders.filter((o) => o.status === "MANUAL_REVIEW");
-        const refundPendingOrders = allOrders.filter((o) => o.status === "REFUND_PENDING");
-        const refundedOrders = allOrders.filter((o) => o.status === "REFUNDED");
-        const totalGrossRevenue = successOrders.reduce((s, o) => s + o.grossAmount, 0);
-        const totalBaseCost = successOrders.reduce((s, o) => s + o.totalBaseCost, 0);
-        const totalGrossMarkup = successOrders.reduce((s, o) => s + o.totalMarkupAmount, 0);
-        const totalPaymentGatewayFees = verifiedPaidOrders.reduce(
-          (s, o) => s + (o.paymentGatewayFee ?? 0),
-          0
-        );
-        const totalNetDigitalProfit = totalGrossMarkup - totalPaymentGatewayFees;
-        const categoryBreakdown = DIGITAL_STORE_CATEGORIES.map((cat) => {
-          const catOrders = allOrders.filter((o) => o.categorySlug === cat.slug);
-          const catSuccess = catOrders.filter((o) => o.status === "SUCCESS");
-          return {
-            slug: cat.slug,
-            name: cat.name,
-            totalOrders: catOrders.length,
-            successOrders: catSuccess.length,
-            grossRevenue: catSuccess.reduce((s, o) => s + o.grossAmount, 0),
-            grossMarkup: catSuccess.reduce((s, o) => s + o.totalMarkupAmount, 0)
-          };
-        });
-        return res.json({
-          ok: true,
-          integrations: {
-            midtrans: getMidtransConfigStatus(),
-            digiflazz: getDigiflazzConfigStatus(),
-            webhooks: {
-              digiflazzPayloadPath: "/api/webhooks/digiflazz",
-              midtransNotificationPath: "/api/webhooks/midtrans",
-              digiflazzPayloadUrl: baseUrl ? `${baseUrl}/api/webhooks/digiflazz` : null,
-              midtransNotificationUrl: baseUrl ? `${baseUrl}/api/webhooks/midtrans` : null
-            }
-          },
-          markupPolicy: {
-            defaultUnitMarkup: markupAmount,
-            currency: "IDR",
-            zeroPartnerCommissionPolicy: true
-          },
-          kpis: {
-            totalOrders: allOrders.length,
-            verifiedPaidCount: verifiedPaidOrders.length,
-            successCount: successOrders.length,
-            processingCount: processingOrders.length,
-            failedCount: failedOrders.length,
-            expiredCount: expiredOrders.length,
-            manualReviewCount: manualReviewOrders.length,
-            refundPendingCount: refundPendingOrders.length,
-            refundedCount: refundedOrders.length,
-            totalGrossRevenue,
-            totalBaseCost,
-            totalGrossMarkup,
-            totalPaymentGatewayFees,
-            totalNetDigitalProfit
-          },
-          catalogStats: {
-            totalSkus: allProducts.length,
-            eligibleSkus,
-            cutoffSkus,
-            disabledSkus,
-            lastSyncedAt: syncLogs.find((s) => s.status === "SUCCESS")?.completedAt ?? null
-          },
-          categoryBreakdown,
-          recentSyncLogs: syncLogs
-        });
-      } catch (err) {
-        return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Gagal memuat ringkasan Digital Store."
-        });
-      }
-    }
-  );
-  app.get(
-    "/api/enterprise/digital-store/sync-status",
-    requireEnterprisePermission("digital_store", "view"),
-    async (req, res) => {
-      const db = getDb();
-      const turso = getTursoConfigStatus();
-      try {
-        const baseUrl = resolveAppBaseUrl(req);
-        const [allProducts, syncLogs, webhookEvents2, defaultMarkup] = await Promise.all([
-          db.select().from(digitalProducts),
-          db.select().from(digitalCatalogSyncLogs).orderBy(desc13(digitalCatalogSyncLogs.startedAt)).limit(8),
+        const [prodRows, varRows, ruleRows] = await Promise.all([
           db.select({
-            id: digiflazzWebhookEvents.id,
-            refId: digiflazzWebhookEvents.refId,
-            signatureVerified: digiflazzWebhookEvents.signatureVerified,
-            providerStatus: digiflazzWebhookEvents.providerStatus,
-            rc: digiflazzWebhookEvents.rc,
-            processingStatus: digiflazzWebhookEvents.processingStatus,
-            receivedAt: digiflazzWebhookEvents.receivedAt
-          }).from(digiflazzWebhookEvents).orderBy(desc13(digiflazzWebhookEvents.receivedAt)).limit(5),
-          getActiveDefaultDigitalMarkup(db)
+            id: products.id,
+            sku: products.sku,
+            name: products.name,
+            categoryName: productCategories.name,
+            priceAmount: products.priceAmount,
+            currency: products.currency,
+            status: products.status,
+            unitLabel: products.unitLabel
+          }).from(products).leftJoin(productCategories, eq14(products.categoryId, productCategories.id)).orderBy(asc8(products.name)),
+          db.select().from(productVariants).orderBy(asc8(productVariants.sortOrder), asc8(productVariants.variantName)),
+          db.select().from(resellerPricingRules)
         ]);
-        const now = /* @__PURE__ */ new Date();
-        let eligibleSkus = 0;
-        let cutoffSkus = 0;
-        let disabledSkus = 0;
-        for (const p of allProducts) {
-          const rec = {
-            id: p.id,
-            categorySlug: p.categorySlug,
-            buyerSkuCode: p.buyerSkuCode,
-            productName: p.productName,
-            brand: p.brand,
-            typeName: p.typeName,
-            sellerName: p.sellerName,
-            basePrice: p.basePrice,
-            markupAmount: defaultMarkup,
-            sellingPrice: p.basePrice + defaultMarkup,
-            buyerProductStatus: Boolean(p.buyerProductStatus),
-            sellerProductStatus: Boolean(p.sellerProductStatus),
-            isAdminEnabled: Boolean(p.isAdminEnabled),
-            unlimitedStock: Boolean(p.unlimitedStock),
-            stock: p.stock,
-            multi: Boolean(p.multi),
-            startCutOff: p.startCutOff,
-            endCutOff: p.endCutOff,
-            description: p.description,
-            requiresZoneId: Boolean(p.requiresZoneId),
-            inputSchemaJson: p.inputSchemaJson,
-            lastSyncedAt: p.lastSyncedAt
-          };
-          if (!p.isAdminEnabled || !p.buyerProductStatus || !p.sellerProductStatus) {
-            disabledSkus += 1;
-          } else if (isProductInCutOff(rec, now)) {
-            cutoffSkus += 1;
-          } else if (isDigitalProductPubliclyEligible(rec, now)) {
-            eligibleSkus += 1;
-          }
+        const ruleMap = new Map(
+          ruleRows.map((r) => [`${r.productId}::${r.variantKey || "__BASE__"}`, r])
+        );
+        const variantsByProd = /* @__PURE__ */ new Map();
+        for (const v of varRows) {
+          const list = variantsByProd.get(v.productId) ?? [];
+          list.push(v);
+          variantsByProd.set(v.productId, list);
         }
-        const digiflazz = getDigiflazzConfigStatus();
-        const outboundIp = await getServerOutboundIp();
-        const latestSync = syncLogs[0] ?? null;
-        const lastSuccessSync = syncLogs.find((l) => l.status === "SUCCESS") ?? null;
-        return res.json({
-          ok: true,
-          checkedAt: now.toISOString(),
-          digiflazz,
-          network: {
-            outboundIp
-          },
-          turso: {
-            configured: turso.configured,
-            urlScheme: turso.urlScheme,
-            message: turso.message
-          },
-          catalog: {
-            totalSkus: allProducts.length,
-            eligibleSkus,
-            cutoffSkus,
-            disabledSkus,
-            lastSyncedAt: lastSuccessSync?.completedAt ?? null
-          },
-          latestSync,
-          recentSyncLogs: syncLogs,
-          webhook: {
-            payloadPath: "/api/webhooks/digiflazz",
-            payloadUrl: baseUrl ? `${baseUrl}/api/webhooks/digiflazz` : null,
-            signatureHeader: "X-Hub-Signature",
-            supportedAlgorithms: ["sha1=<hmac_sha1_hex>", "sha256=<hmac_sha256_hex>"],
-            secretEnvVar: "DIGIFLAZZ_WEBHOOK_SECRET",
-            secretConfigured: digiflazz.webhookSecretConfigured,
-            recentEvents: webhookEvents2
-          }
-        });
-      } catch (err) {
-        return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Gagal memuat status sinkronisasi Digiflazz."
-        });
-      }
-    }
-  );
-  app.get(
-    "/api/enterprise/digital-store/catalog",
-    requireEnterprisePermission("digital_store", "view"),
-    async (req, res) => {
-      const db = getDb();
-      const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "all";
-      const statusFilter = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "all";
-      const search = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
-      const { page, pageSize, offset } = parsePagination3(req.query);
-      try {
-        const [rows, defaultMarkup] = await Promise.all([
-          db.select().from(digitalProducts).orderBy(desc13(digitalProducts.updatedAt)),
-          getActiveDefaultDigitalMarkup(db)
-        ]);
-        const now = /* @__PURE__ */ new Date();
-        const enriched = rows.map((p) => {
-          const rec = {
-            id: p.id,
-            categorySlug: p.categorySlug,
-            buyerSkuCode: p.buyerSkuCode,
-            productName: p.productName,
-            brand: p.brand,
-            typeName: p.typeName,
-            sellerName: p.sellerName,
-            basePrice: p.basePrice,
-            markupAmount: defaultMarkup,
-            sellingPrice: p.basePrice + defaultMarkup,
-            buyerProductStatus: Boolean(p.buyerProductStatus),
-            sellerProductStatus: Boolean(p.sellerProductStatus),
-            isAdminEnabled: Boolean(p.isAdminEnabled),
-            unlimitedStock: Boolean(p.unlimitedStock),
-            stock: p.stock,
-            multi: Boolean(p.multi),
-            startCutOff: p.startCutOff,
-            endCutOff: p.endCutOff,
-            description: p.description,
-            requiresZoneId: Boolean(p.requiresZoneId),
-            inputSchemaJson: p.inputSchemaJson,
-            lastSyncedAt: p.lastSyncedAt
-          };
-          const inCutOff = isProductInCutOff(rec, now);
-          const publiclyEligible = isDigitalProductPubliclyEligible(rec, now);
+        const items = prodRows.map((p) => {
+          const baseRule = ruleMap.get(`${p.id}::__BASE__`) ?? null;
+          const variants = (variantsByProd.get(p.id) ?? []).map((v) => ({
+            ...v,
+            rule: ruleMap.get(`${p.id}::${v.id}`) ?? null
+          }));
           return {
-            ...rec,
-            inCutOff,
-            publiclyEligible
+            ...p,
+            baseRule,
+            variants
           };
         });
-        const filtered = enriched.filter((p) => {
-          if (category !== "all" && p.categorySlug !== category) return false;
-          if (statusFilter === "eligible" && !p.publiclyEligible) return false;
-          if (statusFilter === "cutoff" && !p.inCutOff) return false;
-          if (statusFilter === "disabled" && p.isAdminEnabled && p.buyerProductStatus && p.sellerProductStatus) {
-            return false;
-          }
-          if (search) {
-            const hay = `${p.productName} ${p.buyerSkuCode} ${p.brand}`.toLowerCase();
-            if (!hay.includes(search)) return false;
-          }
-          return true;
-        });
-        return res.json({
-          ok: true,
-          total: filtered.length,
-          page,
-          pageSize,
-          items: filtered.slice(offset, offset + pageSize)
-        });
+        return res.json({ items });
       } catch (err) {
         return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Gagal memuat katalog admin Digital Store."
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load reseller pricing rules."
         });
       }
-    }
-  );
-  app.post(
-    "/api/enterprise/digital-store/catalog/sync",
-    requireSameOriginForCookieMutation,
-    requireEnterprisePermission("digital_store", "manage"),
-    async (req, res) => {
-      const db = getDb();
-      try {
-        const result = await syncDigiflazzPriceList(db, {
-          triggerType: "manual",
-          triggeredByUserId: req.authUser?.id ?? null,
-          fetchFn: options?.fetchFn
-        });
-        try {
-          await writeAuditLog(
-            db,
-            req.authUser?.id ?? null,
-            "digital_catalog_manual_sync",
-            "digital_catalog_sync_logs",
-            result.syncLogId,
-            {
-              ok: result.ok,
-              totalFetched: result.totalFetched,
-              upsertedCount: result.upsertedCount,
-              disabledCount: result.disabledCount,
-              message: result.message
-            },
-            { actorRole: req.authUser?.roleCode, eventType: "catalog" }
-          );
-        } catch {
-        }
-        if (result.notConfigured) {
-          return res.status(503).json(result);
-        }
-        return res.status(result.ok ? 200 : 502).json(result);
-      } catch (err) {
-        return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? `Sinkronisasi Digiflazz gagal: ${err.message}` : "Sinkronisasi Digiflazz gagal karena kesalahan internal server."
-        });
-      }
-    }
-  );
-  app.get(
-    "/api/enterprise/digital-store/sync-logs",
-    requireEnterprisePermission("digital_store", "view"),
-    async (_req, res) => {
-      const db = getDb();
-      const rows = await db.select().from(digitalCatalogSyncLogs).orderBy(desc13(digitalCatalogSyncLogs.startedAt)).limit(50);
-      return res.json({ ok: true, items: rows });
-    }
-  );
-  app.patch(
-    "/api/enterprise/digital-store/catalog/:id",
-    requireSameOriginForCookieMutation,
-    requireEnterprisePermission("digital_store", "update"),
-    async (req, res) => {
-      const db = getDb();
-      const id = String(req.params.id ?? "");
-      const isAdminEnabled = Boolean(req.body?.isAdminEnabled);
-      const existing = await db.select().from(digitalProducts).where(eq15(digitalProducts.id, id)).limit(1);
-      if (existing.length === 0) {
-        return res.status(404).json({ ok: false, message: "Produk digital tidak ditemukan." });
-      }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      await db.update(digitalProducts).set({ isAdminEnabled, updatedAt: nowIso }).where(eq15(digitalProducts.id, id));
-      await db.insert(digitalTransactionAuditLogs).values({
-        id: crypto20.randomUUID(),
-        entityType: "digital_product",
-        entityId: existing[0].buyerSkuCode,
-        action: isAdminEnabled ? "digital_sku_enabled" : "digital_sku_disabled",
-        actorUserId: req.authUser?.id ?? null,
-        actorRole: req.authUser?.roleCode ?? null,
-        beforeJson: JSON.stringify({ isAdminEnabled: Boolean(existing[0].isAdminEnabled) }),
-        afterJson: JSON.stringify({ isAdminEnabled }),
-        createdAt: nowIso
-      });
-      return res.json({
-        ok: true,
-        message: `Produk ${existing[0].buyerSkuCode} ${isAdminEnabled ? "diaktifkan" : "dinonaktifkan"}.`
-      });
-    }
-  );
-  app.get(
-    "/api/enterprise/digital-store/markup",
-    requireEnterprisePermission("digital_store", "view"),
-    async (_req, res) => {
-      const db = getDb();
-      const rows = await db.select().from(digitalMarkupSettings).where(eq15(digitalMarkupSettings.settingKey, "default_unit_markup")).limit(1);
-      return res.json({
-        ok: true,
-        setting: rows[0] ?? {
-          settingKey: "default_unit_markup",
-          markupAmount: DEFAULT_DIGITAL_MARKUP_IDR,
-          currency: "IDR",
-          isActive: true
-        }
-      });
     }
   );
   app.put(
-    "/api/enterprise/digital-store/markup",
-    requireSameOriginForCookieMutation,
-    requireEnterprisePermission("digital_store", "manage"),
+    "/api/operations/reseller-pricing",
+    requireCapability("pricing.manage"),
     async (req, res) => {
       const db = getDb();
-      const rawAmount = Number(req.body?.markupAmount);
-      const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() : null;
-      if (!Number.isFinite(rawAmount) || rawAmount < 0 || rawAmount > 1e6) {
+      const actor = req.authUser;
+      const productId = String(req.body?.productId ?? "").trim();
+      const variantId = req.body?.variantId ? String(req.body.variantId).trim() : null;
+      const variantKey = variantId || "__BASE__";
+      const parseNullableInt = (val) => {
+        if (val === null || val === void 0 || val === "") return null;
+        const n = Number(val);
+        return Number.isFinite(n) ? Math.round(n) : NaN;
+      };
+      const ruleInput = {
+        companyBasePrice: parseNullableInt(req.body?.companyBasePrice),
+        resellerSpecialPrice: parseNullableInt(req.body?.resellerSpecialPrice),
+        recommendedRetailPrice: parseNullableInt(req.body?.recommendedRetailPrice),
+        minSellingPrice: parseNullableInt(req.body?.minSellingPrice),
+        maxSellingPrice: parseNullableInt(req.body?.maxSellingPrice),
+        isActive: req.body?.isActive !== void 0 ? Boolean(req.body.isActive) : true
+      };
+      if (!productId) {
+        return res.status(400).json({ ok: false, message: "productId is required." });
+      }
+      const validation = validateResellerPricingRuleInput(ruleInput);
+      if (!validation.valid) {
         return res.status(400).json({
           ok: false,
-          message: "Nilai markup harus berupa angka IDR antara 0 hingga 1.000.000."
+          message: Object.values(validation.errors)[0] || "Invalid reseller pricing rule.",
+          errors: validation.errors
         });
       }
-      const markupAmount = Math.round(rawAmount);
-      const prevMarkup = await getActiveDefaultDigitalMarkup(db);
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const existing = await db.select().from(digitalMarkupSettings).where(eq15(digitalMarkupSettings.settingKey, "default_unit_markup")).limit(1);
-      if (existing[0]) {
-        await db.update(digitalMarkupSettings).set({
-          markupAmount,
-          notes: notes ?? existing[0].notes,
-          updatedByUserId: req.authUser?.id ?? null,
-          updatedAt: nowIso
-        }).where(eq15(digitalMarkupSettings.id, existing[0].id));
-      } else {
-        await db.insert(digitalMarkupSettings).values({
-          id: crypto20.randomUUID(),
-          settingKey: "default_unit_markup",
-          markupAmount,
-          currency: "IDR",
-          isActive: true,
-          notes,
-          updatedByUserId: req.authUser?.id ?? null,
-          createdAt: nowIso,
-          updatedAt: nowIso
+      try {
+        const prodRows = await db.select({ id: products.id, name: products.name, currency: products.currency }).from(products).where(eq14(products.id, productId)).limit(1);
+        if (prodRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Product not found." });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const existing = await db.select().from(resellerPricingRules).where(
+          and12(
+            eq14(resellerPricingRules.productId, productId),
+            eq14(resellerPricingRules.variantKey, variantKey)
+          )
+        ).limit(1);
+        let ruleId;
+        await db.transaction(async (tx) => {
+          if (existing.length > 0) {
+            ruleId = existing[0].id;
+            await tx.update(resellerPricingRules).set({
+              companyBasePrice: ruleInput.companyBasePrice,
+              resellerSpecialPrice: ruleInput.resellerSpecialPrice,
+              recommendedRetailPrice: ruleInput.recommendedRetailPrice,
+              minSellingPrice: ruleInput.minSellingPrice,
+              maxSellingPrice: ruleInput.maxSellingPrice,
+              isActive: ruleInput.isActive,
+              updatedByUserId: actor.id,
+              updatedAt: nowIso
+            }).where(eq14(resellerPricingRules.id, ruleId));
+          } else {
+            ruleId = crypto19.randomUUID();
+            await tx.insert(resellerPricingRules).values({
+              id: ruleId,
+              productId,
+              variantId,
+              variantKey,
+              companyBasePrice: ruleInput.companyBasePrice,
+              resellerSpecialPrice: ruleInput.resellerSpecialPrice,
+              recommendedRetailPrice: ruleInput.recommendedRetailPrice,
+              minSellingPrice: ruleInput.minSellingPrice,
+              maxSellingPrice: ruleInput.maxSellingPrice,
+              currency: prodRows[0].currency || "IDR",
+              isActive: ruleInput.isActive,
+              updatedByUserId: actor.id,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+          }
+          if (!variantId && ruleInput.resellerSpecialPrice && ruleInput.resellerSpecialPrice > 0) {
+            const existingTierPrice = await tx.select({ id: productPrices.id }).from(productPrices).where(
+              and12(
+                eq14(productPrices.productId, productId),
+                eq14(productPrices.priceType, "reseller")
+              )
+            ).limit(1);
+            if (existingTierPrice.length > 0) {
+              await tx.update(productPrices).set({
+                amount: ruleInput.resellerSpecialPrice,
+                isActive: ruleInput.isActive,
+                updatedAt: nowIso
+              }).where(eq14(productPrices.id, existingTierPrice[0].id));
+            } else {
+              await tx.insert(productPrices).values({
+                id: crypto19.randomUUID(),
+                productId,
+                priceType: "reseller",
+                amount: ruleInput.resellerSpecialPrice,
+                currency: prodRows[0].currency || "IDR",
+                minQty: 1,
+                isActive: ruleInput.isActive
+              });
+            }
+          }
+        });
+        await writeAuditLog(db, actor.id, "reseller_pricing_rule_saved", "reseller_pricing_rules", productId, {
+          variantId,
+          variantKey,
+          ...ruleInput
+        });
+        return res.json({
+          ok: true,
+          message: `Kebijakan harga reseller 3-lapis untuk "${prodRows[0].name}" berhasil disimpan.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to save reseller pricing rule."
         });
       }
-      const updatedCatalogCount = await recalculateDigitalCatalogSellingPrices(db, markupAmount);
-      await db.insert(digitalTransactionAuditLogs).values({
-        id: crypto20.randomUUID(),
-        entityType: "digital_markup_settings",
-        entityId: "default_unit_markup",
-        action: "digital_markup_updated",
-        actorUserId: req.authUser?.id ?? null,
-        actorRole: req.authUser?.roleCode ?? null,
-        beforeJson: JSON.stringify({ markupAmount: prevMarkup }),
-        afterJson: JSON.stringify({ markupAmount, updatedCatalogCount }),
-        notes: notes ?? "Perubahan kebijakan markup Digital Store.",
-        ipAddress: getRequestClientKey(req),
-        createdAt: nowIso
-      });
-      await writeAuditLog(
-        db,
-        req.authUser?.id ?? null,
-        "digital_markup_updated",
-        "digital_markup_settings",
-        "default_unit_markup",
-        { prevMarkup, newMarkup: markupAmount, updatedCatalogCount, notes },
-        { actorRole: req.authUser?.roleCode, eventType: "finance" }
-      );
-      await recordActivityEvent(db, {
-        userId: req.authUser?.id ?? null,
-        actorRole: req.authUser?.roleCode ?? null,
-        activityType: "digital_markup_updated",
-        category: "finance",
-        entityType: "digital_markup_settings",
-        entityId: "default_unit_markup",
-        metadata: { prevMarkup, newMarkup: markupAmount, updatedCatalogCount }
-      });
-      return res.json({
-        ok: true,
-        markupAmount,
-        updatedCatalogCount,
-        message: `Markup Digital Store diperbarui menjadi Rp${markupAmount.toLocaleString("id-ID")} per unit (${updatedCatalogCount} SKU diperbarui).`
-      });
     }
   );
   app.get(
-    "/api/enterprise/digital-store/orders",
-    requireEnterprisePermission("digital_store", "view"),
+    "/api/reseller/dashboard",
+    requireApprovedReseller,
     async (req, res) => {
       const db = getDb();
-      const status = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "all";
-      const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "all";
-      const search = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
-      const { page, pageSize, offset } = parsePagination3(req.query);
+      const ctx = req.resellerCtx;
       try {
-        const conditions = [];
-        if (status !== "all") {
-          conditions.push(eq15(digitalOrders.status, status));
+        const [resellerOrders, stockBalances, customerCountRows, stockPos, activePolicies] = await Promise.all([
+          db.select().from(orders).where(eq14(orders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(orders.createdAt)),
+          db.select().from(inventoryBalances).where(eq14(inventoryBalances.warehouseId, ctx.resellerWarehouseId)),
+          db.select({ total: sql10`COUNT(*)` }).from(resellerCustomers).where(eq14(resellerCustomers.resellerPartnerId, ctx.partnerId)),
+          db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(resellerStockOrders.createdAt)),
+          db.select({ id: commissionPolicies.id }).from(commissionPolicies).where(eq14(commissionPolicies.policyStatus, "active"))
+        ]);
+        const nonCancelledOrders = resellerOrders.filter((o) => o.orderStatus !== "cancelled");
+        const orderIds = nonCancelledOrders.map((o) => o.id);
+        const itemRows = orderIds.length > 0 ? await db.select().from(orderItems).where(inArray12(orderItems.orderId, orderIds)) : [];
+        let ownStockSalesAmount = 0;
+        let dropshipSalesAmount = 0;
+        let estimatedGrossProfit = 0;
+        for (const it of itemRows) {
+          if (it.fulfillmentSourceType === "reseller_own_stock") {
+            ownStockSalesAmount += it.lineTotalAmount;
+          } else {
+            dropshipSalesAmount += it.lineTotalAmount;
+          }
+          estimatedGrossProfit += it.estimatedGrossProfit ?? 0;
         }
-        if (category !== "all" && DIGITAL_CATEGORY_SLUGS.includes(category)) {
-          conditions.push(eq15(digitalOrders.categorySlug, category));
-        }
-        const rows = conditions.length > 0 ? await db.select().from(digitalOrders).where(and12(...conditions)).orderBy(desc13(digitalOrders.createdAt)) : await db.select().from(digitalOrders).orderBy(desc13(digitalOrders.createdAt));
-        const filtered = search ? rows.filter(
-          (o) => `${o.orderNumber} ${o.midtransOrderId} ${o.digiflazzRefId} ${o.productName} ${o.buyerSkuCode} ${o.customerNoMasked}`.toLowerCase().includes(search)
-        ) : rows;
-        const paged = filtered.slice(offset, offset + pageSize);
-        const ids = paged.map((o) => o.id);
-        const [payRows, digiRows, refundRows] = ids.length > 0 ? await Promise.all([
-          db.select().from(digitalPaymentRecords).where(inArray13(digitalPaymentRecords.digitalOrderId, ids)),
-          db.select().from(digiflazzTransactions).where(inArray13(digiflazzTransactions.digitalOrderId, ids)),
-          db.select().from(digitalRefundRecords).where(inArray13(digitalRefundRecords.digitalOrderId, ids))
-        ]) : [[], [], []];
-        const payMap = new Map(payRows.map((p) => [p.digitalOrderId, p]));
-        const digiMap = new Map(digiRows.map((d) => [d.digitalOrderId, d]));
-        const refundMap = new Map(refundRows.map((r) => [r.digitalOrderId, r]));
+        const activeOrdersCount = resellerOrders.filter(
+          (o) => [
+            "pending",
+            "awaiting_payment",
+            "pending_payment",
+            "payment_pending_verification",
+            "paid",
+            "confirmed",
+            "processing",
+            "ready_for_fulfillment",
+            "shipped"
+          ].includes(o.orderStatus)
+        ).length;
+        const ownStockUnitsAvailable = stockBalances.reduce(
+          (sum, b) => sum + Number(b.quantityAvailable ?? 0),
+          0
+        );
+        const ownStockUnitsReserved = stockBalances.reduce(
+          (sum, b) => sum + Number(b.quantityReserved ?? 0),
+          0
+        );
+        const ownStockUnitsIncoming = stockBalances.reduce(
+          (sum, b) => sum + Number(b.quantityIncoming ?? 0),
+          0
+        );
+        const totalSalesAmount = nonCancelledOrders.reduce(
+          (sum, o) => sum + Number(o.totalAmount ?? 0),
+          0
+        );
+        return res.json({
+          metrics: {
+            totalSalesAmount,
+            totalOrdersCount: nonCancelledOrders.length,
+            activeOrdersCount,
+            ownStockUnitsAvailable,
+            ownStockUnitsReserved,
+            ownStockUnitsIncoming,
+            ownStockSalesAmount,
+            dropshipSalesAmount,
+            estimatedGrossProfit,
+            customerCount: Number(customerCountRows[0]?.total ?? 0),
+            stockPoCount: stockPos.length,
+            pendingStockPoCount: stockPos.filter(
+              (p) => ["pending_payment", "payment_pending_verification", "paid_verified", "dispatched"].includes(
+                p.status
+              )
+            ).length
+          },
+          commissionPolicyActive: activePolicies.length > 0,
+          resellerWarehouse: {
+            id: ctx.resellerWarehouseId,
+            name: ctx.resellerWarehouseName
+          },
+          recentOrders: resellerOrders.slice(0, 6)
+        });
+      } catch (err) {
+        return res.status(500).json({
+          message: err instanceof Error ? err.message : "Unable to load reseller dashboard."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/reseller/profile",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const user = req.authUser;
+      const bankName = req.body?.bankName !== void 0 ? String(req.body.bankName ?? "").trim() || null : void 0;
+      const bankAccountNumber = req.body?.bankAccountNumber !== void 0 ? String(req.body.bankAccountNumber ?? "").trim() || null : void 0;
+      const bankAccountHolder = req.body?.bankAccountHolder !== void 0 ? String(req.body.bankAccountHolder ?? "").trim() || null : void 0;
+      const publicAddress = req.body?.publicAddress !== void 0 ? String(req.body.publicAddress ?? "").trim() || null : void 0;
+      const operatingHours = req.body?.operatingHours !== void 0 ? String(req.body.operatingHours ?? "").trim() || null : void 0;
+      if (bankAccountNumber && !/^[0-9\-\s]{5,32}$/.test(bankAccountNumber)) {
+        return res.status(400).json({
+          ok: false,
+          message: "Nomor rekening harus terdiri dari 5\u201332 digit angka."
+        });
+      }
+      try {
+        const updates = { updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        if (bankName !== void 0) updates.bankName = bankName;
+        if (bankAccountNumber !== void 0) updates.bankAccountNumber = bankAccountNumber;
+        if (bankAccountHolder !== void 0) updates.bankAccountHolder = bankAccountHolder;
+        if (publicAddress !== void 0) updates.publicAddress = publicAddress;
+        if (operatingHours !== void 0) updates.operatingHours = operatingHours;
+        await db.update(partnerProfiles).set(updates).where(eq14(partnerProfiles.id, ctx.partnerId));
+        await writeAuditLog(db, user.id, "reseller_profile_updated", "partner_profiles", ctx.partnerId, {
+          updatedBankInfo: bankName !== void 0 || bankAccountNumber !== void 0 || bankAccountHolder !== void 0
+        });
+        const updatedUser = await loadAuthenticatedUserById(db, user.id);
         return res.json({
           ok: true,
-          total: filtered.length,
-          page,
-          pageSize,
-          items: paged.map((o) => {
-            const pay = payMap.get(o.id);
-            const digi = digiMap.get(o.id);
-            const refund = refundMap.get(o.id);
+          user: updatedUser,
+          message: "Profil kemitraan dan data rekening reseller berhasil diperbarui."
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to update reseller profile."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/customers",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      try {
+        const items = await db.select().from(resellerCustomers).where(eq14(resellerCustomers.resellerPartnerId, ctx.partnerId)).orderBy(desc13(resellerCustomers.createdAt));
+        return res.json({ items });
+      } catch (err) {
+        return res.status(500).json({
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load reseller customers."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/reseller/customers",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const fullName = String(req.body?.fullName ?? "").trim();
+      const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? "").trim();
+      const email = String(req.body?.email ?? "").trim().toLowerCase() || null;
+      const streetLine = String(req.body?.streetLine ?? "").trim();
+      const district = String(req.body?.district ?? "").trim() || null;
+      const city = String(req.body?.city ?? "").trim();
+      const province = String(req.body?.province ?? "").trim();
+      const postalCode = String(req.body?.postalCode ?? "").trim() || null;
+      const notes = String(req.body?.notes ?? "").trim() || null;
+      if (fullName.length < 2 || phoneWhatsapp.length < 8 || streetLine.length < 5 || city.length < 2 || province.length < 2) {
+        return res.status(400).json({
+          ok: false,
+          message: "Nama pelanggan, nomor WhatsApp/HP, alamat jalan, kota, dan provinsi wajib diisi lengkap."
+        });
+      }
+      try {
+        const id = crypto19.randomUUID();
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.insert(resellerCustomers).values({
+          id,
+          resellerPartnerId: ctx.partnerId,
+          fullName,
+          phoneWhatsapp,
+          email,
+          streetLine,
+          district,
+          city,
+          province,
+          postalCode,
+          notes,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        const created = await db.select().from(resellerCustomers).where(eq14(resellerCustomers.id, id)).limit(1);
+        return res.status(201).json({
+          ok: true,
+          item: created[0],
+          message: `Pelanggan "${fullName}" berhasil ditambahkan.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to create reseller customer."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/reseller/customers/:id",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const id = String(req.params.id ?? "").trim();
+      try {
+        const rows = await db.select().from(resellerCustomers).where(eq14(resellerCustomers.id, id)).limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Customer not found." });
+        }
+        if (rows[0].resellerPartnerId !== ctx.partnerId) {
+          return res.status(403).json({
+            ok: false,
+            message: "Anda tidak memiliki izin mengubah pelanggan milik reseller lain."
+          });
+        }
+        const updates = { updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        if (req.body?.fullName !== void 0) updates.fullName = String(req.body.fullName).trim();
+        if (req.body?.phoneWhatsapp !== void 0)
+          updates.phoneWhatsapp = String(req.body.phoneWhatsapp).trim();
+        if (req.body?.email !== void 0)
+          updates.email = String(req.body.email ?? "").trim().toLowerCase() || null;
+        if (req.body?.streetLine !== void 0)
+          updates.streetLine = String(req.body.streetLine).trim();
+        if (req.body?.district !== void 0)
+          updates.district = String(req.body.district ?? "").trim() || null;
+        if (req.body?.city !== void 0) updates.city = String(req.body.city).trim();
+        if (req.body?.province !== void 0) updates.province = String(req.body.province).trim();
+        if (req.body?.postalCode !== void 0)
+          updates.postalCode = String(req.body.postalCode ?? "").trim() || null;
+        if (req.body?.notes !== void 0)
+          updates.notes = String(req.body.notes ?? "").trim() || null;
+        await db.update(resellerCustomers).set(updates).where(eq14(resellerCustomers.id, id));
+        const refreshed = await db.select().from(resellerCustomers).where(eq14(resellerCustomers.id, id)).limit(1);
+        return res.json({
+          ok: true,
+          item: refreshed[0],
+          message: "Data pelanggan berhasil diperbarui."
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to update reseller customer."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/catalog",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      try {
+        const [prodRows, varRows, ruleRows, allWarehouses, balanceRows, partnerRows] = await Promise.all([
+          db.select({
+            id: products.id,
+            sku: products.sku,
+            slug: products.slug,
+            name: products.name,
+            categoryName: productCategories.name,
+            unitLabel: products.unitLabel,
+            priceAmount: products.priceAmount,
+            currency: products.currency,
+            imageUrl: products.imageUrl,
+            status: products.status
+          }).from(products).leftJoin(productCategories, eq14(products.categoryId, productCategories.id)).where(eq14(products.status, "active")).orderBy(asc8(products.name)),
+          db.select().from(productVariants).where(eq14(productVariants.status, "active")).orderBy(asc8(productVariants.sortOrder)),
+          db.select().from(resellerPricingRules),
+          db.select().from(warehouses).where(eq14(warehouses.status, "active")).orderBy(asc8(warehouses.name)),
+          db.select().from(inventoryBalances),
+          db.select({
+            id: partnerProfiles.id,
+            partnerCode: partnerProfiles.partnerCode,
+            partnerTier: partnerProfiles.partnerTier,
+            businessName: partnerProfiles.businessName,
+            cityProvince: partnerProfiles.cityProvince
+          }).from(partnerProfiles)
+        ]);
+        const partnerMap = new Map(partnerRows.map((p) => [p.id, p]));
+        const ruleMap = new Map(
+          ruleRows.map((r) => [`${r.productId}::${r.variantKey || "__BASE__"}`, r])
+        );
+        const variantsByProd = /* @__PURE__ */ new Map();
+        for (const v of varRows) {
+          const list = variantsByProd.get(v.productId) ?? [];
+          list.push(v);
+          variantsByProd.set(v.productId, list);
+        }
+        const availByKey = /* @__PURE__ */ new Map();
+        for (const b of balanceRows) {
+          availByKey.set(`${b.warehouseId}::${b.productId}::${b.variantKey}`, b.quantityAvailable);
+        }
+        const procurementWarehouses = allWarehouses.filter(
+          (w) => ["main", "distributor", "dgoinks_hub"].includes(w.warehouseType)
+        );
+        const dropshipWarehouses = allWarehouses.filter(
+          (w) => ["dgoinks_hub", "main"].includes(w.warehouseType)
+        );
+        const buildSkuEntry = (prod, variant) => {
+          const vKey = variant ? variant.id : "__BASE__";
+          const rule = ruleMap.get(`${prod.id}::${vKey}`) ?? null;
+          const ownStockAvail = availByKey.get(`${ctx.resellerWarehouseId}::${prod.id}::${vKey}`) ?? 0;
+          const procurementSources = procurementWarehouses.map((w) => {
+            const pInfo = w.partnerProfileId ? partnerMap.get(w.partnerProfileId) : null;
             return {
-              id: o.id,
-              orderNumber: o.orderNumber,
-              midtransOrderId: o.midtransOrderId,
-              digiflazzRefId: o.digiflazzRefId,
-              buyerRoleCode: o.buyerRoleCode,
-              isGuest: Boolean(o.isGuest),
-              categorySlug: o.categorySlug,
-              buyerSkuCode: o.buyerSkuCode,
-              productName: o.productName,
-              brand: o.brand,
-              customerNoMasked: o.customerNoMasked,
-              quantity: o.quantity,
-              unitBasePrice: o.unitBasePrice,
-              unitMarkupAmount: o.unitMarkupAmount,
-              unitSellingPrice: o.unitSellingPrice,
-              totalBaseCost: o.totalBaseCost,
-              totalMarkupAmount: o.totalMarkupAmount,
-              grossAmount: o.grossAmount,
-              paymentGatewayFee: o.paymentGatewayFee,
-              netMarginAmount: o.netMarginAmount,
-              status: o.status,
-              paymentStatus: o.paymentStatus,
-              fulfillmentStatus: o.fulfillmentStatus,
-              serialNumber: o.serialNumber,
-              failureReason: o.failureReason,
-              createdAt: o.createdAt,
-              updatedAt: o.updatedAt,
-              payment: pay ? {
-                paymentType: pay.paymentType,
-                transactionStatus: pay.transactionStatus,
-                settlementTime: pay.settlementTime,
-                verifiedByWebhook: Boolean(pay.verifiedByWebhook),
-                verifiedByStatusApi: Boolean(pay.verifiedByStatusApi)
-              } : null,
-              digiflazz: digi ? {
-                refId: digi.refId,
-                providerStatus: digi.providerStatus,
-                rc: digi.rc,
-                message: digi.message,
-                serialNumber: digi.serialNumber,
-                providerPrice: digi.providerPrice,
-                requestCount: digi.requestCount,
-                lastStatusCheckAt: digi.lastStatusCheckAt
-              } : null,
-              refund: refund ?? null
+              warehouseId: w.id,
+              warehouseName: w.name,
+              warehouseType: w.warehouseType,
+              cityProvince: w.cityProvince,
+              partnerProfileId: w.partnerProfileId,
+              partnerCode: pInfo?.partnerCode ?? null,
+              availableQty: availByKey.get(`${w.id}::${prod.id}::${vKey}`) ?? 0
+            };
+          });
+          const dropshipSources = dropshipWarehouses.map((w) => {
+            const sourceType = w.warehouseType === "dgoinks_hub" ? "dropship_hub" : "dropship_central";
+            return {
+              sourceType,
+              warehouseId: w.id,
+              warehouseName: w.name,
+              warehouseType: w.warehouseType,
+              cityProvince: w.cityProvince,
+              partnerProfileId: w.partnerProfileId,
+              availableQty: availByKey.get(`${w.id}::${prod.id}::${vKey}`) ?? 0,
+              etaLabel: w.warehouseType === "dgoinks_hub" ? "1\u20132 Hari Kerja (Hub)" : "2\u20134 Hari Kerja (Gudang Pusat)"
+            };
+          });
+          return {
+            productId: prod.id,
+            variantId: variant?.id ?? null,
+            variantKey: vKey,
+            variantName: variant?.variantName ?? null,
+            sku: variant?.sku ?? prod.sku,
+            name: prod.name,
+            categoryName: prod.categoryName,
+            unitLabel: prod.unitLabel,
+            imageUrl: prod.imageUrl,
+            currency: prod.currency,
+            pricingRule: rule ? {
+              id: rule.id,
+              companyBasePrice: rule.companyBasePrice,
+              resellerSpecialPrice: rule.resellerSpecialPrice,
+              recommendedRetailPrice: rule.recommendedRetailPrice,
+              minSellingPrice: rule.minSellingPrice,
+              maxSellingPrice: rule.maxSellingPrice,
+              isActive: Boolean(rule.isActive)
+            } : null,
+            ownStock: {
+              warehouseId: ctx.resellerWarehouseId,
+              warehouseName: ctx.resellerWarehouseName,
+              availableQty: ownStockAvail
+            },
+            procurementSources,
+            dropshipSources
+          };
+        };
+        const items = [];
+        for (const p of prodRows) {
+          const pVars = variantsByProd.get(p.id) ?? [];
+          if (pVars.length === 0) {
+            items.push(buildSkuEntry(p, null));
+          } else {
+            for (const v of pVars) {
+              items.push(buildSkuEntry(p, v));
+            }
+          }
+        }
+        return res.json({
+          resellerWarehouse: {
+            id: ctx.resellerWarehouseId,
+            name: ctx.resellerWarehouseName
+          },
+          items
+        });
+      } catch (err) {
+        return res.status(500).json({
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load reseller catalog."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/stock-orders",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      try {
+        const [poRows, whRows] = await Promise.all([
+          db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(resellerStockOrders.createdAt)),
+          db.select().from(warehouses)
+        ]);
+        const whMap = new Map(whRows.map((w) => [w.id, w]));
+        const poIds = poRows.map((p) => p.id);
+        const itemRows = poIds.length > 0 ? await db.select().from(resellerStockOrderItems).where(inArray12(resellerStockOrderItems.stockOrderId, poIds)) : [];
+        const itemsByPo = /* @__PURE__ */ new Map();
+        for (const it of itemRows) {
+          const list = itemsByPo.get(it.stockOrderId) ?? [];
+          list.push(it);
+          itemsByPo.set(it.stockOrderId, list);
+        }
+        return res.json({
+          items: poRows.map((po) => ({
+            ...po,
+            sourceWarehouseName: whMap.get(po.sourceWarehouseId)?.name ?? po.sourceWarehouseId,
+            sourceWarehouseType: whMap.get(po.sourceWarehouseId)?.warehouseType ?? "main",
+            targetWarehouseName: whMap.get(po.targetResellerWarehouseId)?.name ?? ctx.resellerWarehouseName,
+            items: itemsByPo.get(po.id) ?? []
+          }))
+        });
+      } catch (err) {
+        return res.status(500).json({
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load stock purchase orders."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/reseller/stock-orders",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const user = req.authUser;
+      const sourceWarehouseId = String(req.body?.sourceWarehouseId ?? "").trim();
+      const paymentMethod = String(req.body?.paymentMethod ?? "bank_transfer").trim() || "bank_transfer";
+      const notes = String(req.body?.notes ?? "").trim() || null;
+      const shippingCostAmount = Math.max(0, Math.round(Number(req.body?.shippingCostAmount ?? 0)));
+      const rawLines = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (!sourceWarehouseId) {
+        return res.status(400).json({
+          ok: false,
+          message: "Pilih sumber pembelian stok (Gudang Pusat / Distributor / DGOINKS Hub)."
+        });
+      }
+      if (rawLines.length === 0) {
+        return res.status(400).json({
+          ok: false,
+          message: "Tambahkan minimal satu produk ke pesanan pembelian stok."
+        });
+      }
+      try {
+        const whRows = await db.select().from(warehouses).where(eq14(warehouses.id, sourceWarehouseId)).limit(1);
+        if (whRows.length === 0 || whRows[0].status !== "active") {
+          return res.status(404).json({ ok: false, message: "Gudang sumber tidak ditemukan." });
+        }
+        const sourceWh = whRows[0];
+        if (!["main", "distributor", "dgoinks_hub"].includes(sourceWh.warehouseType)) {
+          return res.status(400).json({
+            ok: false,
+            message: "Pembelian stok hanya dapat berasal dari Perusahaan, Distributor, atau DGOINKS Hub."
+          });
+        }
+        const sourceTier = sourceWh.warehouseType === "dgoinks_hub" ? "dgoinks_hub" : sourceWh.warehouseType === "distributor" ? "distributor" : "hq";
+        const prodIds = Array.from(
+          new Set(rawLines.map((l) => String(l.productId ?? "")))
+        );
+        const [prodRows, varRows, ruleRows] = await Promise.all([
+          db.select().from(products).where(inArray12(products.id, prodIds)),
+          db.select().from(productVariants).where(inArray12(productVariants.productId, prodIds)),
+          db.select().from(resellerPricingRules).where(inArray12(resellerPricingRules.productId, prodIds))
+        ]);
+        const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+        const varMap = new Map(varRows.map((v) => [v.id, v]));
+        const ruleMap = new Map(
+          ruleRows.map((r) => [`${r.productId}::${r.variantKey || "__BASE__"}`, r])
+        );
+        const preparedItems = [];
+        for (const raw of rawLines) {
+          const productId = String(raw.productId ?? "").trim();
+          const variantId = raw.variantId ? String(raw.variantId).trim() : null;
+          const variantKey = variantId || "__BASE__";
+          const quantity = Math.floor(Number(raw.quantity ?? 0));
+          const prod = prodMap.get(productId);
+          if (!prod || prod.status !== "active") {
+            return res.status(400).json({ ok: false, message: "Produk tidak aktif atau tidak ditemukan." });
+          }
+          if (!Number.isInteger(quantity) || quantity <= 0) {
+            return res.status(400).json({
+              ok: false,
+              message: `Kuantitas pembelian "${prod.name}" harus bilangan bulat positif.`
+            });
+          }
+          const variant = variantId ? varMap.get(variantId) ?? null : null;
+          const rule = ruleMap.get(`${productId}::${variantKey}`) ?? null;
+          if (!rule || !rule.isActive || rule.resellerSpecialPrice == null || rule.resellerSpecialPrice <= 0) {
+            return res.status(400).json({
+              ok: false,
+              message: `Harga khusus reseller untuk "${prod.name}" belum dikonfigurasi oleh administrator.`
+            });
+          }
+          preparedItems.push({
+            productId,
+            variantId,
+            variantKey,
+            productName: prod.name,
+            variantName: variant?.variantName ?? null,
+            sku: variant?.sku ?? prod.sku,
+            companyBasePrice: rule.companyBasePrice ?? null,
+            resellerPrice: rule.resellerSpecialPrice,
+            quantity,
+            lineTotal: rule.resellerSpecialPrice * quantity
+          });
+        }
+        const subtotalAmount = preparedItems.reduce((sum, it) => sum + it.lineTotal, 0);
+        const totalAmount = subtotalAmount + shippingCostAmount;
+        const poId = crypto19.randomUUID();
+        const poNumber = generateOperationalCode("RPO", crypto19.randomBytes(3).toString("hex"));
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const srcOwner = resolveStockOwnerFromWarehouse(sourceWh);
+        await db.transaction(async (tx) => {
+          await tx.insert(resellerStockOrders).values({
+            id: poId,
+            poNumber,
+            resellerPartnerId: ctx.partnerId,
+            resellerUserId: user.id,
+            sourceWarehouseId,
+            sourcePartnerId: sourceWh.partnerProfileId,
+            sourceTier,
+            targetResellerWarehouseId: ctx.resellerWarehouseId,
+            status: "pending_payment",
+            paymentMethod,
+            paymentStatus: "unpaid",
+            subtotalAmount,
+            shippingCostAmount,
+            totalAmount,
+            currency: "IDR",
+            notes,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          for (const item of preparedItems) {
+            await tx.insert(resellerStockOrderItems).values({
+              id: crypto19.randomUUID(),
+              stockOrderId: poId,
+              productId: item.productId,
+              variantId: item.variantId,
+              variantKey: item.variantKey,
+              productNameSnapshot: item.productName,
+              variantNameSnapshot: item.variantName,
+              skuSnapshot: item.sku,
+              companyBasePriceSnapshot: item.companyBasePrice,
+              resellerPriceSnapshot: item.resellerPrice,
+              quantityOrdered: item.quantity,
+              quantityReceived: 0,
+              lineTotalAmount: item.lineTotal
+            });
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: sourceWarehouseId,
+              availableDelta: -item.quantity,
+              reservedDelta: item.quantity,
+              outgoingDelta: item.quantity
+            });
+            await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: ctx.resellerWarehouseId,
+              incomingDelta: item.quantity
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto19.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: sourceWarehouseId,
+              movementType: "sales_deduction",
+              quantityDelta: -item.quantity,
+              quantityBefore: beforeAvailable,
+              quantityAfter: afterAvailable,
+              referenceType: "reseller_stock_po",
+              referenceId: poId,
+              stockOwnerType: srcOwner.stockOwnerType,
+              stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+              reason: `Reservasi pengadaan Own Stock Reseller ${poNumber} (${ctx.businessName})`,
+              actorUserId: user.id
+            });
+          }
+        });
+        await writeAuditLog(db, user.id, "reseller_stock_po_created", "reseller_stock_orders", poId, {
+          poNumber,
+          sourceWarehouseId,
+          totalAmount
+        });
+        await emitAdminNotification(db, {
+          category: "order",
+          title: `PO Stok Reseller Baru (${poNumber})`,
+          message: `${ctx.businessName} membuat pesanan pembelian stok ${poNumber} dari ${sourceWh.name}.`,
+          severity: "info",
+          targetEntity: "reseller_stock_orders",
+          targetId: poId,
+          createdByUserId: user.id
+        });
+        return res.status(201).json({
+          ok: true,
+          id: poId,
+          poNumber,
+          message: `PO Stok ${poNumber} dibuat. Stok akan masuk ke inventaris Anda setelah pembayaran diverifikasi, barang dikirim, dan Anda mengonfirmasi penerimaan.`
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Unable to create stock purchase order.";
+        return res.status(/Insufficient available stock|Negative stock/i.test(msg) ? 409 : 500).json({
+          ok: false,
+          message: msg
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/reseller/stock-orders/:id/payment-reference",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const user = req.authUser;
+      const poId = String(req.params.id ?? "").trim();
+      const paymentReference = String(req.body?.paymentReference ?? "").trim();
+      if (paymentReference.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          message: "Masukkan nomor referensi pembayaran yang valid (minimal 3 karakter)."
+        });
+      }
+      try {
+        const rows = await db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.id, poId)).limit(1);
+        if (rows.length === 0) return res.status(404).json({ ok: false, message: "PO not found." });
+        const po = rows[0];
+        if (po.resellerPartnerId !== ctx.partnerId) {
+          return res.status(403).json({ ok: false, message: "Akses ditolak." });
+        }
+        if (po.status !== "pending_payment" && po.status !== "payment_pending_verification") {
+          return res.status(400).json({
+            ok: false,
+            message: "Referensi pembayaran hanya dapat dikirim saat menunggu pembayaran."
+          });
+        }
+        await db.update(resellerStockOrders).set({
+          paymentReference,
+          paymentStatus: "pending_verification",
+          status: "payment_pending_verification",
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }).where(eq14(resellerStockOrders.id, poId));
+        await writeAuditLog(db, user.id, "reseller_stock_po_payment_submitted", "reseller_stock_orders", poId, {
+          poNumber: po.poNumber,
+          paymentReference
+        });
+        return res.json({
+          ok: true,
+          message: `Referensi pembayaran untuk ${po.poNumber} berhasil dikirim untuk diverifikasi.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to submit payment reference."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/reseller/stock-orders/:id/confirm-receipt",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const user = req.authUser;
+      const poId = String(req.params.id ?? "").trim();
+      try {
+        const rows = await db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.id, poId)).limit(1);
+        if (rows.length === 0) return res.status(404).json({ ok: false, message: "PO not found." });
+        const po = rows[0];
+        if (po.resellerPartnerId !== ctx.partnerId) {
+          return res.status(403).json({
+            ok: false,
+            message: "Anda tidak berwenang mengonfirmasi PO stok milik reseller lain."
+          });
+        }
+        if (po.status === "received") {
+          return res.json({
+            ok: true,
+            idempotentReplay: true,
+            message: `Penerimaan PO ${po.poNumber} sudah dikonfirmasi sebelumnya.`
+          });
+        }
+        if (po.status !== "dispatched" && po.status !== "paid_verified") {
+          return res.status(400).json({
+            ok: false,
+            message: "Konfirmasi penerimaan barang hanya dapat dilakukan setelah pembayaran terverifikasi dan barang dikirim / siap diambil."
+          });
+        }
+        const poItems = await db.select().from(resellerStockOrderItems).where(eq14(resellerStockOrderItems.stockOrderId, poId));
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const srcOwner = await getWarehouseOwnerMeta(db, po.sourceWarehouseId);
+        await db.transaction(async (tx) => {
+          for (const item of poItems) {
+            const qty = item.quantityOrdered;
+            const srcSnap = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: po.sourceWarehouseId,
+              reservedDelta: -qty,
+              outgoingDelta: -qty
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto19.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: po.sourceWarehouseId,
+              movementType: "transfer_out",
+              quantityDelta: 0,
+              quantityBefore: srcSnap.beforeAvailable,
+              quantityAfter: srcSnap.afterAvailable,
+              referenceType: "reseller_stock_po",
+              referenceId: poId,
+              stockOwnerType: srcOwner.stockOwnerType,
+              stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+              reason: `Serah terima stok PO ${po.poNumber} dikonfirmasi reseller ${ctx.businessName}`,
+              actorUserId: user.id
+            });
+            const rslSnap = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: po.targetResellerWarehouseId,
+              availableDelta: qty,
+              incomingDelta: -qty
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto19.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: po.targetResellerWarehouseId,
+              movementType: "purchase_receipt",
+              quantityDelta: qty,
+              quantityBefore: rslSnap.beforeAvailable,
+              quantityAfter: rslSnap.afterAvailable,
+              referenceType: "reseller_stock_po",
+              referenceId: poId,
+              stockOwnerType: "reseller",
+              stockOwnerPartnerId: ctx.partnerId,
+              reason: `Penerimaan Own Stock Reseller ${po.poNumber} dikonfirmasi (${qty} unit)`,
+              actorUserId: user.id
+            });
+            await tx.update(resellerStockOrderItems).set({ quantityReceived: qty }).where(eq14(resellerStockOrderItems.id, item.id));
+          }
+          await tx.update(resellerStockOrders).set({
+            status: "received",
+            receivedAt: nowIso,
+            confirmedByUserId: user.id,
+            updatedAt: nowIso
+          }).where(eq14(resellerStockOrders.id, poId));
+        });
+        await writeAuditLog(db, user.id, "reseller_stock_po_receipt_confirmed", "reseller_stock_orders", poId, {
+          poNumber: po.poNumber,
+          targetResellerWarehouseId: po.targetResellerWarehouseId
+        });
+        return res.json({
+          ok: true,
+          message: `Penerimaan barang PO ${po.poNumber} dikonfirmasi. Stok resmi masuk ke inventaris Own Stock Anda.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to confirm receipt."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/operations/reseller-stock-orders",
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const isAdminOrOps = isAdminRole(user.roleCode) || hasOperationalCapability(user.roleCode, user.secondaryRoles, "orders.manage") || hasOperationalCapability(user.roleCode, user.secondaryRoles, "payments.verify");
+      const partner = user.partnerProfile;
+      const isApprovedSourcePartner = partner && partner.verificationStatus === "approved" && (partner.partnerTier === "dgoinks_hub" || partner.partnerTier === "distributor");
+      if (!isAdminOrOps && !isApprovedSourcePartner) {
+        return res.status(403).json({
+          items: [],
+          message: "Akses hanya untuk Admin, Hub, atau Distributor pengirim stok."
+        });
+      }
+      try {
+        const [poRows, whRows, partnerRows, itemRows] = await Promise.all([
+          isAdminOrOps ? db.select().from(resellerStockOrders).orderBy(desc13(resellerStockOrders.createdAt)) : db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.sourcePartnerId, partner.id)).orderBy(desc13(resellerStockOrders.createdAt)),
+          db.select().from(warehouses),
+          db.select({
+            id: partnerProfiles.id,
+            businessName: partnerProfiles.businessName,
+            partnerCode: partnerProfiles.partnerCode
+          }).from(partnerProfiles),
+          db.select().from(resellerStockOrderItems)
+        ]);
+        const whMap = new Map(whRows.map((w) => [w.id, w]));
+        const partnerMap = new Map(partnerRows.map((p) => [p.id, p]));
+        const itemsByPo = /* @__PURE__ */ new Map();
+        for (const it of itemRows) {
+          const list = itemsByPo.get(it.stockOrderId) ?? [];
+          list.push(it);
+          itemsByPo.set(it.stockOrderId, list);
+        }
+        return res.json({
+          items: poRows.map((po) => ({
+            ...po,
+            resellerBusinessName: partnerMap.get(po.resellerPartnerId)?.businessName ?? po.resellerPartnerId,
+            resellerPartnerCode: partnerMap.get(po.resellerPartnerId)?.partnerCode ?? "",
+            sourceWarehouseName: whMap.get(po.sourceWarehouseId)?.name ?? po.sourceWarehouseId,
+            items: itemsByPo.get(po.id) ?? []
+          }))
+        });
+      } catch (err) {
+        return res.status(500).json({
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load reseller stock POs."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/operations/reseller-stock-orders/:id",
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const poId = String(req.params.id ?? "").trim();
+      const nextStatus = String(req.body?.status ?? "").trim();
+      const courierName = req.body?.courierName ? String(req.body.courierName).trim() : null;
+      const trackingNumber = req.body?.trackingNumber ? String(req.body.trackingNumber).trim() : null;
+      if (!["paid_verified", "dispatched", "cancelled"].includes(nextStatus)) {
+        return res.status(400).json({ ok: false, message: "Status PO reseller tidak valid." });
+      }
+      const isAdminOrOps = isAdminRole(actor.roleCode) || hasOperationalCapability(actor.roleCode, actor.secondaryRoles, "orders.manage") || hasOperationalCapability(actor.roleCode, actor.secondaryRoles, "payments.verify");
+      const partner = actor.partnerProfile;
+      const isApprovedSourcePartner = partner && partner.verificationStatus === "approved" && (partner.partnerTier === "dgoinks_hub" || partner.partnerTier === "distributor");
+      try {
+        const rows = await db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.id, poId)).limit(1);
+        if (rows.length === 0) return res.status(404).json({ ok: false, message: "PO not found." });
+        const po = rows[0];
+        if (!isAdminOrOps && (!isApprovedSourcePartner || po.sourcePartnerId !== partner.id)) {
+          return res.status(403).json({ ok: false, message: "Tidak berwenang memproses PO ini." });
+        }
+        if (po.status === "received" || po.status === "cancelled") {
+          return res.status(400).json({
+            ok: false,
+            message: `PO dalam status "${po.status}" tidak dapat diubah lagi.`
+          });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const poItems = await db.select().from(resellerStockOrderItems).where(eq14(resellerStockOrderItems.stockOrderId, poId));
+        const srcOwner = await getWarehouseOwnerMeta(db, po.sourceWarehouseId);
+        await db.transaction(async (tx) => {
+          if (nextStatus === "paid_verified") {
+            await tx.update(resellerStockOrders).set({
+              status: "paid_verified",
+              paymentStatus: "paid",
+              paidAt: nowIso,
+              updatedAt: nowIso
+            }).where(eq14(resellerStockOrders.id, poId));
+          } else if (nextStatus === "dispatched") {
+            if (po.paymentStatus !== "paid") {
+              throw new Error("Pembayaran PO harus diverifikasi terlebih dahulu sebelum dikirim.");
+            }
+            await tx.update(resellerStockOrders).set({
+              status: "dispatched",
+              courierName: courierName ?? po.courierName,
+              trackingNumber: trackingNumber ?? po.trackingNumber,
+              dispatchedAt: nowIso,
+              updatedAt: nowIso
+            }).where(eq14(resellerStockOrders.id, poId));
+          } else if (nextStatus === "cancelled") {
+            for (const item of poItems) {
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: po.sourceWarehouseId,
+                availableDelta: item.quantityOrdered,
+                reservedDelta: -item.quantityOrdered,
+                outgoingDelta: -item.quantityOrdered
+              });
+              await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: po.targetResellerWarehouseId,
+                incomingDelta: -item.quantityOrdered
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto19.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: po.sourceWarehouseId,
+                movementType: "adjustment_increase",
+                quantityDelta: item.quantityOrdered,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: "reseller_stock_po",
+                referenceId: poId,
+                stockOwnerType: srcOwner.stockOwnerType,
+                stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+                reason: `Pelepasan reservasi PO stok reseller ${po.poNumber} dibatalkan`,
+                actorUserId: actor.id
+              });
+            }
+            await tx.update(resellerStockOrders).set({ status: "cancelled", updatedAt: nowIso }).where(eq14(resellerStockOrders.id, poId));
+          }
+        });
+        await writeAuditLog(db, actor.id, `reseller_stock_po_${nextStatus}`, "reseller_stock_orders", poId, {
+          poNumber: po.poNumber,
+          courierName,
+          trackingNumber
+        });
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: po.resellerUserId,
+          category: "order",
+          messageGroup: "operational",
+          notificationType: `reseller_po_${nextStatus}`,
+          title: `Status PO Stok ${po.poNumber}: ${nextStatus.toUpperCase()}`,
+          message: nextStatus === "dispatched" ? `Barang PO ${po.poNumber} telah dikirim (${courierName || "Kurir"} ${trackingNumber || ""}). Silakan konfirmasi penerimaan setelah barang tiba.` : `PO Stok ${po.poNumber} diperbarui ke status ${nextStatus}.`,
+          relatedEntityType: "reseller_stock_orders",
+          relatedRecordId: poId
+        });
+        return res.json({
+          ok: true,
+          message: `PO Stok ${po.poNumber} diperbarui ke status "${nextStatus}".`
+        });
+      } catch (err) {
+        return res.status(400).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to update stock PO."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/inventory",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      try {
+        const rows = await db.select({
+          id: inventoryBalances.id,
+          productId: inventoryBalances.productId,
+          productName: products.name,
+          productSku: products.sku,
+          variantId: inventoryBalances.variantId,
+          variantKey: inventoryBalances.variantKey,
+          variantName: productVariants.variantName,
+          variantSku: productVariants.sku,
+          warehouseId: inventoryBalances.warehouseId,
+          quantityAvailable: inventoryBalances.quantityAvailable,
+          quantityReserved: inventoryBalances.quantityReserved,
+          quantityIncoming: inventoryBalances.quantityIncoming,
+          quantityOutgoing: inventoryBalances.quantityOutgoing,
+          reorderThreshold: inventoryBalances.reorderThreshold,
+          updatedAt: inventoryBalances.updatedAt
+        }).from(inventoryBalances).innerJoin(products, eq14(inventoryBalances.productId, products.id)).leftJoin(productVariants, eq14(inventoryBalances.variantId, productVariants.id)).where(eq14(inventoryBalances.warehouseId, ctx.resellerWarehouseId)).orderBy(asc8(products.name));
+        return res.json({
+          warehouse: {
+            id: ctx.resellerWarehouseId,
+            name: ctx.resellerWarehouseName,
+            stockOwnerType: "reseller",
+            stockOwnerPartnerId: ctx.partnerId
+          },
+          items: rows
+        });
+      } catch (err) {
+        return res.status(500).json({
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load reseller inventory."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/inventory/movements",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      try {
+        const rows = await db.select({
+          id: inventoryMovements.id,
+          productId: inventoryMovements.productId,
+          productName: products.name,
+          variantName: productVariants.variantName,
+          warehouseId: inventoryMovements.warehouseId,
+          warehouseName: warehouses.name,
+          movementType: inventoryMovements.movementType,
+          quantityDelta: inventoryMovements.quantityDelta,
+          quantityBefore: inventoryMovements.quantityBefore,
+          quantityAfter: inventoryMovements.quantityAfter,
+          referenceType: inventoryMovements.referenceType,
+          referenceId: inventoryMovements.referenceId,
+          stockOwnerType: inventoryMovements.stockOwnerType,
+          stockOwnerPartnerId: inventoryMovements.stockOwnerPartnerId,
+          reason: inventoryMovements.reason,
+          actorName: users.fullName,
+          createdAt: inventoryMovements.createdAt
+        }).from(inventoryMovements).innerJoin(products, eq14(inventoryMovements.productId, products.id)).innerJoin(warehouses, eq14(inventoryMovements.warehouseId, warehouses.id)).leftJoin(productVariants, eq14(inventoryMovements.variantId, productVariants.id)).leftJoin(users, eq14(inventoryMovements.actorUserId, users.id)).where(eq14(inventoryMovements.warehouseId, ctx.resellerWarehouseId)).orderBy(desc13(inventoryMovements.createdAt)).limit(200);
+        return res.json({ items: rows });
+      } catch (err) {
+        return res.status(500).json({
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load inventory movements."
+        });
+      }
+    }
+  );
+  async function evaluateAndPrepareResellerOrder(params) {
+    const { db, ctx, body } = params;
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const confirmSourceChanges = Boolean(body?.confirmSourceChanges);
+    if (rawItems.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        message: "Tambahkan minimal satu item ke pesanan penjualan."
+      };
+    }
+    const prodIds = Array.from(
+      new Set(rawItems.map((i) => String(i.productId ?? "")))
+    );
+    const requestedWhIds = Array.from(
+      new Set(
+        rawItems.map((i) => String(i.warehouseId ?? ctx.resellerWarehouseId).trim()).filter(Boolean)
+      )
+    );
+    const [prodRows, varRows, ruleRows, whRows, balRows] = await Promise.all([
+      db.select().from(products).where(inArray12(products.id, prodIds)),
+      db.select().from(productVariants).where(inArray12(productVariants.productId, prodIds)),
+      db.select().from(resellerPricingRules).where(inArray12(resellerPricingRules.productId, prodIds)),
+      db.select().from(warehouses).where(inArray12(warehouses.id, requestedWhIds)),
+      db.select().from(inventoryBalances).where(inArray12(inventoryBalances.warehouseId, requestedWhIds))
+    ]);
+    const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+    const varMap = new Map(varRows.map((v) => [v.id, v]));
+    const ruleMap = new Map(
+      ruleRows.map((r) => [`${r.productId}::${r.variantKey || "__BASE__"}`, r])
+    );
+    const whMap = new Map(whRows.map((w) => [w.id, w]));
+    const availByKey = /* @__PURE__ */ new Map();
+    for (const b of balRows) {
+      availByKey.set(`${b.warehouseId}::${b.productId}::${b.variantKey}`, b.quantityAvailable);
+    }
+    const hybridEvalItems = [];
+    const resolvedLines = [];
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const raw = rawItems[idx];
+      const productId = String(raw.productId ?? "").trim();
+      const variantId = raw.variantId ? String(raw.variantId).trim() : null;
+      const variantKey = variantId || "__BASE__";
+      const quantity = Math.floor(Number(raw.quantity ?? 0));
+      const fulfillmentSourceType = String(
+        raw.fulfillmentSourceType ?? "reseller_own_stock"
+      ).trim();
+      const warehouseId = fulfillmentSourceType === "reseller_own_stock" ? ctx.resellerWarehouseId : String(raw.warehouseId ?? "").trim();
+      const prod = prodMap.get(productId);
+      if (!prod || prod.status !== "active") {
+        return {
+          ok: false,
+          status: 400,
+          message: `Produk pada baris #${idx + 1} tidak ditemukan atau tidak aktif.`
+        };
+      }
+      const wh = whMap.get(warehouseId);
+      if (!wh || wh.status !== "active") {
+        return {
+          ok: false,
+          status: 400,
+          message: `Gudang sumber pemenuhan untuk "${prod.name}" tidak valid atau nonaktif.`
+        };
+      }
+      if (fulfillmentSourceType === "reseller_own_stock" && wh.id !== ctx.resellerWarehouseId) {
+        return {
+          ok: false,
+          status: 403,
+          message: `Own Stock hanya boleh mengambil stok dari gudang milik Anda (${ctx.resellerWarehouseName}).`
+        };
+      }
+      if (fulfillmentSourceType === "dropship_hub" && wh.warehouseType !== "dgoinks_hub") {
+        return {
+          ok: false,
+          status: 400,
+          message: `Sumber Dropship Hub untuk "${prod.name}" harus memilih gudang DGOINKS Hub.`
+        };
+      }
+      if (fulfillmentSourceType === "dropship_central" && wh.warehouseType !== "main") {
+        return {
+          ok: false,
+          status: 400,
+          message: `Sumber Dropship Gudang Pusat untuk "${prod.name}" harus memilih gudang pusat perusahaan.`
+        };
+      }
+      const rule = ruleMap.get(`${productId}::${variantKey}`) ?? null;
+      const requestedSellingPrice = raw.actualSellingPrice !== void 0 && raw.actualSellingPrice !== null ? Number(raw.actualSellingPrice) : null;
+      const priceCheck = validateResellerSellingPrice({
+        rule: rule ? {
+          companyBasePrice: rule.companyBasePrice,
+          resellerSpecialPrice: rule.resellerSpecialPrice,
+          recommendedRetailPrice: rule.recommendedRetailPrice,
+          minSellingPrice: rule.minSellingPrice,
+          maxSellingPrice: rule.maxSellingPrice,
+          isActive: Boolean(rule.isActive)
+        } : null,
+        actualSellingPrice: requestedSellingPrice,
+        productName: prod.name
+      });
+      if (!priceCheck.valid) {
+        return {
+          ok: false,
+          status: 400,
+          message: priceCheck.reason || `Harga jual "${prod.name}" melanggar kebijakan harga perusahaan.`
+        };
+      }
+      const variant = variantId ? varMap.get(variantId) ?? null : null;
+      const shippingFeeForSource = Math.max(0, Math.round(Number(raw.shippingFeeForSource ?? 0)));
+      const etaLabel = String(raw.etaLabel ?? "").trim() || (fulfillmentSourceType === "reseller_own_stock" ? "Langsung / Pengiriman Reseller" : fulfillmentSourceType === "dropship_hub" ? "1\u20132 Hari Kerja (Hub)" : "2\u20134 Hari Kerja (Gudang Pusat)");
+      hybridEvalItems.push({
+        lineKey: `${idx}:${productId}:${variantKey}`,
+        productId,
+        variantId,
+        productName: prod.name,
+        quantity,
+        fulfillmentSourceType,
+        warehouseId: wh.id,
+        warehouseLabel: wh.name,
+        unitSellingPrice: priceCheck.normalizedPrice,
+        resellerSpecialPrice: priceCheck.resellerSpecialPrice,
+        shippingFeeForSource,
+        etaLabel,
+        previousSourceType: raw.previousSourceType ?? null,
+        previousWarehouseId: raw.previousWarehouseId ?? null,
+        previousUnitSellingPrice: raw.previousUnitSellingPrice != null ? Number(raw.previousUnitSellingPrice) : null,
+        previousShippingFee: raw.previousShippingFee != null ? Number(raw.previousShippingFee) : null,
+        previousEtaLabel: raw.previousEtaLabel ?? null
+      });
+      const lineTotalAmount = priceCheck.normalizedPrice * quantity;
+      const estimatedGrossProfit = computeItemGrossProfit({
+        actualSellingPrice: priceCheck.normalizedPrice,
+        resellerSpecialPrice: priceCheck.resellerSpecialPrice,
+        quantity
+      });
+      resolvedLines.push({
+        productId,
+        variantId,
+        variantKey,
+        productName: prod.name,
+        variantName: variant?.variantName ?? null,
+        sku: variant?.sku ?? prod.sku,
+        quantity,
+        fulfillmentSourceType,
+        warehouseId: wh.id,
+        warehouseName: wh.name,
+        warehousePartnerId: wh.partnerProfileId ?? null,
+        companyBasePrice: priceCheck.companyBasePrice,
+        resellerSpecialPrice: priceCheck.resellerSpecialPrice,
+        actualSellingPrice: priceCheck.normalizedPrice,
+        lineTotalAmount,
+        estimatedGrossProfit,
+        shippingCostShare: shippingFeeForSource
+      });
+    }
+    const evaluation = evaluateHybridCartSources({
+      items: hybridEvalItems,
+      warehouseAvailableStockByKey: availByKey,
+      confirmSourceChanges
+    });
+    if (!evaluation.valid) {
+      return {
+        ok: false,
+        status: evaluation.requiresSourceChangeConfirmation ? 409 : 400,
+        message: evaluation.errors[0] || "Validasi keranjang hybrid gagal.",
+        evaluation
+      };
+    }
+    return {
+      ok: true,
+      evaluation,
+      resolvedLines
+    };
+  }
+  app.post(
+    "/api/reseller/orders/quote",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      try {
+        const result = await evaluateAndPrepareResellerOrder({ db, ctx, body: req.body });
+        if (!result.ok) {
+          return res.status(result.status).json({
+            ok: false,
+            message: result.message,
+            evaluation: result.evaluation ?? null
+          });
+        }
+        return res.json({
+          ok: true,
+          evaluation: result.evaluation,
+          lines: result.resolvedLines
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to quote hybrid order."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/reseller/orders",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const user = req.authUser;
+      const paymentMethod = String(req.body?.paymentMethod ?? "bank_transfer").trim() || "bank_transfer";
+      const notes = String(req.body?.notes ?? "").trim() || null;
+      const resellerCustomerIdInput = req.body?.resellerCustomerId ? String(req.body.resellerCustomerId).trim() : null;
+      const deliveryMode = String(req.body?.deliveryMode ?? "delivery") === "pickup" ? "pickup" : "delivery";
+      try {
+        let customerId = resellerCustomerIdInput;
+        let shippingSnapshot;
+        if (customerId) {
+          const custRows = await db.select().from(resellerCustomers).where(eq14(resellerCustomers.id, customerId)).limit(1);
+          if (custRows.length === 0) {
+            return res.status(404).json({ ok: false, message: "Pelanggan reseller tidak ditemukan." });
+          }
+          if (custRows[0].resellerPartnerId !== ctx.partnerId) {
+            return res.status(403).json({
+              ok: false,
+              message: "Anda tidak memiliki akses ke pelanggan milik reseller lain."
+            });
+          }
+          const c = custRows[0];
+          shippingSnapshot = {
+            deliveryMode,
+            recipientName: c.fullName,
+            phoneWhatsapp: c.phoneWhatsapp,
+            streetLine: c.streetLine,
+            district: c.district ?? null,
+            city: c.city,
+            province: c.province,
+            postalCode: c.postalCode ?? null
+          };
+        } else {
+          const recipientName = String(req.body?.recipientName ?? "").trim();
+          const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? "").trim();
+          const streetLine = String(req.body?.streetLine ?? "").trim();
+          const district = String(req.body?.district ?? "").trim() || null;
+          const city = String(req.body?.city ?? "").trim();
+          const province = String(req.body?.province ?? "").trim();
+          const postalCode = String(req.body?.postalCode ?? "").trim() || null;
+          if (recipientName.length < 2 || phoneWhatsapp.length < 8 || streetLine.length < 4 || city.length < 2 || province.length < 2) {
+            return res.status(400).json({
+              ok: false,
+              message: "Lengkapi data penerima dan alamat pengiriman pelanggan."
+            });
+          }
+          shippingSnapshot = {
+            deliveryMode,
+            recipientName,
+            phoneWhatsapp,
+            streetLine,
+            district,
+            city,
+            province,
+            postalCode
+          };
+        }
+        const prep = await evaluateAndPrepareResellerOrder({ db, ctx, body: req.body });
+        if (!prep.ok) {
+          return res.status(prep.status).json({
+            ok: false,
+            message: prep.message,
+            evaluation: prep.evaluation ?? null
+          });
+        }
+        const { evaluation, resolvedLines } = prep;
+        const orderId = crypto19.randomUUID();
+        const orderNumber = generateOrderNumber();
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const primaryWarehouseId = resolvedLines[0].warehouseId;
+        const primaryLocationLabel = evaluation.fulfillmentMode === "hybrid" ? `Hybrid Multi-Sumber (${evaluation.distinctWarehouseCount} Gudang)` : resolvedLines[0].warehouseName;
+        const sourceConfirmationNote = evaluation.sourceChangeWarnings.length > 0 ? JSON.stringify(evaluation.sourceChangeWarnings) : null;
+        await db.transaction(async (tx) => {
+          await tx.insert(orders).values({
+            id: orderId,
+            orderNumber,
+            buyerUserId: user.id,
+            guestName: shippingSnapshot.recipientName,
+            guestPhone: shippingSnapshot.phoneWhatsapp,
+            warehouseId: primaryWarehouseId,
+            fulfillmentPartnerId: evaluation.fulfillmentMode === "own_stock" ? ctx.partnerId : resolvedLines[0].warehousePartnerId,
+            fulfillmentLocationLabel: primaryLocationLabel,
+            fulfillmentStatus: "pending",
+            shippingSnapshotJson: JSON.stringify(shippingSnapshot),
+            orderChannel: "reseller_pos",
+            orderStatus: "pending_payment",
+            priceTierSnapshot: "reseller_controlled_retail",
+            subtotalAmount: evaluation.totalSubtotalAmount,
+            shippingCostAmount: evaluation.totalShippingAmount,
+            discountAmount: 0,
+            totalAmount: evaluation.grandTotalAmount,
+            currency: "IDR",
+            notes,
+            resellerPartnerId: ctx.partnerId,
+            resellerCustomerId: customerId,
+            fulfillmentMode: evaluation.fulfillmentMode,
+            estimatedGrossProfit: evaluation.totalEstimatedGrossProfit,
+            sourceConfirmationNote,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          const distinctWhIds = /* @__PURE__ */ new Set();
+          for (const line of resolvedLines) {
+            distinctWhIds.add(line.warehouseId);
+            await tx.insert(orderItems).values({
+              id: crypto19.randomUUID(),
+              orderId,
+              productId: line.productId,
+              variantId: line.variantId,
+              skuSnapshot: line.sku,
+              variantNameSnapshot: line.variantName,
+              productNameSnapshot: line.productName,
+              unitPriceAmount: line.actualSellingPrice,
+              quantity: line.quantity,
+              lineTotalAmount: line.lineTotalAmount,
+              fulfillmentSourceType: line.fulfillmentSourceType,
+              fulfillmentWarehouseId: line.warehouseId,
+              fulfillmentPartnerId: line.warehousePartnerId,
+              fulfillmentSourceLabel: line.warehouseName,
+              companyBasePriceSnapshot: line.companyBasePrice,
+              resellerPriceSnapshot: line.resellerSpecialPrice,
+              actualSellingPriceSnapshot: line.actualSellingPrice,
+              estimatedGrossProfit: line.estimatedGrossProfit,
+              shippingCostShare: line.shippingCostShare,
+              fulfillmentStatus: "pending"
+            });
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: line.productId,
+              variantId: line.variantId,
+              warehouseId: line.warehouseId,
+              availableDelta: -line.quantity,
+              reservedDelta: line.quantity
+            });
+            await tx.insert(stockReservations).values({
+              id: crypto19.randomUUID(),
+              orderId,
+              warehouseId: line.warehouseId,
+              productId: line.productId,
+              variantId: line.variantId,
+              quantityReserved: line.quantity,
+              status: "active"
+            });
+            const whOwner = await getWarehouseOwnerMeta(tx, line.warehouseId);
+            await tx.insert(inventoryMovements).values({
+              id: crypto19.randomUUID(),
+              productId: line.productId,
+              variantId: line.variantId,
+              warehouseId: line.warehouseId,
+              movementType: "sales_deduction",
+              quantityDelta: -line.quantity,
+              quantityBefore: beforeAvailable,
+              quantityAfter: afterAvailable,
+              referenceType: "order",
+              referenceId: orderId,
+              stockOwnerType: whOwner.stockOwnerType,
+              stockOwnerPartnerId: whOwner.stockOwnerPartnerId,
+              reason: `Reservasi ${line.fulfillmentSourceType} pesanan ${orderNumber} (${ctx.businessName})`,
+              actorUserId: user.id
+            });
+          }
+          for (const whId of distinctWhIds) {
+            await tx.insert(fulfillments).values({
+              id: crypto19.randomUUID(),
+              fulfillmentNumber: generateOperationalCode("FUL", crypto19.randomBytes(3).toString("hex")),
+              orderId,
+              warehouseId: whId,
+              status: "pending",
+              notes: `Sumber ${whId === ctx.resellerWarehouseId ? "Own Stock Reseller" : "Dropship Hub/Pusat"}`
+            });
+          }
+          await tx.insert(payments).values({
+            id: crypto19.randomUUID(),
+            orderId,
+            paymentMethod,
+            amountPaid: 0,
+            currency: "IDR",
+            paymentStatus: "unpaid"
+          });
+          await tx.insert(orderStatusHistory).values({
+            id: crypto19.randomUUID(),
+            orderId,
+            fromStatus: null,
+            toStatus: "pending_payment",
+            changedByUserId: user.id,
+            reason: `Pesanan reseller (${evaluation.fulfillmentMode}) dibuat oleh ${ctx.businessName}`
+          });
+        });
+        await writeAuditLog(db, user.id, "reseller_hybrid_order_created", "orders", orderId, {
+          orderNumber,
+          fulfillmentMode: evaluation.fulfillmentMode,
+          totalAmount: evaluation.grandTotalAmount,
+          estimatedGrossProfit: evaluation.totalEstimatedGrossProfit,
+          itemCount: resolvedLines.length
+        });
+        return res.status(201).json({
+          ok: true,
+          id: orderId,
+          orderNumber,
+          fulfillmentMode: evaluation.fulfillmentMode,
+          totalAmount: evaluation.grandTotalAmount,
+          estimatedGrossProfit: evaluation.totalEstimatedGrossProfit,
+          message: `Pesanan ${orderNumber} (${evaluation.fulfillmentMode.toUpperCase()}) berhasil dibuat dengan reservasi stok atomik.`
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Unable to create reseller order.";
+        return res.status(/Insufficient available stock|Negative stock/i.test(msg) ? 409 : 500).json({
+          ok: false,
+          message: msg
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/orders",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const modeFilter = typeof req.query.mode === "string" ? req.query.mode.trim() : "";
+      try {
+        const orderRows = await db.select().from(orders).where(eq14(orders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(orders.createdAt));
+        const filteredOrders = modeFilter ? orderRows.filter((o) => o.fulfillmentMode === modeFilter) : orderRows;
+        if (filteredOrders.length === 0) {
+          return res.json({ items: [] });
+        }
+        const orderIds = filteredOrders.map((o) => o.id);
+        const [itemRows, payRows, fulRows, whRows] = await Promise.all([
+          db.select().from(orderItems).where(inArray12(orderItems.orderId, orderIds)),
+          db.select().from(payments).where(inArray12(payments.orderId, orderIds)),
+          db.select().from(fulfillments).where(inArray12(fulfillments.orderId, orderIds)),
+          db.select({ id: warehouses.id, name: warehouses.name }).from(warehouses)
+        ]);
+        const whMap = new Map(whRows.map((w) => [w.id, w.name]));
+        const itemsByOrder = /* @__PURE__ */ new Map();
+        for (const it of itemRows) {
+          const list = itemsByOrder.get(it.orderId) ?? [];
+          list.push(it);
+          itemsByOrder.set(it.orderId, list);
+        }
+        const payByOrder = new Map(payRows.map((p) => [p.orderId, p]));
+        const fulByOrder = /* @__PURE__ */ new Map();
+        for (const f of fulRows) {
+          const list = fulByOrder.get(f.orderId) ?? [];
+          list.push({ ...f, warehouseName: whMap.get(f.warehouseId) ?? f.warehouseId });
+          fulByOrder.set(f.orderId, list);
+        }
+        return res.json({
+          items: filteredOrders.map((o) => {
+            let shippingSnapshot = null;
+            try {
+              shippingSnapshot = o.shippingSnapshotJson ? JSON.parse(o.shippingSnapshotJson) : null;
+            } catch {
+              shippingSnapshot = null;
+            }
+            return {
+              ...o,
+              shippingSnapshot,
+              items: itemsByOrder.get(o.id) ?? [],
+              payment: payByOrder.get(o.id) ?? null,
+              fulfillments: fulByOrder.get(o.id) ?? []
             };
           })
         });
       } catch (err) {
         return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Gagal memuat daftar pesanan digital."
+          items: [],
+          message: err instanceof Error ? err.message : "Unable to load reseller orders."
         });
       }
     }
   );
-  app.post(
-    "/api/enterprise/digital-store/orders/:id/check-digiflazz",
-    requireSameOriginForCookieMutation,
-    requireEnterprisePermission("digital_store", "update"),
+  app.get(
+    "/api/reseller/orders/:id",
+    requireApprovedReseller,
     async (req, res) => {
       const db = getDb();
-      const id = String(req.params.id ?? "");
+      const ctx = req.resellerCtx;
+      const orderId = String(req.params.id ?? "").trim();
       try {
-        const result = await checkDigiflazzTransactionStatus(db, id, {
-          fetchFn: options?.fetchFn,
-          notifyTransports: options?.notifyTransports,
-          bypassCooldown: Boolean(req.body?.bypassCooldown),
-          actorUserId: req.authUser?.id ?? null
-        });
-        if (result.throttled) {
-          return res.status(429).json(result);
+        const orderRows = await db.select().from(orders).where(eq14(orders.id, orderId)).limit(1);
+        if (orderRows.length === 0) return res.status(404).json({ ok: false, message: "Order not found." });
+        const order = orderRows[0];
+        if (order.resellerPartnerId !== ctx.partnerId) {
+          return res.status(403).json({
+            ok: false,
+            message: "Anda tidak memiliki izin melihat detail pesanan reseller lain."
+          });
         }
-        return res.json(result);
+        const [items, payRows, fulRows, historyRows, whRows] = await Promise.all([
+          db.select().from(orderItems).where(eq14(orderItems.orderId, orderId)),
+          db.select().from(payments).where(eq14(payments.orderId, orderId)),
+          db.select().from(fulfillments).where(eq14(fulfillments.orderId, orderId)),
+          db.select().from(orderStatusHistory).where(eq14(orderStatusHistory.orderId, orderId)).orderBy(asc8(orderStatusHistory.createdAt)),
+          db.select({ id: warehouses.id, name: warehouses.name }).from(warehouses)
+        ]);
+        const whMap = new Map(whRows.map((w) => [w.id, w.name]));
+        let shippingSnapshot = null;
+        try {
+          shippingSnapshot = order.shippingSnapshotJson ? JSON.parse(order.shippingSnapshotJson) : null;
+        } catch {
+          shippingSnapshot = null;
+        }
+        return res.json({
+          ok: true,
+          order: {
+            ...order,
+            shippingSnapshot,
+            items,
+            payment: payRows[0] ?? null,
+            fulfillments: fulRows.map((f) => ({
+              ...f,
+              warehouseName: whMap.get(f.warehouseId) ?? f.warehouseId
+            })),
+            statusHistory: historyRows
+          }
+        });
       } catch (err) {
-        return res.status(400).json({
+        return res.status(500).json({
           ok: false,
-          message: err instanceof Error ? err.message : "Gagal mengecek status Digiflazz."
+          message: err instanceof Error ? err.message : "Unable to load order detail."
         });
       }
     }
   );
   app.post(
-    "/api/enterprise/digital-store/orders/:id/retry-topup",
-    requireSameOriginForCookieMutation,
-    requireEnterprisePermission("digital_store", "manage"),
+    "/api/reseller/orders/:id/cancel",
+    requireApprovedReseller,
     async (req, res) => {
       const db = getDb();
-      const id = String(req.params.id ?? "");
-      const [orderRows, txRows] = await Promise.all([
-        db.select().from(digitalOrders).where(eq15(digitalOrders.id, id)).limit(1),
-        db.select().from(digiflazzTransactions).where(eq15(digiflazzTransactions.digitalOrderId, id)).limit(1)
-      ]);
-      if (orderRows.length === 0) {
-        return res.status(404).json({ ok: false, message: "Pesanan digital tidak ditemukan." });
-      }
-      const order = orderRows[0];
-      if (order.paymentStatus !== "VERIFIED") {
-        return res.status(400).json({
-          ok: false,
-          message: "Topup tidak dapat dijalankan karena pembayaran Midtrans belum terverifikasi."
-        });
-      }
-      if (txRows[0]) {
-        if (txRows[0].providerStatus === "NOT_CONFIGURED") {
-          await db.delete(digiflazzTransactions).where(eq15(digiflazzTransactions.id, txRows[0].id));
-        } else {
-          return res.status(409).json({
+      const ctx = req.resellerCtx;
+      const user = req.authUser;
+      const orderId = String(req.params.id ?? "").trim();
+      try {
+        const orderRows = await db.select().from(orders).where(eq14(orders.id, orderId)).limit(1);
+        if (orderRows.length === 0) return res.status(404).json({ ok: false, message: "Order not found." });
+        const order = orderRows[0];
+        if (order.resellerPartnerId !== ctx.partnerId) {
+          return res.status(403).json({
             ok: false,
-            message: `Ditolak: transaksi dengan ref_id ${txRows[0].refId} sudah berstatus ${txRows[0].providerStatus}. Gunakan Cek Status dengan ref_id yang sama atau proses Refund manual.`
+            message: "Anda tidak memiliki izin membatalkan pesanan milik reseller lain."
           });
         }
-      }
-      const result = await sendDigiflazzTopup(db, id, {
-        fetchFn: options?.fetchFn,
-        notifyTransports: options?.notifyTransports
-      });
-      await writeAuditLog(
-        db,
-        req.authUser?.id ?? null,
-        "digital_topup_manual_retry",
-        "digital_orders",
-        id,
-        { orderNumber: order.orderNumber, refId: order.digiflazzRefId, ok: result.ok },
-        { actorRole: req.authUser?.roleCode, eventType: "commerce" }
-      );
-      return res.status(result.notConfigured ? 503 : 200).json(result);
-    }
-  );
-  app.post(
-    "/api/enterprise/digital-store/orders/:id/refund",
-    requireSameOriginForCookieMutation,
-    requireEnterprisePermission("digital_store", "manage"),
-    async (req, res) => {
-      const db = getDb();
-      const id = String(req.params.id ?? "");
-      const action = req.body?.action === "complete" ? "complete" : "initiate";
-      const refundReason = String(req.body?.reason ?? "Transaksi gagal setelah pembayaran terverifikasi.").trim();
-      const refundChannel = String(req.body?.refundChannel ?? "manual_transfer").trim();
-      const providerRefundRef = typeof req.body?.providerRefundRef === "string" && req.body.providerRefundRef.trim() ? req.body.providerRefundRef.trim() : null;
-      const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() : null;
-      const orderRows = await db.select().from(digitalOrders).where(eq15(digitalOrders.id, id)).limit(1);
-      if (orderRows.length === 0) {
-        return res.status(404).json({ ok: false, message: "Pesanan digital tidak ditemukan." });
-      }
-      const order = orderRows[0];
-      if (order.paymentStatus !== "VERIFIED" && order.paymentStatus !== "REFUND_PENDING") {
-        return res.status(400).json({
-          ok: false,
-          message: "Refund hanya berlaku untuk pesanan yang pembayarannya sudah terverifikasi."
-        });
-      }
-      if (order.status === "SUCCESS") {
-        return res.status(409).json({
-          ok: false,
-          message: "Pesanan yang sudah berhasil dipenuhi Digiflazz tidak dapat di-refund langsung."
-        });
-      }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const existingRefundRows = await db.select().from(digitalRefundRecords).where(eq15(digitalRefundRecords.digitalOrderId, id)).limit(1);
-      if (action === "initiate") {
-        if (existingRefundRows[0]) {
-          return res.status(409).json({
+        if (["shipped", "completed", "cancelled", "returned"].includes(order.orderStatus)) {
+          return res.status(400).json({
             ok: false,
-            message: "Pengajuan refund untuk pesanan ini sudah ada."
+            message: `Pesanan berstatus "${order.orderStatus}" tidak dapat dibatalkan.`
           });
         }
-        const refundId = crypto20.randomUUID();
-        await db.insert(digitalRefundRecords).values({
-          id: refundId,
-          digitalOrderId: id,
-          refundReason,
-          refundAmount: order.grossAmount,
-          status: "REFUND_PENDING",
-          refundChannel,
-          requestedByUserId: req.authUser?.id ?? null,
-          notes,
-          requestedAt: nowIso,
-          createdAt: nowIso,
-          updatedAt: nowIso
-        });
-        await db.update(digitalOrders).set({
-          status: "REFUND_PENDING",
-          paymentStatus: "REFUND_PENDING",
-          updatedAt: nowIso
-        }).where(eq15(digitalOrders.id, id));
-        await db.insert(digitalOrderStatusHistory).values({
-          id: crypto20.randomUUID(),
-          digitalOrderId: id,
-          fromStatus: order.status,
-          toStatus: "REFUND_PENDING",
-          actorType: "admin",
-          actorId: req.authUser?.id ?? null,
-          notes: `Pengajuan refund dibuka: ${refundReason}`,
-          createdAt: nowIso
-        });
-      } else {
-        if (existingRefundRows[0]) {
-          await db.update(digitalRefundRecords).set({
-            status: "REFUNDED",
-            refundChannel,
-            providerRefundRef,
-            processedByUserId: req.authUser?.id ?? null,
-            notes: notes ?? existingRefundRows[0].notes,
-            processedAt: nowIso,
-            updatedAt: nowIso
-          }).where(eq15(digitalRefundRecords.id, existingRefundRows[0].id));
-        } else {
-          await db.insert(digitalRefundRecords).values({
-            id: crypto20.randomUUID(),
-            digitalOrderId: id,
-            refundReason,
-            refundAmount: order.grossAmount,
-            status: "REFUNDED",
-            refundChannel,
-            providerRefundRef,
-            requestedByUserId: req.authUser?.id ?? null,
-            processedByUserId: req.authUser?.id ?? null,
-            notes,
-            requestedAt: nowIso,
-            processedAt: nowIso,
-            createdAt: nowIso,
-            updatedAt: nowIso
+        const items = await db.select().from(orderItems).where(eq14(orderItems.orderId, orderId));
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          await tx.update(orders).set({ orderStatus: "cancelled", updatedAt: nowIso }).where(eq14(orders.id, orderId));
+          await tx.insert(orderStatusHistory).values({
+            id: crypto19.randomUUID(),
+            orderId,
+            fromStatus: order.orderStatus,
+            toStatus: "cancelled",
+            changedByUserId: user.id,
+            reason: `Dibatalkan oleh reseller ${ctx.businessName}`
           });
-        }
-        await db.update(digitalOrders).set({
-          status: "REFUNDED",
-          paymentStatus: "REFUNDED",
-          updatedAt: nowIso
-        }).where(eq15(digitalOrders.id, id));
-        await db.insert(digitalOrderStatusHistory).values({
-          id: crypto20.randomUUID(),
-          digitalOrderId: id,
-          fromStatus: order.status,
-          toStatus: "REFUNDED",
-          actorType: "admin",
-          actorId: req.authUser?.id ?? null,
-          notes: `Dana dikembalikan (${refundChannel}${providerRefundRef ? ` \u2014 Ref: ${providerRefundRef}` : ""}).`,
-          createdAt: nowIso
+          if (isStockReservedStatus(order.orderStatus)) {
+            await releaseOrderStockReservationsTx(tx, {
+              orderId,
+              orderNumber: order.orderNumber,
+              fallbackWarehouseId: order.warehouseId || ctx.resellerWarehouseId,
+              items,
+              actorUserId: user.id,
+              reason: `Pelepasan reservasi pembatalan pesanan reseller ${order.orderNumber}`
+            });
+          }
         });
-        if (order.userId) {
-          await createAndQueueBusinessNotification(db, {
-            recipientUserId: order.userId,
-            category: "payment",
-            notificationType: "digital_order_refunded",
-            title: `Refund Pesanan Digital ${order.orderNumber} Selesai`,
-            message: `Dana sebesar Rp${order.grossAmount.toLocaleString("id-ID")} telah dikembalikan melalui ${refundChannel}.`,
-            relatedEntityType: "digital_order",
-            relatedRecordId: order.id,
-            priority: "normal",
-            idempotencyKey: `digital_order_refunded:${order.id}`,
-            transports: options?.notifyTransports
-          });
-        }
+        await writeAuditLog(db, user.id, "reseller_order_cancelled", "orders", orderId, {
+          orderNumber: order.orderNumber
+        });
+        return res.json({
+          ok: true,
+          message: `Pesanan ${order.orderNumber} dibatalkan dan seluruh reservasi stok gudang asal telah dilepaskan.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to cancel reseller order."
+        });
       }
-      await writeAuditLog(
-        db,
-        req.authUser?.id ?? null,
-        `digital_order_refund_${action}`,
-        "digital_refund_records",
-        id,
-        { orderNumber: order.orderNumber, refundAmount: order.grossAmount, refundChannel },
-        { actorRole: req.authUser?.roleCode, eventType: "finance" }
-      );
-      return res.json({
-        ok: true,
-        message: action === "initiate" ? `Pengajuan refund untuk ${order.orderNumber} dibuat.` : `Refund untuk ${order.orderNumber} diselesaikan.`
-      });
     }
   );
   app.get(
-    "/api/enterprise/digital-store/reconciliation",
-    requireEnterprisePermission("digital_store", "view"),
-    async (_req, res) => {
+    "/api/reseller/finance",
+    requireApprovedReseller,
+    async (req, res) => {
       const db = getDb();
-      const [allOrders, allPayments, allDigiTx, allRefunds] = await Promise.all([
-        db.select().from(digitalOrders).orderBy(desc13(digitalOrders.createdAt)),
-        db.select().from(digitalPaymentRecords),
-        db.select().from(digiflazzTransactions),
-        db.select().from(digitalRefundRecords)
-      ]);
-      const payByOrder = new Map(allPayments.map((p) => [p.digitalOrderId, p]));
-      const digiByOrder = new Map(allDigiTx.map((d) => [d.digitalOrderId, d]));
-      const refundByOrder = new Map(allRefunds.map((r) => [r.digitalOrderId, r]));
-      const anomalies = [];
-      let matchedCount = 0;
-      for (const ord of allOrders) {
-        const pay = payByOrder.get(ord.id);
-        const digi = digiByOrder.get(ord.id);
-        const ref = refundByOrder.get(ord.id);
-        if (ord.paymentStatus === "VERIFIED" && !digi) {
-          anomalies.push({
-            orderId: ord.id,
-            orderNumber: ord.orderNumber,
-            issueType: "PAID_WITHOUT_DIGIFLAZZ",
-            severity: "critical",
-            grossAmount: ord.grossAmount,
-            description: "Pembayaran Midtrans terverifikasi, tetapi belum ada catatan eksekusi Digiflazz."
-          });
-        } else if (ord.status === "MANUAL_REVIEW" || digi?.providerStatus === "TIMEOUT") {
-          anomalies.push({
-            orderId: ord.id,
-            orderNumber: ord.orderNumber,
-            issueType: "MANUAL_REVIEW_TIMEOUT",
-            severity: "warning",
-            grossAmount: ord.grossAmount,
-            description: `Butuh cek status Digiflazz dengan ref_id ${ord.digiflazzRefId}.`
-          });
-        } else if (ord.paymentStatus === "VERIFIED" && ord.status === "FAILED" && (!ref || ref.status === "REFUND_PENDING")) {
-          anomalies.push({
-            orderId: ord.id,
-            orderNumber: ord.orderNumber,
-            issueType: "FAILED_NEEDS_REFUND",
-            severity: "critical",
-            grossAmount: ord.grossAmount,
-            description: "Pembayaran terverifikasi namun Digiflazz gagal; perlu penyelesaian refund."
-          });
-        } else if (pay && pay.grossAmount !== ord.grossAmount) {
-          anomalies.push({
-            orderId: ord.id,
-            orderNumber: ord.orderNumber,
-            issueType: "AMOUNT_MISMATCH",
-            severity: "critical",
-            grossAmount: ord.grossAmount,
-            description: `Tagihan pesanan Rp${ord.grossAmount} berbeda dengan catatan Midtrans Rp${pay.grossAmount}.`
-          });
-        } else if (ord.status === "SUCCESS" && ord.paymentStatus === "VERIFIED") {
-          matchedCount += 1;
+      const ctx = req.resellerCtx;
+      try {
+        const [resellerOrders, stockPos, activePolicies] = await Promise.all([
+          db.select().from(orders).where(eq14(orders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(orders.createdAt)),
+          db.select().from(resellerStockOrders).where(eq14(resellerStockOrders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(resellerStockOrders.createdAt)),
+          db.select().from(commissionPolicies).where(eq14(commissionPolicies.policyStatus, "active"))
+        ]);
+        const validOrders = resellerOrders.filter((o) => o.orderStatus !== "cancelled");
+        const orderIds = validOrders.map((o) => o.id);
+        const [itemRows, payRows] = orderIds.length > 0 ? await Promise.all([
+          db.select().from(orderItems).where(inArray12(orderItems.orderId, orderIds)),
+          db.select().from(payments).where(inArray12(payments.orderId, orderIds))
+        ]) : [[], []];
+        let ownStockSales = 0;
+        let dropshipSales = 0;
+        let grossProfitOwnStock = 0;
+        let grossProfitDropship = 0;
+        for (const it of itemRows) {
+          const gp = it.estimatedGrossProfit ?? 0;
+          if (it.fulfillmentSourceType === "reseller_own_stock") {
+            ownStockSales += it.lineTotalAmount;
+            grossProfitOwnStock += gp;
+          } else {
+            dropshipSales += it.lineTotalAmount;
+            grossProfitDropship += gp;
+          }
         }
+        const totalSalesAmount = validOrders.reduce((s, o) => s + Number(o.totalAmount ?? 0), 0);
+        const totalGrossProfit = grossProfitOwnStock + grossProfitDropship;
+        const stockProcurementTotal = stockPos.filter((p) => p.status !== "cancelled").reduce((s, p) => s + Number(p.totalAmount ?? 0), 0);
+        const approvedActivePolicies = activePolicies.filter((p) => Boolean(p.approvedByUserId));
+        const commissionEnabled = approvedActivePolicies.length > 0;
+        let wallet = null;
+        let commissions = [];
+        if (commissionEnabled) {
+          const [walletRows, commRows] = await Promise.all([
+            db.select().from(partnerWallets).where(eq14(partnerWallets.partnerId, ctx.partnerId)).limit(1),
+            db.select().from(commissionRecords).where(eq14(commissionRecords.partnerId, ctx.partnerId)).orderBy(desc13(commissionRecords.createdAt))
+          ]);
+          wallet = walletRows[0] ?? null;
+          commissions = commRows;
+        }
+        const ordMap = new Map(resellerOrders.map((o) => [o.id, o.orderNumber]));
+        return res.json({
+          summary: {
+            totalSalesAmount,
+            ownStockSales,
+            dropshipSales,
+            grossProfitOwnStock,
+            grossProfitDropship,
+            totalGrossProfit,
+            stockProcurementTotal
+          },
+          paymentHistory: payRows.map((p) => ({
+            ...p,
+            orderNumber: ordMap.get(p.orderId) ?? p.orderId
+          })),
+          commissionPolicy: {
+            enabled: commissionEnabled,
+            activePolicies: approvedActivePolicies.map((p) => ({
+              id: p.id,
+              code: p.code,
+              name: p.name
+            })),
+            note: commissionEnabled ? "Kebijakan komisi resmi perusahaan aktif. Komisi perusahaan dihitung terpisah dari keuntungan kotor penjualan reseller." : "Kebijakan komisi perusahaan belum disahkan atau belum diaktifkan. Hanya keuntungan kotor hasil selisih harga jual terhadap harga khusus reseller yang dicatat."
+          },
+          wallet,
+          commissions
+        });
+      } catch (err) {
+        return res.status(500).json({
+          message: err instanceof Error ? err.message : "Unable to load reseller finance data."
+        });
       }
-      const verifiedPaid = allOrders.filter((o) => o.paymentStatus === "VERIFIED");
-      const totalSuccessSales = allOrders.filter((o) => o.status === "SUCCESS").reduce((s, o) => s + o.grossAmount, 0);
-      const totalSuccessBaseCost = allOrders.filter((o) => o.status === "SUCCESS").reduce((s, o) => s + o.totalBaseCost, 0);
-      const totalGrossMarkup = allOrders.filter((o) => o.status === "SUCCESS").reduce((s, o) => s + o.totalMarkupAmount, 0);
-      const totalGatewayFee = verifiedPaid.reduce((s, o) => s + (o.paymentGatewayFee ?? 0), 0);
-      return res.json({
-        ok: true,
-        summary: {
-          totalOrders: allOrders.length,
-          matchedSuccessCount: matchedCount,
-          anomalyCount: anomalies.length,
-          totalSuccessSales,
-          totalSuccessBaseCost,
-          totalGrossMarkup,
-          totalGatewayFee,
-          totalNetDigitalProfit: totalGrossMarkup - totalGatewayFee,
-          totalRefundedAmount: allRefunds.filter((r) => r.status === "REFUNDED").reduce((s, r) => s + r.refundAmount, 0),
-          zeroPartnerCommissionVerified: true
-        },
-        anomalies
-      });
     }
   );
   app.get(
-    "/api/enterprise/digital-store/reports/export",
-    requireEnterprisePermission("digital_store", "export"),
+    "/api/reseller/services",
+    requireApprovedReseller,
     async (req, res) => {
       const db = getDb();
-      const rows = await db.select().from(digitalOrders).orderBy(desc13(digitalOrders.createdAt));
-      const headers = [
-        "Order Number",
-        "Created At",
-        "Buyer Role",
-        "Category",
-        "Brand",
-        "SKU",
-        "Product Name",
-        "Customer Masked",
-        "Qty",
-        "Base Cost (IDR)",
-        "Markup DGOINKS (IDR)",
-        "Gross Amount (IDR)",
-        "Gateway Fee (IDR)",
-        "Net Profit (IDR)",
-        "Payment Status",
-        "Order Status",
-        "Midtrans Order ID",
-        "Digiflazz Ref ID",
-        "Serial Number"
-      ];
-      const csvRows = rows.map((r) => [
-        r.orderNumber,
-        r.createdAt,
-        r.buyerRoleCode,
-        r.categorySlug,
-        r.brand,
-        r.buyerSkuCode,
-        r.productName,
-        r.customerNoMasked,
-        r.quantity,
-        r.totalBaseCost,
-        r.totalMarkupAmount,
-        r.grossAmount,
-        r.paymentGatewayFee,
-        r.netMarginAmount,
-        r.paymentStatus,
-        r.status,
-        r.midtransOrderId,
-        r.digiflazzRefId,
-        r.serialNumber ?? ""
-      ]);
-      const csv = buildSafeCsvContent(headers, csvRows);
-      await recordActivityEvent(db, {
-        userId: req.authUser?.id ?? null,
-        actorRole: req.authUser?.roleCode ?? null,
-        activityType: "digital_store_report_exported",
-        category: "reporting",
-        entityType: "digital_orders",
-        metadata: { rowCount: rows.length }
-      });
-      res.setHeader("Content-Type", "text/csv; charset=utf-8");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="dgoinks-digital-store-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.csv"`
-      );
-      return res.send(csv);
+      const user = req.authUser;
+      try {
+        const [directRefs, notifRows, faqRows] = await Promise.all([
+          db.select({
+            id: referralRelationships.id,
+            referredUserId: referralRelationships.referredUserId,
+            referredMemberId: referralRelationships.referredMemberId,
+            status: referralRelationships.status,
+            attributionSource: referralRelationships.attributionSource,
+            createdAt: referralRelationships.createdAt,
+            referredFullName: users.fullName
+          }).from(referralRelationships).leftJoin(users, eq14(referralRelationships.referredUserId, users.id)).where(eq14(referralRelationships.referrerUserId, user.id)).orderBy(desc13(referralRelationships.createdAt)),
+          db.select({
+            recipientId: notificationRecipients.id,
+            notificationId: administrativeNotifications.id,
+            category: administrativeNotifications.category,
+            title: administrativeNotifications.title,
+            message: administrativeNotifications.message,
+            severity: administrativeNotifications.severity,
+            isRead: notificationRecipients.isRead,
+            createdAt: administrativeNotifications.createdAt
+          }).from(notificationRecipients).innerJoin(
+            administrativeNotifications,
+            eq14(notificationRecipients.notificationId, administrativeNotifications.id)
+          ).where(eq14(notificationRecipients.recipientUserId, user.id)).orderBy(desc13(administrativeNotifications.createdAt)).limit(30),
+          db.select().from(faqs).where(eq14(faqs.isPublished, true)).orderBy(asc8(faqs.sortOrder))
+        ]);
+        return res.json({
+          referral: {
+            memberId: user.memberId,
+            levelLimit: 1,
+            mlmProhibited: true,
+            directReferrals: directRefs
+          },
+          notifications: notifRows,
+          faqs: faqRows
+        });
+      } catch (err) {
+        return res.status(500).json({
+          message: err instanceof Error ? err.message : "Unable to load reseller services."
+        });
+      }
     }
   );
 }
@@ -26958,7 +25335,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const rows = await db.select().from(productCategories).where(eq16(productCategories.isActive, true)).orderBy(asc8(productCategories.sortOrder), asc8(productCategories.name));
+      const rows = await db.select().from(productCategories).where(eq15(productCategories.isActive, true)).orderBy(asc9(productCategories.sortOrder), asc9(productCategories.name));
       return res.json({
         configured: true,
         tableReady: true,
@@ -27021,7 +25398,7 @@ function registerApiRoutes(app, options) {
         galleryImagesJson: products.galleryImagesJson,
         status: products.status,
         isFeatured: products.isFeatured
-      }).from(products).leftJoin(productCategories, eq16(products.categoryId, productCategories.id)).where(eq16(products.status, "active")).orderBy(desc14(products.isFeatured), asc8(products.name));
+      }).from(products).leftJoin(productCategories, eq15(products.categoryId, productCategories.id)).where(eq15(products.status, "active")).orderBy(desc14(products.isFeatured), asc9(products.name));
       const sessionUser = await resolveSessionUser(req).catch(() => null);
       const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
       const [stockRows, varRows, imgRows, priceRows] = await Promise.all([
@@ -27029,9 +25406,9 @@ function registerApiRoutes(app, options) {
           productId: inventoryStocks.productId,
           totalAvailable: sql11`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
         }).from(inventoryStocks).groupBy(inventoryStocks.productId),
-        db.select().from(productVariants).where(eq16(productVariants.status, "active")).orderBy(asc8(productVariants.sortOrder), asc8(productVariants.variantName)),
-        db.select().from(productImages).orderBy(desc14(productImages.isPrimary), asc8(productImages.sortOrder)),
-        db.select().from(productPrices).where(eq16(productPrices.isActive, true))
+        db.select().from(productVariants).where(eq15(productVariants.status, "active")).orderBy(asc9(productVariants.sortOrder), asc9(productVariants.variantName)),
+        db.select().from(productImages).orderBy(desc14(productImages.isPrimary), asc9(productImages.sortOrder)),
+        db.select().from(productPrices).where(eq15(productPrices.isActive, true))
       ]);
       const stockByProductId = /* @__PURE__ */ new Map();
       for (const s of stockRows) {
@@ -27168,7 +25545,7 @@ function registerApiRoutes(app, options) {
         galleryImagesJson: products.galleryImagesJson,
         status: products.status,
         isFeatured: products.isFeatured
-      }).from(products).leftJoin(productCategories, eq16(products.categoryId, productCategories.id)).where(eq16(products.slug, slug)).limit(1);
+      }).from(products).leftJoin(productCategories, eq15(products.categoryId, productCategories.id)).where(eq15(products.slug, slug)).limit(1);
       if (rows.length === 0) {
         return res.status(404).json({ message: "Product record not found." });
       }
@@ -27178,10 +25555,10 @@ function registerApiRoutes(app, options) {
       const [stockRows, varRows, imgRows, priceRows] = await Promise.all([
         db.select({
           totalAvailable: sql11`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
-        }).from(inventoryStocks).where(eq16(inventoryStocks.productId, row.id)),
-        db.select().from(productVariants).where(and13(eq16(productVariants.productId, row.id), eq16(productVariants.status, "active"))).orderBy(asc8(productVariants.sortOrder), asc8(productVariants.variantName)),
-        db.select().from(productImages).where(eq16(productImages.productId, row.id)).orderBy(desc14(productImages.isPrimary), asc8(productImages.sortOrder)),
-        db.select().from(productPrices).where(and13(eq16(productPrices.productId, row.id), eq16(productPrices.isActive, true)))
+        }).from(inventoryStocks).where(eq15(inventoryStocks.productId, row.id)),
+        db.select().from(productVariants).where(and13(eq15(productVariants.productId, row.id), eq15(productVariants.status, "active"))).orderBy(asc9(productVariants.sortOrder), asc9(productVariants.variantName)),
+        db.select().from(productImages).where(eq15(productImages.productId, row.id)).orderBy(desc14(productImages.isPrimary), asc9(productImages.sortOrder)),
+        db.select().from(productPrices).where(and13(eq15(productPrices.productId, row.id), eq15(productPrices.isActive, true)))
       ]);
       const resolved = resolveEffectiveUnitPrice({
         fallbackBasePrice: row.priceAmount,
@@ -27266,10 +25643,10 @@ function registerApiRoutes(app, options) {
         longitude: partnerProfiles.longitude
       }).from(partnerProfiles).where(
         and13(
-          eq16(partnerProfiles.verificationStatus, "approved"),
-          eq16(partnerProfiles.isPublicListed, true)
+          eq15(partnerProfiles.verificationStatus, "approved"),
+          eq15(partnerProfiles.isPublicListed, true)
         )
-      ).orderBy(asc8(partnerProfiles.cityProvince), asc8(partnerProfiles.businessName));
+      ).orderBy(asc9(partnerProfiles.cityProvince), asc9(partnerProfiles.businessName));
       const safeLocations = rows.map((r) => toPublicLocationRecord(r)).filter((r) => r !== null);
       const filtered = filterPublicLocations(safeLocations, query, tier);
       return res.json({
@@ -27311,7 +25688,7 @@ function registerApiRoutes(app, options) {
         question: faqs.question,
         answer: faqs.answer,
         sortOrder: faqs.sortOrder
-      }).from(faqs).where(eq16(faqs.isPublished, true)).orderBy(asc8(faqs.sortOrder), asc8(faqs.question));
+      }).from(faqs).where(eq15(faqs.isPublished, true)).orderBy(asc9(faqs.sortOrder), asc9(faqs.question));
       return res.json({
         configured: true,
         tableReady: true,
@@ -27359,7 +25736,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const id = crypto21.randomUUID();
+      const id = crypto20.randomUUID();
       await db.insert(contactInquiries).values({
         id,
         senderName: payload.senderName.trim(),
@@ -27399,7 +25776,7 @@ function registerApiRoutes(app, options) {
   registerPrompt6FinanceRoutes(app);
   registerPrompt7BiRoutes(app);
   registerPrompt8CommRoutes(app, options?.comm);
-  registerDigitalStoreRoutes(app, options?.digitalStore);
+  registerResellerHybridRoutes(app);
 }
 
 // src/server/createApp.ts

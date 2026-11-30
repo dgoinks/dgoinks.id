@@ -28,13 +28,11 @@ import {
   Wallet,
   Warehouse,
   X,
-  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminActivityLogsView } from '../components/admin/AdminActivityLogsView';
 import { AdminBiAnalyticsView } from '../components/admin/AdminBiAnalyticsView';
 import { AdminCommunicationCenterView } from '../components/admin/AdminCommunicationCenterView';
-import { AdminDigitalStoreView } from '../components/admin/AdminDigitalStoreView';
 import { AdminGovernanceSystemView } from '../components/admin/AdminGovernanceSystemView';
 import { AdminOrdersView } from '../components/admin/AdminOrdersView';
 import { AdminOverviewView } from '../components/admin/AdminOverviewView';
@@ -44,7 +42,6 @@ import { AdminReconciliationView } from '../components/admin/AdminReconciliation
 import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
-import { DigiflazzSyncStatusPanel } from '../components/admin/DigiflazzSyncStatusPanel';
 import { BrandMark } from '../components/BrandMark';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
 import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel';
@@ -104,7 +101,6 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   activity_logs: FileClock,
   notifications: Bell,
   communications: MessageSquare,
-  digital_store: Zap,
   settings: Settings,
 };
 
@@ -694,15 +690,7 @@ export function EnterpriseAdminPage({
         {/* Active Module Workspace */}
         <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {currentId === 'overview' ? (
-            <div className="space-y-6">
-              {canDo('digital_store', 'view') ? (
-                <DigiflazzSyncStatusPanel
-                  canManage={canDo('digital_store', 'manage')}
-                  onOpenDigitalStore={() => selectSection('digital_store')}
-                />
-              ) : null}
-              <AdminOverviewView onNavigateSection={selectSection} />
-            </div>
+            <AdminOverviewView onNavigateSection={selectSection} />
           ) : null}
 
           {currentId === 'bi_analytics' ? (
@@ -838,14 +826,6 @@ export function EnterpriseAdminPage({
 
           {currentId === 'communications' ? (
             <AdminCommunicationCenterView canManage={canDo('communications', 'manage')} />
-          ) : null}
-
-          {currentId === 'digital_store' ? (
-            <AdminDigitalStoreView
-              canManage={canDo('digital_store', 'manage')}
-              canUpdate={canDo('digital_store', 'update')}
-              canExport={canDo('digital_store', 'export')}
-            />
           ) : null}
 
           {currentId === 'audit_logs' ||

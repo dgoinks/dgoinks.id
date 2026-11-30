@@ -71,6 +71,12 @@ import {
   cancelOrReverseOrderCommissions,
   evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
+import {
+  commitOrderStockReservationsTx,
+  getWarehouseOwnerMeta,
+  releaseOrderStockReservationsTx,
+  upsertBalanceAndSyncLegacyStock,
+} from './inventoryHelpers';
 
 async function resolveWarehousePartnerUserMap(
   db: DbInstance,
@@ -108,148 +114,6 @@ async function resolveWarehousePartnerUserMap(
     });
   }
   return map;
-}
-
-async function upsertBalanceAndSyncLegacyStock(
-  tx: Parameters<Parameters<DbInstance['transaction']>[0]>[0],
-  params: {
-    productId: string;
-    variantId: string | null;
-    warehouseId: string;
-    availableDelta?: number;
-    reservedDelta?: number;
-    incomingDelta?: number;
-    outgoingDelta?: number;
-    reorderThreshold?: number;
-  }
-): Promise<{ beforeAvailable: number; afterAvailable: number }> {
-  const variantKey = params.variantId || '__BASE__';
-  const existing = await tx
-    .select()
-    .from(inventoryBalances)
-    .where(
-      and(
-        eq(inventoryBalances.productId, params.productId),
-        eq(inventoryBalances.variantKey, variantKey),
-        eq(inventoryBalances.warehouseId, params.warehouseId)
-      )
-    )
-    .limit(1);
-
-  const nowIso = new Date().toISOString();
-  const availDelta = params.availableDelta ?? 0;
-  const resDelta = params.reservedDelta ?? 0;
-  const incDelta = params.incomingDelta ?? 0;
-  const outDelta = params.outgoingDelta ?? 0;
-
-  let beforeAvailable = 0;
-  let afterAvailable = 0;
-
-  if (existing.length === 0) {
-    if (availDelta < 0) {
-      throw new Error('Insufficient available stock for this operation. Negative stock is prohibited.');
-    }
-    afterAvailable = availDelta;
-    await tx.insert(inventoryBalances).values({
-      id: crypto.randomUUID(),
-      productId: params.productId,
-      variantId: params.variantId,
-      variantKey,
-      warehouseId: params.warehouseId,
-      quantityAvailable: Math.max(0, availDelta),
-      quantityReserved: Math.max(0, resDelta),
-      quantityIncoming: Math.max(0, incDelta),
-      quantityOutgoing: Math.max(0, outDelta),
-      reorderThreshold: params.reorderThreshold ?? 10,
-      updatedAt: nowIso,
-    });
-  } else {
-    const row = existing[0];
-    beforeAvailable = row.quantityAvailable;
-    afterAvailable = row.quantityAvailable + availDelta;
-    if (afterAvailable < 0) {
-      throw new Error(
-        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
-      );
-    }
-    await tx
-      .update(inventoryBalances)
-      .set({
-        quantityAvailable: afterAvailable,
-        quantityReserved: Math.max(0, row.quantityReserved + resDelta),
-        quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
-        quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
-        reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
-        updatedAt: nowIso,
-      })
-      .where(eq(inventoryBalances.id, row.id));
-  }
-
-  // Keep inventory_stocks synchronized for storefront checkout & partner compatibility
-  const whRows = await tx
-    .select({
-      id: warehouses.id,
-      name: warehouses.name,
-      warehouseType: warehouses.warehouseType,
-      partnerProfileId: warehouses.partnerProfileId,
-    })
-    .from(warehouses)
-    .where(eq(warehouses.id, params.warehouseId))
-    .limit(1);
-
-  if (whRows.length > 0) {
-    const wh = whRows[0];
-    const totalProdRows = await tx
-      .select({
-        avail: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
-        resv: sql<number>`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`,
-      })
-      .from(inventoryBalances)
-      .where(
-        and(
-          eq(inventoryBalances.productId, params.productId),
-          eq(inventoryBalances.warehouseId, params.warehouseId)
-        )
-      );
-
-    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
-    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
-    const locLabel = wh.partnerProfileId ? wh.name : 'Central Warehouse';
-
-    const stockRows = await tx
-      .select({ id: inventoryStocks.id })
-      .from(inventoryStocks)
-      .where(
-        and(
-          eq(inventoryStocks.productId, params.productId),
-          eq(inventoryStocks.locationLabel, locLabel)
-        )
-      )
-      .limit(1);
-
-    if (stockRows.length > 0) {
-      await tx
-        .update(inventoryStocks)
-        .set({
-          quantityAvailable: totalAvail,
-          quantityReserved: totalResv,
-          updatedAt: nowIso,
-        })
-        .where(eq(inventoryStocks.id, stockRows[0].id));
-    } else {
-      await tx.insert(inventoryStocks).values({
-        id: crypto.randomUUID(),
-        productId: params.productId,
-        partnerProfileId: wh.partnerProfileId,
-        locationLabel: locLabel,
-        quantityAvailable: totalAvail,
-        quantityReserved: totalResv,
-        updatedAt: nowIso,
-      });
-    }
-  }
-
-  return { beforeAvailable, afterAvailable };
 }
 
 export function registerPrompt4OperationsRoutes(app: Express) {
@@ -812,6 +676,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           reorderThreshold,
         });
 
+        const ownerMeta = await getWarehouseOwnerMeta(tx, warehouseId);
         await tx.insert(inventoryMovements).values({
           id: crypto.randomUUID(),
           productId,
@@ -824,6 +689,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           referenceType: 'manual_adjustment',
           referenceId: null,
           idempotencyKey,
+          stockOwnerType: ownerMeta.stockOwnerType,
+          stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
           reason,
           actorUserId: actor.id,
         });
@@ -909,6 +776,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           quantityAfter: inventoryMovements.quantityAfter,
           referenceType: inventoryMovements.referenceType,
           referenceId: inventoryMovements.referenceId,
+          stockOwnerType: inventoryMovements.stockOwnerType,
+          stockOwnerPartnerId: inventoryMovements.stockOwnerPartnerId,
           reason: inventoryMovements.reason,
           actorName: users.fullName,
           createdAt: inventoryMovements.createdAt,
@@ -1099,6 +968,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
               warehouseId: tr.targetWarehouseId,
               incomingDelta: qty,
             });
+            const srcOwner = await getWarehouseOwnerMeta(tx, tr.sourceWarehouseId);
             await tx.insert(inventoryMovements).values({
               id: crypto.randomUUID(),
               productId: item.productId,
@@ -1110,6 +980,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
               quantityAfter: afterAvailable,
               referenceType: 'stock_transfer',
               referenceId: tr.id,
+              stockOwnerType: srcOwner.stockOwnerType,
+              stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
               reason: `Dispatched transfer ${tr.transferNumber}`,
               actorUserId: actor.id,
             });
@@ -1137,6 +1009,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
               availableDelta: qty,
               incomingDelta: -qty,
             });
+            const tgtOwner = await getWarehouseOwnerMeta(tx, tr.targetWarehouseId);
             await tx.insert(inventoryMovements).values({
               id: crypto.randomUUID(),
               productId: item.productId,
@@ -1148,6 +1021,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
               quantityAfter: afterAvailable,
               referenceType: 'stock_transfer',
               referenceId: tr.id,
+              stockOwnerType: tgtOwner.stockOwnerType,
+              stockOwnerPartnerId: tgtOwner.stockOwnerPartnerId,
               reason: `Received transfer ${tr.transferNumber}`,
               actorUserId: actor.id,
             });
@@ -1503,6 +1378,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
             incomingDelta: -qty,
           });
 
+          const whOwner = await getWarehouseOwnerMeta(tx, po.targetWarehouseId);
           await tx.insert(inventoryMovements).values({
             id: crypto.randomUUID(),
             productId: poItem.productId,
@@ -1514,6 +1390,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
             quantityAfter: afterAvailable,
             referenceType: 'goods_receipt',
             referenceId: receiptId,
+            stockOwnerType: whOwner.stockOwnerType,
+            stockOwnerPartnerId: whOwner.stockOwnerPartnerId,
             reason: `Goods receipt ${receiptNumber} for PO ${po.poNumber}`,
             actorUserId: actor.id,
           });
@@ -1765,46 +1643,20 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           const wasReserved = isStockReservedStatus(currentStatus);
 
           if (wasReserved && nextOrderStatus === 'cancelled') {
-            for (const item of items) {
-              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: whId,
-                availableDelta: item.quantity,
-                reservedDelta: -item.quantity,
-              });
-              await tx.insert(inventoryMovements).values({
-                id: crypto.randomUUID(),
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: whId,
-                movementType: 'adjustment_increase',
-                quantityDelta: item.quantity,
-                quantityBefore: beforeAvailable,
-                quantityAfter: afterAvailable,
-                referenceType: 'order',
-                referenceId: orderId,
-                reason: `Released reserved stock upon order ${order.orderNumber} cancellation`,
-                actorUserId: actor.id,
-              });
-            }
-            await tx
-              .update(stockReservations)
-              .set({ status: 'released', updatedAt: nowIso })
-              .where(eq(stockReservations.orderId, orderId));
+            await releaseOrderStockReservationsTx(tx, {
+              orderId,
+              orderNumber: order.orderNumber,
+              fallbackWarehouseId: whId,
+              items,
+              actorUserId: actor.id,
+              reason: `Released reserved stock upon order ${order.orderNumber} cancellation`,
+            });
           } else if (wasReserved && isStockCommittedStatus(nextOrderStatus)) {
-            for (const item of items) {
-              await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: whId,
-                reservedDelta: -item.quantity,
-              });
-            }
-            await tx
-              .update(stockReservations)
-              .set({ status: 'committed', updatedAt: nowIso })
-              .where(eq(stockReservations.orderId, orderId));
+            await commitOrderStockReservationsTx(tx, {
+              orderId,
+              fallbackWarehouseId: whId,
+              items,
+            });
           }
         }
       });
@@ -2241,6 +2093,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
               warehouseId: ret.warehouseId,
               availableDelta: item.quantityRequested,
             });
+            const retOwner = await getWarehouseOwnerMeta(tx, ret.warehouseId);
             await tx.insert(inventoryMovements).values({
               id: crypto.randomUUID(),
               productId: item.productId,
@@ -2252,6 +2105,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
               quantityAfter: afterAvailable,
               referenceType: 'return',
               referenceId: ret.id,
+              stockOwnerType: retOwner.stockOwnerType,
+              stockOwnerPartnerId: retOwner.stockOwnerPartnerId,
               reason: `Verified restock from return ${ret.returnNumber}`,
               actorUserId: actor.id,
             });

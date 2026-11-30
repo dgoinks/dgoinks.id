@@ -415,24 +415,33 @@ export function AdminPartnersNetworkView({
                       </div>
 
                       {canApprovePartners &&
-                      ['pending_review', 'under_review'].includes(app.reviewStatus) ? (
-                        <div className="flex flex-col gap-2 sm:w-64">
+                      ['application_submitted', 'pending_review', 'under_review', 'revision_required'].includes(
+                        app.reviewStatus
+                      ) ? (
+                        <div className="flex flex-col gap-2 sm:w-72">
                           <input
                             type="text"
-                            placeholder={bi('Catatan tinjauan / keputusan', 'Review / decision note')}
+                            placeholder={bi('Catatan tinjauan / revisi / keputusan', 'Review / revision / decision note')}
                             value={reviewNotes[app.id] ?? ''}
                             onChange={(e) =>
                               setReviewNotes((prev) => ({ ...prev, [app.id]: e.target.value }))
                             }
                             className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
                           />
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap gap-1.5">
                             <Button
                               variant="primary"
                               size="sm"
                               onClick={() => handleReviewApp(app.id, 'approved')}
                             >
                               {bi('Setujui', 'Approve')}
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleReviewApp(app.id, 'revision_required' as 'approved')}
+                            >
+                              {bi('Minta Revisi', 'Revision')}
                             </Button>
                             <Button
                               variant="outline"
