@@ -66,6 +66,50 @@
   display: none;
 }
 
+@keyframes gardenDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(18px, -10px, 0) scale(1.04);
+    opacity: 0.95;
+  }
+}
+
+@keyframes leafFloat {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(2.5deg);
+  }
+}
+
+@keyframes archDashFlow {
+  0% {
+    stroke-dashoffset: 48;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-garden-drift {
+  animation: gardenDrift 12s ease-in-out infinite;
+}
+
+.animate-leaf-float {
+  animation: leafFloat 7s ease-in-out infinite;
+}
+
+.animate-arch-flow {
+  stroke-dasharray: 6 6;
+  animation: archDashFlow 3.5s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

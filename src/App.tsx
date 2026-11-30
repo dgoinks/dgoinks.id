@@ -760,6 +760,11 @@ export default function App() {
       <LanguageContext.Provider value={{ language, setLanguage: handleChangeLanguage }}>
         <EnterpriseAdminPage
           user={authUser}
+          dbDiagnostics={dbDiagnostics}
+          dbChecking={dbChecking}
+          onRefreshDatabaseStatus={() => {
+            void refreshDatabaseStatus('probe');
+          }}
           onNavigate={navigateTo}
           onPublicDataChanged={loadPlatformData}
           onLogout={handleLogout}
@@ -942,15 +947,7 @@ export default function App() {
         ) : null}
       </main>
 
-      <Footer
-        language={language}
-        onNavigate={navigateTo}
-        dbDiagnostics={dbDiagnostics}
-        dbChecking={dbChecking}
-        onRefreshDatabaseStatus={() => {
-          void refreshDatabaseStatus('probe');
-        }}
-      />
+      <Footer language={language} onNavigate={navigateTo} />
 
       <MobileBottomNav
         activeRoute={activeRoute}

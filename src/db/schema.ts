@@ -180,6 +180,10 @@ export const partnerProfiles = sqliteTable('partner_profiles', {
   bankName: text('bank_name'),
   bankAccountNumber: text('bank_account_number'),
   bankAccountHolder: text('bank_account_holder'),
+  activePackageId: text('active_package_id'),
+  activePackageOrderId: text('active_package_order_id'),
+  packageNameSnapshot: text('package_name_snapshot'),
+  packageExpiresAt: text('package_expires_at'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -206,6 +210,11 @@ export const partnerApplications = sqliteTable('partner_applications', {
   reviewNotes: text('review_notes'),
   reviewedByUserId: text('reviewed_by_user_id'),
   reviewedAt: text('reviewed_at'),
+  packageId: text('package_id'),
+  packageOrderId: text('package_order_id'),
+  suspendedAt: text('suspended_at'),
+  terminatedAt: text('terminated_at'),
+  statusReason: text('status_reason'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -1849,3 +1858,214 @@ export const authConnectionDiagnostics = sqliteTable(
     index('auth_conn_diag_status_idx').on(table.status, table.errorCategory),
   ]
 );
+
+// ---------------------------------------------------------------------------
+// Reseller Partnership Packages, Orders, Payments & Atomic Stock Reservations
+// ---------------------------------------------------------------------------
+
+export const resellerPackages = sqliteTable(
+  'reseller_packages',
+  {
+    id: text('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    name: text('name').notNull(),
+    description: text('description'),
+    imageUrl: text('image_url'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(false),
+    isPublished: integer('is_published', { mode: 'boolean' }).notNull().default(false),
+    isMandatory: integer('is_mandatory', { mode: 'boolean' }).notNull().default(true),
+    maxPurchasesPerUser: integer('max_purchases_per_user').notNull().default(1),
+    shippingRule: text('shipping_rule').notNull().default('flat_configured'),
+    isRenewable: integer('is_renewable', { mode: 'boolean' }).notNull().default(false),
+    validityDays: integer('validity_days'),
+    sourceWarehouseId: text('source_warehouse_id').references(() => warehouses.id, {
+      onDelete: 'set null',
+    }),
+    hppTotalAmount: integer('hpp_total_amount'),
+    packagingCostAmount: integer('packaging_cost_amount').notNull().default(0),
+    preparationCostAmount: integer('preparation_cost_amount').notNull().default(0),
+    paymentFeeAmount: integer('payment_fee_amount').notNull().default(0),
+    shippingCostAmount: integer('shipping_cost_amount').notNull().default(0),
+    reserveCostAmount: integer('reserve_cost_amount').notNull().default(0),
+    marginAmount: integer('margin_amount').notNull().default(0),
+    packagePriceAmount: integer('package_price_amount'),
+    currency: text('currency').notNull().default('IDR'),
+    benefitsText: text('benefits_text'),
+    termsText: text('terms_text'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdByUserId: text('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    updatedByUserId: text('updated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('reseller_packages_active_idx').on(table.isActive, table.isPublished, table.sortOrder)]
+);
+
+export const resellerPackageItems = sqliteTable(
+  'reseller_package_items',
+  {
+    id: text('id').primaryKey(),
+    packageId: text('package_id')
+      .notNull()
+      .references(() => resellerPackages.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    quantity: integer('quantity').notNull(),
+    productNameSnapshot: text('product_name_snapshot'),
+    variantNameSnapshot: text('variant_name_snapshot'),
+    skuSnapshot: text('sku_snapshot'),
+    unitHppSnapshot: integer('unit_hpp_snapshot'),
+    unitRetailPriceSnapshot: integer('unit_retail_price_snapshot'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    uniqueIndex('reseller_package_items_uidx').on(table.packageId, table.productId, table.variantKey),
+    index('reseller_package_items_pkg_idx').on(table.packageId),
+  ]
+);
+
+export const resellerPackageOrders = sqliteTable(
+  'reseller_package_orders',
+  {
+    id: text('id').primaryKey(),
+    orderNumber: text('order_number').notNull().unique(),
+    idempotencyKey: text('idempotency_key').unique(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    memberIdSnapshot: text('member_id_snapshot').notNull(),
+    applicationId: text('application_id').references(() => partnerApplications.id, {
+      onDelete: 'set null',
+    }),
+    packageId: text('package_id')
+      .notNull()
+      .references(() => resellerPackages.id),
+    sourceWarehouseId: text('source_warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    targetResellerWarehouseId: text('target_reseller_warehouse_id').references(() => warehouses.id, {
+      onDelete: 'set null',
+    }),
+    packageNameSnapshot: text('package_name_snapshot').notNull(),
+    packageCodeSnapshot: text('package_code_snapshot').notNull(),
+    packageTermsSnapshot: text('package_terms_snapshot'),
+    itemsSnapshotJson: text('items_snapshot_json').notNull(),
+    packageFeeSnapshot: integer('package_fee_snapshot').notNull().default(0),
+    productValueSnapshot: integer('product_value_snapshot').notNull().default(0),
+    hppTotalSnapshot: integer('hpp_total_snapshot').notNull().default(0),
+    packagingCostSnapshot: integer('packaging_cost_snapshot').notNull().default(0),
+    preparationCostSnapshot: integer('preparation_cost_snapshot').notNull().default(0),
+    paymentFeeSnapshot: integer('payment_fee_snapshot').notNull().default(0),
+    shippingCostSnapshot: integer('shipping_cost_snapshot').notNull().default(0),
+    reserveCostSnapshot: integer('reserve_cost_snapshot').notNull().default(0),
+    marginSnapshot: integer('margin_snapshot').notNull().default(0),
+    otherFeesSnapshot: integer('other_fees_snapshot').notNull().default(0),
+    additionalStockSnapshot: integer('additional_stock_snapshot').notNull().default(0),
+    totalAmountSnapshot: integer('total_amount_snapshot').notNull(),
+    currency: text('currency').notNull().default('IDR'),
+    paymentStatus: text('payment_status').notNull().default('UNPAID'), // UNPAID | PENDING | PAID | FAILED | EXPIRED | REFUND_PENDING | REFUNDED
+    fulfillmentStatus: text('fulfillment_status').notNull().default('PENDING_PAYMENT'), // PENDING_PAYMENT | READY_FOR_DISPATCH | DISPATCHED | RECEIVED | CANCELLED | REFUNDED
+    shippingAddressJson: text('shipping_address_json'),
+    courierName: text('courier_name'),
+    trackingNumber: text('tracking_number'),
+    paidAt: text('paid_at'),
+    dispatchedAt: text('dispatched_at'),
+    receivedAt: text('received_at'),
+    receiptConfirmedByUserId: text('receipt_confirmed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    cancelledAt: text('cancelled_at'),
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('reseller_pkg_orders_user_idx').on(table.userId, table.createdAt),
+    index('reseller_pkg_orders_status_idx').on(table.paymentStatus, table.fulfillmentStatus),
+    index('reseller_pkg_orders_pkg_idx').on(table.packageId),
+  ]
+);
+
+export const resellerPackagePayments = sqliteTable(
+  'reseller_package_payments',
+  {
+    id: text('id').primaryKey(),
+    packageOrderId: text('package_order_id')
+      .notNull()
+      .references(() => resellerPackageOrders.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    paymentReference: text('payment_reference').notNull().unique(),
+    externalTransactionId: text('external_transaction_id').unique(),
+    paymentMethod: text('payment_method').notNull().default('bank_transfer'),
+    providerKey: text('provider_key').notNull().default('manual_transfer'),
+    amountExpected: integer('amount_expected').notNull(),
+    amountPaid: integer('amount_paid').notNull().default(0),
+    currency: text('currency').notNull().default('IDR'),
+    status: text('status').notNull().default('UNPAID'), // UNPAID | PENDING | PAID | FAILED | EXPIRED | REFUND_PENDING | REFUNDED
+    proofReference: text('proof_reference'),
+    proofImageUrl: text('proof_image_url'),
+    providerPayloadJson: text('provider_payload_json'),
+    verifiedByUserId: text('verified_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    verifiedAt: text('verified_at'),
+    expiresAt: text('expires_at'),
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('reseller_pkg_payments_order_idx').on(table.packageOrderId),
+    index('reseller_pkg_payments_status_idx').on(table.status),
+  ]
+);
+
+export const resellerPackageStockReservations = sqliteTable(
+  'reseller_package_stock_reservations',
+  {
+    id: text('id').primaryKey(),
+    packageOrderId: text('package_order_id')
+      .notNull()
+      .references(() => resellerPackageOrders.id, { onDelete: 'cascade' }),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    quantityReserved: integer('quantity_reserved').notNull(),
+    status: text('status').notNull().default('active'), // active | committed | released
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('reseller_pkg_res_order_idx').on(table.packageOrderId),
+    index('reseller_pkg_res_wh_idx').on(table.warehouseId, table.status),
+  ]
+);
+

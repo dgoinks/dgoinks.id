@@ -15,7 +15,6 @@ import {
   validatePrompt3RegistrationInput,
   validateResetPasswordInput,
 } from '../shared/portal';
-import { DatabaseStatusIndicator } from '../components/DatabaseStatusIndicator';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { TextField } from '../components/ui/FormFields';
@@ -338,17 +337,6 @@ export function AuthPage({
                         'Sign in using your Email Address or official Member ID (e.g. ID00001).'
                       )}
               </p>
-
-              {dbDiagnostics ? (
-                <DatabaseStatusIndicator
-                  snapshot={dbDiagnostics}
-                  checking={dbChecking}
-                  onRefresh={() => {
-                    void onRefreshDatabaseStatus?.();
-                  }}
-                  variant="banner"
-                />
-              ) : null}
 
               {/* Mode Switch Tabs */}
               <div

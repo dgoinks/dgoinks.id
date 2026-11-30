@@ -43,6 +43,7 @@ import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
 import { BrandMark } from '../components/BrandMark';
+import { DatabaseStatusIndicator } from '../components/DatabaseStatusIndicator';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
 import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel';
 import { SupplierProcurementPanel } from '../components/portal/SupplierProcurementPanel';
@@ -50,6 +51,7 @@ import { WarehouseInventoryPanel } from '../components/portal/WarehouseInventory
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { LoadingState } from '../components/ui/StateViews';
+import type { DatabaseConnectionSnapshot } from '../shared/dbDiagnostics';
 import type { AppRoute, AuthenticatedUser } from '../shared/ecosystem';
 import { formatRoleLabel } from '../shared/ecosystem';
 import {
@@ -66,6 +68,9 @@ import { apiFetch } from '../utils/sessionClient';
 
 interface EnterpriseAdminPageProps {
   user: AuthenticatedUser | null;
+  dbDiagnostics?: DatabaseConnectionSnapshot;
+  dbChecking?: boolean;
+  onRefreshDatabaseStatus?: () => void;
   onNavigate: (route: AppRoute) => void;
   onPublicDataChanged: () => Promise<void>;
   onLogout: () => Promise<void>;
@@ -106,6 +111,9 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
 
 export function EnterpriseAdminPage({
   user,
+  dbDiagnostics,
+  dbChecking = false,
+  onRefreshDatabaseStatus,
   onNavigate,
   onPublicDataChanged,
   onLogout,
@@ -690,7 +698,38 @@ export function EnterpriseAdminPage({
         {/* Active Module Workspace */}
         <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {currentId === 'overview' ? (
-            <AdminOverviewView onNavigateSection={selectSection} />
+            <div className="space-y-6">
+              {user?.roleCode === 'super_admin' && dbDiagnostics ? (
+                <div data-testid="superadmin-database-status-card">
+                  <Card padding="md">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-[#28643B]">
+                          {bi('Infrastruktur Internal · Super Admin', 'Internal Infrastructure · Super Admin')}
+                        </p>
+                        <h2 className="font-display text-sm font-bold text-[#17211B]">
+                          {bi(
+                            'Status Koneksi Database & Autentikasi Turso',
+                            'Turso Database & Authentication Connection Status'
+                          )}
+                        </h2>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#5A695E]">
+                        {bi('Tabel Tersinkron', 'Synced Tables')}: {dbDiagnostics.tableCount}
+                        {dbDiagnostics.urlScheme ? ` · ${dbDiagnostics.urlScheme}` : ''}
+                      </span>
+                    </div>
+                    <DatabaseStatusIndicator
+                      snapshot={dbDiagnostics}
+                      checking={dbChecking}
+                      onRefresh={onRefreshDatabaseStatus}
+                      variant="banner"
+                    />
+                  </Card>
+                </div>
+              ) : null}
+              <AdminOverviewView onNavigateSection={selectSection} />
+            </div>
           ) : null}
 
           {currentId === 'bi_analytics' ? (

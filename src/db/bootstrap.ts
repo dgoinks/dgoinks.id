@@ -183,7 +183,12 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('reseller_stock_orders') &&
         quickSet.has('reseller_stock_order_items') &&
         quickSet.has('notifications') &&
-        quickSet.has('auth_connection_diagnostics')
+        quickSet.has('auth_connection_diagnostics') &&
+        quickSet.has('reseller_packages') &&
+        quickSet.has('reseller_package_items') &&
+        quickSet.has('reseller_package_orders') &&
+        quickSet.has('reseller_package_payments') &&
+        quickSet.has('reseller_package_stock_reservations')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -243,6 +248,11 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `reseller_customers`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `reseller_stock_orders`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `reseller_stock_order_items`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_packages`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_items`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_orders`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_payments`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_stock_reservations`/i.test(s)) return 10;
         if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13; // indexes after tables & alter statements
@@ -607,6 +617,77 @@ export async function bootstrapTursoDatabase(options?: {
         sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
               VALUES (?, 'security', 'rbac.prompt8_seeded', 'true', 1)`,
         args: ['set_rbac_prompt8_seeded'],
+      });
+    }
+
+    // One-time Prompt 9 RBAC upgrade seed for reseller_packages module on existing DBs
+    const p9RbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.prompt9_packages_seeded'],
+    });
+    if (p9RbacRow.rows.length === 0) {
+      const prompt9Grants: Array<[string, string, string]> = [
+        ['role_admin', 'reseller_packages', 'view'],
+        ['role_admin', 'reseller_packages', 'create'],
+        ['role_admin', 'reseller_packages', 'update'],
+        ['role_admin', 'reseller_packages', 'delete'],
+        ['role_admin', 'reseller_packages', 'approve'],
+        ['role_admin', 'reseller_packages', 'export'],
+        ['role_admin', 'reseller_packages', 'manage'],
+        ['role_finance_officer', 'reseller_packages', 'view'],
+        ['role_finance_officer', 'reseller_packages', 'approve'],
+        ['role_finance_officer', 'reseller_packages', 'export'],
+        ['role_order_manager', 'reseller_packages', 'view'],
+        ['role_order_manager', 'reseller_packages', 'update'],
+        ['role_director', 'reseller_packages', 'view'],
+        ['role_ceo', 'reseller_packages', 'view'],
+        ['role_ceo', 'reseller_packages', 'approve'],
+        ['role_ceo', 'reseller_packages', 'export'],
+      ];
+      for (const [roleId, mod, act] of prompt9Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt9_packages_seeded', 'true', 1)`,
+        args: ['set_rbac_prompt9_packages_seeded'],
+      });
+    }
+
+    // Seed 3 editable starter package templates STRICTLY as inactive unpriced drafts (never invent HPP/prices/items)
+    const starterPkgTemplates: Array<[string, string, string, string, number]> = [
+      [
+        'pkg_tpl_starter',
+        'RESELLER_STARTER',
+        'Reseller Starter',
+        'Template draf paket awal reseller. Lengkapi HPP, komposisi produk fisik, dan harga jual melalui modul Manajemen Paket Reseller sebelum diaktifkan.',
+        1,
+      ],
+      [
+        'pkg_tpl_growth',
+        'RESELLER_GROWTH',
+        'Reseller Growth',
+        'Template draf paket pengembangan reseller. Lengkapi HPP, komposisi produk fisik, dan harga jual melalui modul Manajemen Paket Reseller sebelum diaktifkan.',
+        2,
+      ],
+      [
+        'pkg_tpl_pro',
+        'RESELLER_PRO',
+        'Reseller Premium',
+        'Template draf paket reseller premium. Lengkapi HPP, komposisi produk fisik, dan harga jual melalui modul Manajemen Paket Reseller sebelum diaktifkan.',
+        3,
+      ],
+    ];
+    for (const [id, code, name, desc, sortOrder] of starterPkgTemplates) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO reseller_packages
+              (id, code, name, description, is_active, is_published, is_mandatory, max_purchases_per_user, shipping_rule, is_renewable, source_warehouse_id, hpp_total_amount, package_price_amount, sort_order)
+              VALUES (?, ?, ?, ?, 0, 0, 1, 1, 'flat_configured', 0, 'wh-main-central', NULL, NULL, ?)`,
+        args: [id, code, name, desc, sortOrder],
       });
     }
 
