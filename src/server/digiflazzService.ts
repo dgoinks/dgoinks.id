@@ -48,6 +48,53 @@ function maskUsername(username: string): string {
   return `${clean.slice(0, 3)}***${clean.slice(-2)}`;
 }
 
+let cachedOutboundIp: { value: string | null; checkedAt: number } | null = null;
+const OUTBOUND_IP_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export async function getServerOutboundIp(options?: {
+  forceRefresh?: boolean;
+}): Promise<string | null> {
+  if (
+    process.env.NODE_ENV === 'test' ||
+    process.execArgv.includes('--test') ||
+    process.argv.includes('--test')
+  ) {
+    return null;
+  }
+
+  const now = Date.now();
+  if (
+    !options?.forceRefresh &&
+    cachedOutboundIp &&
+    now - cachedOutboundIp.checkedAt < OUTBOUND_IP_CACHE_TTL_MS
+  ) {
+    return cachedOutboundIp.value;
+  }
+
+  try {
+    const reqInit: RequestInit = {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      reqInit.signal = AbortSignal.timeout(2500);
+    }
+    const resp = await fetch('https://api.ipify.org?format=json', reqInit);
+    if (!resp.ok) {
+      cachedOutboundIp = { value: null, checkedAt: now };
+      return null;
+    }
+    const json = (await resp.json().catch(() => null)) as { ip?: unknown } | null;
+    const ip = typeof json?.ip === 'string' ? json.ip.trim() : '';
+    const validIp = /^[0-9a-fA-F:.]{7,45}$/.test(ip) ? ip : null;
+    cachedOutboundIp = { value: validIp, checkedAt: now };
+    return validIp;
+  } catch {
+    cachedOutboundIp = { value: null, checkedAt: now };
+    return null;
+  }
+}
+
 export function getDigiflazzConfigStatus(): DigiflazzConfigStatus {
   const username = process.env.DIGIFLAZZ_USERNAME?.trim() || '';
   const apiKey = process.env.DIGIFLAZZ_API_KEY?.trim() || '';
@@ -284,8 +331,12 @@ export async function syncDigiflazzPriceList(
       );
       let hint = '';
       if (rc === '45' || /ip anda tidak kami kenali|whitelist/i.test(rawMsg)) {
-        hint =
-          ' Pastikan IP keluar (outbound IP) server sudah ditambahkan ke Whitelist IP Buyer API di dashboard Digiflazz (Atur Koneksi -> Buyer API).';
+        const inlineIpMatch = rawMsg.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
+        const detectedIp =
+          inlineIpMatch?.[0] ?? (!options?.fetchFn ? await getServerOutboundIp() : null);
+        hint = detectedIp
+          ? ` IP keluar server terdeteksi: ${detectedIp}. Daftarkan IP ini ke Whitelist IP Buyer API di dashboard Digiflazz (Atur Koneksi -> Buyer API -> IP Whitelist).`
+          : ' Pastikan IP keluar (outbound IP) server sudah ditambahkan ke Whitelist IP Buyer API di dashboard Digiflazz (Atur Koneksi -> Buyer API).';
       } else if (rc === '41' || /signature/i.test(rawMsg)) {
         hint =
           ' Periksa kecocokan DIGIFLAZZ_USERNAME dan DIGIFLAZZ_API_KEY (Development vs Production Key) pada secret server.';

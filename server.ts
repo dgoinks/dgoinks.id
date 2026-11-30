@@ -8,7 +8,28 @@ import { getTursoConfigStatus } from './src/db/client';
 import { registerApiRoutes } from './src/server/registerApiRoutes';
 import { startDigiflazzCatalogScheduler } from './src/server/digiflazzService';
 
-const PORT = Number(process.env.PORT || 3000);
+function parseCliFlag(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const eqArg = process.argv.find((a) => a.startsWith(`${flag}=`));
+  return eqArg ? eqArg.slice(flag.length + 1) : undefined;
+}
+
+const cliPort = Number(parseCliFlag('--port'));
+const envPort = Number(process.env.PORT);
+const PORT =
+  Number.isFinite(cliPort) && cliPort > 0
+    ? cliPort
+    : process.env.NODE_ENV !== 'production'
+      ? Number.isFinite(envPort) && envPort > 0 && envPort !== 8080
+        ? envPort
+        : 3000
+      : Number.isFinite(envPort) && envPort > 0
+        ? envPort
+        : 3000;
+const HOST = parseCliFlag('--host') || '0.0.0.0';
 
 const NO_HMR_VITE_CLIENT_SHIM = `
 const sheetsMap = new Map();
@@ -74,14 +95,35 @@ async function createAppServer() {
   }
   app.use('/uploads', express.static(uploadsDir, { maxAge: '7d' }));
 
-  // Automatically connect and non-destructively ensure DGOINKS tables exist if Turso env vars are set
-  const startupSync = await bootstrapTursoDatabase();
-  if (startupSync.configured) {
-    console.log(`Turso auto-sync: ${startupSync.message}`);
-  }
+  // Start Turso schema/seed synchronization immediately without blocking port 3000 bind.
+  // API endpoints (except /api/health) await settlement so cold-start requests stay race-free.
+  let bootstrapSettled = false;
+  const bootstrapPromise = bootstrapTursoDatabase()
+    .then((startupSync) => {
+      if (startupSync.configured) {
+        console.log(`Turso auto-sync: ${startupSync.message}`);
+      }
+      return startupSync;
+    })
+    .catch((err) => {
+      console.error('Turso auto-sync error:', err);
+      return null;
+    })
+    .finally(() => {
+      bootstrapSettled = true;
+    });
+
+  app.use('/api', async (req, _res, next) => {
+    if (!bootstrapSettled && req.path !== '/health') {
+      await bootstrapPromise;
+    }
+    next();
+  });
 
   registerApiRoutes(app);
-  startDigiflazzCatalogScheduler();
+  bootstrapPromise.finally(() => {
+    startDigiflazzCatalogScheduler();
+  });
 
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
@@ -114,9 +156,9 @@ async function createAppServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, HOST, () => {
     const status = getTursoConfigStatus();
-    console.log(`DGOINKS server listening on http://0.0.0.0:${PORT}`);
+    console.log(`DGOINKS server listening on http://${HOST}:${PORT}`);
     console.log(`Turso status: ${status.message}`);
   });
 }

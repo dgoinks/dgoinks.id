@@ -53,6 +53,9 @@ interface SyncStatusResponse {
     status: 'NOT_CONFIGURED' | 'SANDBOX' | 'CONFIGURED';
     message: string;
   };
+  network?: {
+    outboundIp: string | null;
+  };
   turso: {
     configured: boolean;
     urlScheme: string | null;
@@ -116,7 +119,7 @@ export function DigiflazzSyncStatusPanel({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
-  const [copiedField, setCopiedField] = useState<'url' | 'header' | null>(null);
+  const [copiedField, setCopiedField] = useState<'url' | 'header' | 'ip' | null>(null);
 
   const fetchStatus = useCallback(async (isInitial = false) => {
     if (isInitial) setLoading(true);
@@ -204,7 +207,7 @@ export function DigiflazzSyncStatusPanel({
     }
   };
 
-  const copyText = async (field: 'url' | 'header', val: string) => {
+  const copyText = async (field: 'url' | 'header' | 'ip', val: string) => {
     try {
       await navigator.clipboard.writeText(val);
       setCopiedField(field);
@@ -573,6 +576,27 @@ export function DigiflazzSyncStatusPanel({
                 <li>
                   Untuk sinkronisasi daftar harga produk (<strong>API Price List</strong>), pastikan juga IP keluar
                   server sudah didaftarkan pada menu <strong>Atur Koneksi → Buyer API → IP Whitelist</strong> di Digiflazz.
+                  {data.network?.outboundIp ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2">
+                      <span className="text-[11px] font-semibold text-[#5A695E]">
+                        IP Keluar Server Saat Ini:
+                      </span>
+                      <code className="font-mono text-xs font-bold text-[#28643B]">
+                        {data.network.outboundIp}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText('ip', data.network!.outboundIp!)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#DCE8D0] bg-[#FAFFF4] px-2 py-0.5 text-[10px] font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+                      >
+                        {copiedField === 'ip' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedField === 'ip' ? bi('Disalin', 'Copied') : bi('Salin IP', 'Copy IP')}</span>
+                      </button>
+                      <span className="text-[10px] text-[#5A695E]">
+                        (Pada Cloud Run tanpa Static Egress NAT, IP dapat berubah saat container restart.)
+                      </span>
+                    </div>
+                  ) : null}
                 </li>
               </ol>
 

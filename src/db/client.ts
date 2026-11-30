@@ -45,7 +45,7 @@ export interface DatabaseInspectionReport {
   error?: string;
 }
 
-const STAGE1_EXPECTED_TABLES = [
+export const STAGE1_EXPECTED_TABLES = [
   'roles',
   'permissions',
   'users',

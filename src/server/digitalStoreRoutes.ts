@@ -38,6 +38,7 @@ import {
   checkDigiflazzTransactionStatus,
   getActiveDefaultDigitalMarkup,
   getDigiflazzConfigStatus,
+  getServerOutboundIp,
   normalizeDigiflazzStatus,
   recalculateDigitalCatalogSellingPrices,
   sendDigiflazzTopup,
@@ -1902,6 +1903,7 @@ export function registerDigitalStoreRoutes(
         }
 
         const digiflazz = getDigiflazzConfigStatus();
+        const outboundIp = await getServerOutboundIp();
         const latestSync = syncLogs[0] ?? null;
         const lastSuccessSync = syncLogs.find((l) => l.status === 'SUCCESS') ?? null;
 
@@ -1909,6 +1911,9 @@ export function registerDigitalStoreRoutes(
           ok: true,
           checkedAt: now.toISOString(),
           digiflazz,
+          network: {
+            outboundIp,
+          },
           turso: {
             configured: turso.configured,
             urlScheme: turso.urlScheme,

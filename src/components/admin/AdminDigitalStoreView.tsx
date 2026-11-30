@@ -396,7 +396,7 @@ export function AdminDigitalStoreView({
       </div>
 
       {/* TAB: OVERVIEW & CONFIG */}
-      {tab === 'overview' && overview ? (
+      {tab === 'overview' ? (
         <div className="space-y-6">
           <DigiflazzSyncStatusPanel
             canManage={canManage}
@@ -404,8 +404,16 @@ export function AdminDigitalStoreView({
             onAfterSync={loadAll}
           />
 
-          {/* Honest Gateway Status Cards */}
-          <div className="grid gap-4 md:grid-cols-2">
+          {!overview ? (
+            <div className="rounded-2xl border border-[#DCE8D0] bg-[#FFFFFF] p-5 text-xs text-[#5A695E]">
+              {loading
+                ? bi('Memuat ringkasan transaksi dan konfigurasi gateway...', 'Loading Digital Store overview...')
+                : bi('Ringkasan Digital Store belum tersedia. Klik Segarkan pada panel di atas untuk memuat ulang.', 'Digital Store overview unavailable.')}
+            </div>
+          ) : (
+            <>
+              {/* Honest Gateway Status Cards */}
+              <div className="grid gap-4 md:grid-cols-2">
             <div className="rounded-2xl border border-[#DCE8D0] bg-[#FFFFFF] p-5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold uppercase tracking-wide text-[#5A695E]">
@@ -609,6 +617,8 @@ export function AdminDigitalStoreView({
               </div>
             </div>
           </form>
+            </>
+          )}
         </div>
       ) : null}
 

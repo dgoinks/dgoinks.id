@@ -1,4 +1,4 @@
-import { Bell, Globe, Menu, ShieldCheck, ShoppingBag, X } from 'lucide-react';
+import { Bell, Menu, ShieldCheck, ShoppingBag, X } from 'lucide-react';
 import type { AppRoute, AuthenticatedUser } from '../../shared/ecosystem';
 import { isEnterpriseConsoleRole } from '../../shared/enterpriseAdmin';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
@@ -114,42 +114,8 @@ export function Header({
           })}
         </nav>
 
-        {/* Zone 3: Language Switcher + Bag + Auth / Portal Action */}
+        {/* Zone 3: Bag + Auth / Portal Action */}
         <div className="hidden lg:flex items-center gap-2.5 shrink-0">
-          <div
-            role="group"
-            aria-label={t.switchLanguageAria}
-            className="inline-flex h-9 items-center gap-0.5 rounded-[11px] border border-[#DCE8D0] bg-[#FFFFFF] p-0.5"
-          >
-            <Globe className="ml-2 mr-1 h-3.5 w-3.5 text-[#4F9D45]" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => onChangeLanguage('en')}
-              aria-pressed={language === 'en'}
-              aria-label="Switch language to English"
-              className={`h-7 rounded-[8px] px-2 text-xs font-semibold transition-colors cursor-pointer ${
-                language === 'en'
-                  ? 'bg-[#DDF2C5] text-[#28643B] shadow-xs'
-                  : 'text-[#5A695E] hover:text-[#17211B]'
-              }`}
-            >
-              EN
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeLanguage('id')}
-              aria-pressed={language === 'id'}
-              aria-label="Ganti bahasa ke Indonesia"
-              className={`h-7 rounded-[8px] px-2 text-xs font-semibold transition-colors cursor-pointer ${
-                language === 'id'
-                  ? 'bg-[#DDF2C5] text-[#28643B] shadow-xs'
-                  : 'text-[#5A695E] hover:text-[#17211B]'
-              }`}
-            >
-              ID
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={onOpenCart}
@@ -230,29 +196,12 @@ export function Header({
               >
                 {t.nav.login}
               </a>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleSelect('register')}
-                aria-current={activeRoute === 'register' ? 'page' : undefined}
-              >
-                {t.nav.register}
-              </Button>
             </>
           )}
         </div>
 
-        {/* Mobile Actions: Compact Language Switch + Bag + Menu Toggle */}
+        {/* Mobile Actions: Bag + Menu Toggle */}
         <div className="flex items-center gap-1.5 lg:hidden">
-          <button
-            type="button"
-            onClick={() => onChangeLanguage(language === 'en' ? 'id' : 'en')}
-            aria-label={t.switchLanguageAria}
-            className="inline-flex h-10 items-center gap-1 rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs font-semibold text-[#28643B] hover:bg-[#DDF2C5]/50 cursor-pointer"
-          >
-            <Globe className="h-3.5 w-3.5 text-[#4F9D45]" aria-hidden="true" />
-            <span>{language.toUpperCase()}</span>
-          </button>
           <button
             type="button"
             onClick={onOpenCart}

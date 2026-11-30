@@ -9,7 +9,7 @@ import { formatMemberId, generateMemberVerificationToken, parseMemberIdSequence 
 import {
   getTursoClient,
   getTursoConfigStatus,
-  inspectExistingDatabase,
+  STAGE1_EXPECTED_TABLES,
 } from './client';
 
 export interface BootstrapResult {
@@ -139,19 +139,7 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
   }
 
   try {
-    const beforeReport = await inspectExistingDatabase();
-    if (!beforeReport.connected) {
-      return {
-        configured: true,
-        connected: false,
-        synced: false,
-        statementsExecuted: 0,
-        rolesSeeded: false,
-        existingTables: [],
-        missingTablesAfterSync: beforeReport.missingStage1Tables,
-        message: beforeReport.error ?? 'Unable to connect to Turso database.',
-      };
-    }
+    await client.execute('SELECT 1');
 
     // Enforce SQLite foreign key constraints
     await client.execute('PRAGMA foreign_keys = ON');
@@ -697,20 +685,25 @@ export async function bootstrapTursoDatabase(): Promise<BootstrapResult> {
       });
     }
 
-    const afterReport = await inspectExistingDatabase();
+    const tablesAfterRes = await client.execute(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+    );
+    const existingTables = tablesAfterRes.rows.map((r) => String(r.name ?? '')).filter(Boolean);
+    const existingSet = new Set(existingTables);
+    const missingTablesAfterSync = STAGE1_EXPECTED_TABLES.filter((t) => !existingSet.has(t));
 
     return {
       configured: true,
       connected: true,
-      synced: afterReport.missingStage1Tables.length === 0,
+      synced: missingTablesAfterSync.length === 0,
       statementsExecuted: executed,
       rolesSeeded: true,
-      existingTables: afterReport.tables.map((t) => t.name),
-      missingTablesAfterSync: afterReport.missingStage1Tables,
+      existingTables,
+      missingTablesAfterSync,
       message:
-        afterReport.missingStage1Tables.length === 0
-          ? `Connected to Turso and synchronized ${afterReport.tables.length} tables non-destructively.`
-          : `Connected to Turso; remaining missing tables: ${afterReport.missingStage1Tables.join(', ')}`,
+        missingTablesAfterSync.length === 0
+          ? `Connected to Turso and synchronized ${existingTables.length} tables non-destructively.`
+          : `Connected to Turso; remaining missing tables: ${missingTablesAfterSync.join(', ')}`,
     };
   } catch (err) {
     return {

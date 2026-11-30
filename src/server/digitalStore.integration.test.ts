@@ -1061,6 +1061,7 @@ describe('DGOINKS Digital Store — Full Integration Suite', () => {
     assert.equal(statusRes.data.webhook.payloadPath, '/api/webhooks/digiflazz');
     assert.equal(statusRes.data.webhook.signatureHeader, 'X-Hub-Signature');
     assert.equal(statusRes.data.webhook.secretConfigured, true);
+    assert.ok('network' in statusRes.data && 'outboundIp' in statusRes.data.network);
 
     // Ping with invalid signature rejected (401)
     const pingObj = { hook_id: 123456, zen: 'Digiflazz ping test' };

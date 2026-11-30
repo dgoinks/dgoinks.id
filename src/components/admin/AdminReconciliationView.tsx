@@ -8,6 +8,7 @@ import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { EmptyState, ErrorState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
+import { DGOINKS_LOGO_SRC } from '../BrandMark';
 
 interface FindingHistoryItem {
   id: string;
@@ -230,7 +231,7 @@ export function AdminReconciliationView({
         <div className="flex items-start gap-3">
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] border border-[#C6E8B3] bg-[#EAF6E5] p-2">
             <img
-              src="/assets/aistudio/20251025_045832_0000_4f45ab5e.png"
+              src={DGOINKS_LOGO_SRC}
               alt="Ikon Pusat Rekonsiliasi Keuangan DGOINKS"
               className="h-7 w-7 object-contain"
             />

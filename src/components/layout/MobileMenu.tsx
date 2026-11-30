@@ -99,6 +99,41 @@ export function MobileMenu({
         })}
       </nav>
 
+      <div className="mt-3 border-t border-[#DCE8D0] pt-3">
+        <Button variant="sky" fullWidth onClick={onOpenCart}>
+          {t.nav.bag} ({cartCount})
+        </Button>
+      </div>
+      <div className="mt-3 grid grid-cols-1 gap-3">
+        {authUser ? (
+          <>
+            <div>
+              <Button variant="outline" fullWidth onClick={onOpenNotifications}>
+                <Bell className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                <span>
+                  {language === 'id' ? 'Pusat Notifikasi' : 'Notifications'}
+                  {unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
+                </span>
+              </Button>
+            </div>
+            {isEnterpriseConsoleRole(authUser.roleCode, authUser.secondaryRoles) ? (
+              <div>
+                <Button variant="secondary" fullWidth onClick={() => onSelect('admin')}>
+                  {language === 'id' ? 'Buka Konsol Admin Enterprise' : 'Open Enterprise Admin Console'}
+                </Button>
+              </div>
+            ) : null}
+            <Button variant="outline" fullWidth onClick={onLogout}>
+              {t.nav.signOut}
+            </Button>
+          </>
+        ) : (
+          <Button variant="outline" fullWidth onClick={() => onSelect('login')}>
+            {t.nav.login}
+          </Button>
+        )}
+      </div>
+
       <div className="mt-3 flex items-center justify-between rounded-[16px] border border-[#D8C49A] bg-[#FFF5DD] px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-xs font-semibold text-[#28643B]">
           <Globe className="h-4 w-4 text-[#4F9D45]" aria-hidden="true" />
@@ -130,49 +165,6 @@ export function MobileMenu({
             ID
           </button>
         </div>
-      </div>
-
-      <div className="mt-3 border-t border-[#DCE8D0] pt-3">
-        <Button variant="sky" fullWidth onClick={onOpenCart}>
-          {t.nav.bag} ({cartCount})
-        </Button>
-      </div>
-      <div className="mt-3 grid grid-cols-2 gap-3">
-        {authUser ? (
-          <>
-            <div className="col-span-2">
-              <Button variant="outline" fullWidth onClick={onOpenNotifications}>
-                <Bell className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
-                <span>
-                  {language === 'id' ? 'Pusat Notifikasi' : 'Notifications'}
-                  {unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
-                </span>
-              </Button>
-            </div>
-            {isEnterpriseConsoleRole(authUser.roleCode, authUser.secondaryRoles) ? (
-              <div className="col-span-2">
-                <Button variant="secondary" fullWidth onClick={() => onSelect('admin')}>
-                  {language === 'id' ? 'Buka Konsol Admin Enterprise' : 'Open Enterprise Admin Console'}
-                </Button>
-              </div>
-            ) : null}
-            <Button variant="outline" fullWidth onClick={onLogout}>
-              {t.nav.signOut}
-            </Button>
-            <Button variant="primary" fullWidth onClick={() => onSelect('portal')}>
-              {t.nav.portal}
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="outline" fullWidth onClick={() => onSelect('login')}>
-              {t.nav.login}
-            </Button>
-            <Button variant="primary" fullWidth onClick={() => onSelect('register')}>
-              {t.nav.register}
-            </Button>
-          </>
-        )}
       </div>
     </div>
   );
