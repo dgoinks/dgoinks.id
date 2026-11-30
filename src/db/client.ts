@@ -1,10 +1,14 @@
-import { createClient, type Client } from '@libsql/client';
-import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
+import { createRequire } from 'node:module';
+import { createClient as createWebClient, type Client } from '@libsql/client/web';
+import type { LibSQLDatabase } from 'drizzle-orm/libsql';
+import { drizzle } from 'drizzle-orm/libsql/web';
 import {
   classifyTursoError,
   type TursoDiagnosticCategory,
 } from '../shared/dbDiagnostics';
 import * as schema from './schema';
+
+const nodeRequire = createRequire(import.meta.url);
 
 export interface TursoConfigStatus {
   configured: boolean;
@@ -130,10 +134,20 @@ export function getTursoClient(): Client | null {
     return null;
   }
   if (!cachedClient) {
-    cachedClient = createClient({
-      url: process.env.TURSO_DATABASE_URL!.trim(),
-      authToken: process.env.TURSO_AUTH_TOKEN?.trim() || undefined,
-    });
+    const url = process.env.TURSO_DATABASE_URL!.trim();
+    const authToken = process.env.TURSO_AUTH_TOKEN?.trim() || undefined;
+    if (url.startsWith('file:') || url === ':memory:') {
+      const localLibsql = nodeRequire('@libsql/client') as typeof import('@libsql/client');
+      cachedClient = localLibsql.createClient({
+        url,
+        authToken,
+      }) as unknown as Client;
+    } else {
+      cachedClient = createWebClient({
+        url,
+        authToken,
+      });
+    }
   }
   return cachedClient;
 }

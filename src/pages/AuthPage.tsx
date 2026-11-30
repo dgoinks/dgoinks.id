@@ -174,6 +174,7 @@ export function AuthPage({
         setAuthError(
           buildAuthErrorDisplayModel({
             httpStatus: res.status,
+            nonJsonResponse: !data,
             serverMessage: data?.message ?? null,
             diagnosticCategory: data?.diagnosticCategory ?? null,
             errorCode: data?.errorCode ?? null,

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { hash as argon2Hash, verify as argon2Verify } from '@node-rs/argon2';
+import { argon2id as wasmArgon2id, argon2Verify as wasmArgon2Verify } from 'hash-wasm';
 import type { PartnershipTierCode, RoleCode } from '../shared/ecosystem';
 
 export const SESSION_COOKIE_NAME = 'dgoinks_session';
@@ -16,8 +16,64 @@ const ARGON2_OPTIONS = {
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_COST = { N: 16384, r: 8, p: 1 };
 
+interface NativeArgon2Module {
+  hash: (password: string, options?: Record<string, unknown>) => Promise<string>;
+  verify: (hashed: string, password: string) => Promise<boolean>;
+}
+
+let nativeArgon2LoadAttempted = false;
+let nativeArgon2Module: NativeArgon2Module | null = null;
+
+async function getNativeArgon2(): Promise<NativeArgon2Module | null> {
+  if (nativeArgon2LoadAttempted) {
+    return nativeArgon2Module;
+  }
+  nativeArgon2LoadAttempted = true;
+  try {
+    const mod = (await import('@node-rs/argon2')) as unknown as NativeArgon2Module;
+    if (typeof mod?.hash === 'function' && typeof mod?.verify === 'function') {
+      nativeArgon2Module = mod;
+    }
+  } catch {
+    nativeArgon2Module = null;
+  }
+  return nativeArgon2Module;
+}
+
+export async function hashPasswordWithWasm(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16);
+  return wasmArgon2id({
+    password,
+    salt,
+    iterations: ARGON2_OPTIONS.timeCost,
+    memorySize: ARGON2_OPTIONS.memoryCost,
+    parallelism: ARGON2_OPTIONS.parallelism,
+    hashLength: 32,
+    outputType: 'encoded',
+  });
+}
+
+export async function verifyArgon2WithWasm(password: string, storedHash: string): Promise<boolean> {
+  try {
+    return await wasmArgon2Verify({
+      password,
+      hash: storedHash,
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function hashPassword(password: string): Promise<string> {
-  return argon2Hash(password, ARGON2_OPTIONS);
+  const native = await getNativeArgon2();
+  if (native) {
+    try {
+      return await native.hash(password, ARGON2_OPTIONS);
+    } catch {
+      // Fallback cleanly to WASM Argon2id if native binary execution fails
+    }
+  }
+  return hashPasswordWithWasm(password);
 }
 
 export function isLegacyScryptHash(storedHash: string | null | undefined): boolean {
@@ -31,11 +87,15 @@ export async function verifyPassword(
   if (!storedHash) return false;
 
   if (storedHash.startsWith('$argon2')) {
-    try {
-      return await argon2Verify(storedHash, password);
-    } catch {
-      return false;
+    const native = await getNativeArgon2();
+    if (native) {
+      try {
+        return await native.verify(storedHash, password);
+      } catch {
+        // Fall through to pure-WASM Argon2 verification if native binding fails on runtime
+      }
     }
+    return verifyArgon2WithWasm(password, storedHash);
   }
 
   // Backward compatibility for legacy scrypt digests from earlier stages

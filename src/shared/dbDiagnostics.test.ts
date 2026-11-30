@@ -75,4 +75,12 @@ test('buildAuthErrorDisplayModel distinguishes network failure, Turso 503 failur
   });
   assert.equal(auth401.kind, 'authentication_error');
   assert.ok(auth401.titleId.includes('Terhubung'));
+
+  const html404 = buildAuthErrorDisplayModel({
+    httpStatus: 404,
+    nonJsonResponse: true,
+    serverMessage: null,
+  });
+  assert.equal(html404.kind, 'network_error');
+  assert.equal(html404.diagnosticCode, 'API_ROUTE_HTTP_404');
 });

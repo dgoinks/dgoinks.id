@@ -12,6 +12,7 @@ import {
   generatePasswordResetToken,
   generateSessionToken,
   hashPassword,
+  hashPasswordWithWasm,
   hashSessionToken,
   hashTokenDigest,
   isAdminRole,
@@ -23,10 +24,11 @@ import {
   normalizeSlug,
   parseCookies,
   parseMemberIdSequence,
+  verifyArgon2WithWasm,
   verifyPassword,
 } from './auth';
 
-test('hashPassword uses Argon2id and verifyPassword validates Argon2id & legacy scrypt digests safely', async () => {
+test('hashPassword uses Argon2id and verifyPassword validates Argon2id, WASM Argon2id fallback & legacy scrypt digests safely', async () => {
   const argonHash = await hashPassword('NaturalGoodness2026!');
   assert.ok(argonHash.startsWith('$argon2id$'));
   assert.equal(isLegacyScryptHash(argonHash), false);
@@ -34,6 +36,16 @@ test('hashPassword uses Argon2id and verifyPassword validates Argon2id & legacy 
   assert.equal(await verifyPassword('WrongPassword!', argonHash), false);
   assert.equal(await verifyPassword('NaturalGoodness2026!', null), false);
   assert.equal(await verifyPassword('NaturalGoodness2026!', 'malformed'), false);
+
+  // Pure-WASM fallback must verify hashes originally created by @node-rs/argon2
+  assert.equal(await verifyArgon2WithWasm('NaturalGoodness2026!', argonHash), true);
+  assert.equal(await verifyArgon2WithWasm('WrongPassword!', argonHash), false);
+
+  // Hashes created by pure-WASM fallback must verify cleanly through verifyPassword
+  const wasmHash = await hashPasswordWithWasm('ServerlessPass2026!');
+  assert.ok(wasmHash.startsWith('$argon2id$'));
+  assert.equal(await verifyPassword('ServerlessPass2026!', wasmHash), true);
+  assert.equal(await verifyPassword('WrongPass!', wasmHash), false);
 
   // Legacy scrypt fallback compatibility
   const salt = crypto.randomBytes(16).toString('hex');

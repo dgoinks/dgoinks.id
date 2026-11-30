@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ROLE_ARCHITECTURE } from '../shared/ecosystem';
 import { EMAIL_TEMPLATE_SPECS, WHATSAPP_TEMPLATE_SPECS } from '../shared/communications';
 import { DEFAULT_DIGITAL_MARKUP_IDR, DIGITAL_STORE_CATEGORIES } from '../shared/digitalStore';
@@ -84,9 +85,24 @@ export function makeSqlIdempotent(rawSql: string): string[] {
     });
 }
 
+function resolveDrizzleDirectory(): string | null {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(process.cwd(), 'drizzle'),
+    path.resolve(moduleDir, '../drizzle'),
+    path.resolve(moduleDir, '../../drizzle'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function loadGeneratedEcosystemSqlStatements(): string[] {
-  const drizzleDir = path.resolve(process.cwd(), 'drizzle');
-  if (!fs.existsSync(drizzleDir)) {
+  const drizzleDir = resolveDrizzleDirectory();
+  if (!drizzleDir) {
     return [];
   }
 

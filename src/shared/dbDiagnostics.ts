@@ -205,6 +205,7 @@ export interface AuthErrorDisplayModel {
 export function buildAuthErrorDisplayModel(params: {
   networkException?: boolean;
   navigatorOnline?: boolean;
+  nonJsonResponse?: boolean;
   httpStatus?: number;
   serverMessage?: string | null;
   diagnosticCategory?: TursoDiagnosticCategory | null;
@@ -216,6 +217,7 @@ export function buildAuthErrorDisplayModel(params: {
   const {
     networkException = false,
     navigatorOnline = true,
+    nonJsonResponse = false,
     httpStatus,
     serverMessage,
     diagnosticCategory,
@@ -259,6 +261,22 @@ export function buildAuthErrorDisplayModel(params: {
       detailEn:
         'The request to /api/auth could not reach the DGOINKS backend (network interruption, timeout, or serverless API route unavailable). This is not an invalid credential error.',
       diagnosticCode: liveSnapshot?.errorCode ?? 'API_UNREACHABLE',
+    };
+  }
+
+  if (
+    nonJsonResponse ||
+    (httpStatus === 404 && !serverMessage)
+  ) {
+    return {
+      kind: 'network_error',
+      titleId: `Endpoint API Autentikasi Tidak Merespons JSON (HTTP ${httpStatus ?? 404})`,
+      titleEn: `Authentication API Route Unavailable (HTTP ${httpStatus ?? 404})`,
+      detailId:
+        'Permintaan ke /api/auth menerima respons non-JSON atau 404 dari hosting (fungsi serverless API tidak aktif atau gagal dijalankan). Ini bukan kesalahan email/kata sandi Anda.',
+      detailEn:
+        'The /api/auth endpoint returned a non-JSON or 404 response from the host (serverless function inactive or failed to boot). This is not an invalid credential error.',
+      diagnosticCode: errorCode || `API_ROUTE_HTTP_${httpStatus ?? 404}`,
     };
   }
 
