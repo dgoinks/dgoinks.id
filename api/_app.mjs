@@ -1024,6 +1024,7 @@ var ENTERPRISE_MODULES = [
   "distributors",
   "hubs",
   "resellers",
+  "reseller_packages",
   "suppliers",
   "products",
   "categories",
@@ -1112,6 +1113,13 @@ var ENTERPRISE_MODULE_DEFINITIONS = [
     group: "GENERAL MANAGEMENT",
     description: "Approved reseller directory, contact verification, and order history.",
     actions: ["view", "update"]
+  },
+  {
+    key: "reseller_packages",
+    label: "Package Management",
+    group: "GENERAL MANAGEMENT",
+    description: "Manage reseller partnership packages, HPP-based pricing, SKU composition, payments, and package dispatch.",
+    actions: ["view", "create", "update", "delete", "approve", "export", "manage"]
   },
   {
     key: "suppliers",
@@ -1350,6 +1358,8 @@ var BASELINE_ROLE_GRANTS = [
       { moduleKey: "orders", actionKey: "view" },
       { moduleKey: "orders", actionKey: "update" },
       { moduleKey: "orders", actionKey: "manage" },
+      { moduleKey: "reseller_packages", actionKey: "view" },
+      { moduleKey: "reseller_packages", actionKey: "update" },
       { moduleKey: "fulfillment", actionKey: "view" },
       { moduleKey: "fulfillment", actionKey: "update" },
       { moduleKey: "fulfillment", actionKey: "manage" },
@@ -1372,6 +1382,9 @@ var BASELINE_ROLE_GRANTS = [
       { moduleKey: "orders", actionKey: "view" },
       { moduleKey: "orders", actionKey: "approve" },
       // authorized to verify payments
+      { moduleKey: "reseller_packages", actionKey: "view" },
+      { moduleKey: "reseller_packages", actionKey: "approve" },
+      { moduleKey: "reseller_packages", actionKey: "export" },
       { moduleKey: "finance", actionKey: "view" },
       { moduleKey: "finance", actionKey: "create" },
       { moduleKey: "finance", actionKey: "update" },
@@ -1429,6 +1442,7 @@ var BASELINE_ROLE_GRANTS = [
       { moduleKey: "distributors", actionKey: "view" },
       { moduleKey: "hubs", actionKey: "view" },
       { moduleKey: "resellers", actionKey: "view" },
+      { moduleKey: "reseller_packages", actionKey: "view" },
       { moduleKey: "suppliers", actionKey: "view" },
       { moduleKey: "products", actionKey: "view" },
       { moduleKey: "inventory", actionKey: "view" },
@@ -2029,6 +2043,11 @@ __export(schema_exports, {
   reconciliationFindings: () => reconciliationFindings,
   referralRelationships: () => referralRelationships,
   resellerCustomers: () => resellerCustomers,
+  resellerPackageItems: () => resellerPackageItems,
+  resellerPackageOrders: () => resellerPackageOrders,
+  resellerPackagePayments: () => resellerPackagePayments,
+  resellerPackageStockReservations: () => resellerPackageStockReservations,
+  resellerPackages: () => resellerPackages,
   resellerPricingRules: () => resellerPricingRules,
   resellerStockOrderItems: () => resellerStockOrderItems,
   resellerStockOrders: () => resellerStockOrders,
@@ -2173,6 +2192,10 @@ var partnerProfiles = sqliteTable("partner_profiles", {
   bankName: text("bank_name"),
   bankAccountNumber: text("bank_account_number"),
   bankAccountHolder: text("bank_account_holder"),
+  activePackageId: text("active_package_id"),
+  activePackageOrderId: text("active_package_order_id"),
+  packageNameSnapshot: text("package_name_snapshot"),
+  packageExpiresAt: text("package_expires_at"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
 });
@@ -2194,6 +2217,11 @@ var partnerApplications = sqliteTable("partner_applications", {
   reviewNotes: text("review_notes"),
   reviewedByUserId: text("reviewed_by_user_id"),
   reviewedAt: text("reviewed_at"),
+  packageId: text("package_id"),
+  packageOrderId: text("package_order_id"),
+  suspendedAt: text("suspended_at"),
+  terminatedAt: text("terminated_at"),
+  statusReason: text("status_reason"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
 });
 var partnerApprovalHistory = sqliteTable("partner_approval_history", {
@@ -3470,6 +3498,173 @@ var authConnectionDiagnostics = sqliteTable(
     index("auth_conn_diag_status_idx").on(table.status, table.errorCategory)
   ]
 );
+var resellerPackages = sqliteTable(
+  "reseller_packages",
+  {
+    id: text("id").primaryKey(),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull(),
+    description: text("description"),
+    imageUrl: text("image_url"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(false),
+    isPublished: integer("is_published", { mode: "boolean" }).notNull().default(false),
+    isMandatory: integer("is_mandatory", { mode: "boolean" }).notNull().default(true),
+    maxPurchasesPerUser: integer("max_purchases_per_user").notNull().default(1),
+    shippingRule: text("shipping_rule").notNull().default("flat_configured"),
+    isRenewable: integer("is_renewable", { mode: "boolean" }).notNull().default(false),
+    validityDays: integer("validity_days"),
+    sourceWarehouseId: text("source_warehouse_id").references(() => warehouses.id, {
+      onDelete: "set null"
+    }),
+    hppTotalAmount: integer("hpp_total_amount"),
+    packagingCostAmount: integer("packaging_cost_amount").notNull().default(0),
+    preparationCostAmount: integer("preparation_cost_amount").notNull().default(0),
+    paymentFeeAmount: integer("payment_fee_amount").notNull().default(0),
+    shippingCostAmount: integer("shipping_cost_amount").notNull().default(0),
+    reserveCostAmount: integer("reserve_cost_amount").notNull().default(0),
+    marginAmount: integer("margin_amount").notNull().default(0),
+    packagePriceAmount: integer("package_price_amount"),
+    currency: text("currency").notNull().default("IDR"),
+    benefitsText: text("benefits_text"),
+    termsText: text("terms_text"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [index("reseller_packages_active_idx").on(table.isActive, table.isPublished, table.sortOrder)]
+);
+var resellerPackageItems = sqliteTable(
+  "reseller_package_items",
+  {
+    id: text("id").primaryKey(),
+    packageId: text("package_id").notNull().references(() => resellerPackages.id, { onDelete: "cascade" }),
+    productId: text("product_id").notNull().references(() => products.id),
+    variantId: text("variant_id").references(() => productVariants.id, { onDelete: "set null" }),
+    variantKey: text("variant_key").notNull().default("__BASE__"),
+    quantity: integer("quantity").notNull(),
+    productNameSnapshot: text("product_name_snapshot"),
+    variantNameSnapshot: text("variant_name_snapshot"),
+    skuSnapshot: text("sku_snapshot"),
+    unitHppSnapshot: integer("unit_hpp_snapshot"),
+    unitRetailPriceSnapshot: integer("unit_retail_price_snapshot"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [
+    uniqueIndex("reseller_package_items_uidx").on(table.packageId, table.productId, table.variantKey),
+    index("reseller_package_items_pkg_idx").on(table.packageId)
+  ]
+);
+var resellerPackageOrders = sqliteTable(
+  "reseller_package_orders",
+  {
+    id: text("id").primaryKey(),
+    orderNumber: text("order_number").notNull().unique(),
+    idempotencyKey: text("idempotency_key").unique(),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    memberIdSnapshot: text("member_id_snapshot").notNull(),
+    applicationId: text("application_id").references(() => partnerApplications.id, {
+      onDelete: "set null"
+    }),
+    packageId: text("package_id").notNull().references(() => resellerPackages.id),
+    sourceWarehouseId: text("source_warehouse_id").notNull().references(() => warehouses.id),
+    targetResellerWarehouseId: text("target_reseller_warehouse_id").references(() => warehouses.id, {
+      onDelete: "set null"
+    }),
+    packageNameSnapshot: text("package_name_snapshot").notNull(),
+    packageCodeSnapshot: text("package_code_snapshot").notNull(),
+    packageTermsSnapshot: text("package_terms_snapshot"),
+    itemsSnapshotJson: text("items_snapshot_json").notNull(),
+    packageFeeSnapshot: integer("package_fee_snapshot").notNull().default(0),
+    productValueSnapshot: integer("product_value_snapshot").notNull().default(0),
+    hppTotalSnapshot: integer("hpp_total_snapshot").notNull().default(0),
+    packagingCostSnapshot: integer("packaging_cost_snapshot").notNull().default(0),
+    preparationCostSnapshot: integer("preparation_cost_snapshot").notNull().default(0),
+    paymentFeeSnapshot: integer("payment_fee_snapshot").notNull().default(0),
+    shippingCostSnapshot: integer("shipping_cost_snapshot").notNull().default(0),
+    reserveCostSnapshot: integer("reserve_cost_snapshot").notNull().default(0),
+    marginSnapshot: integer("margin_snapshot").notNull().default(0),
+    otherFeesSnapshot: integer("other_fees_snapshot").notNull().default(0),
+    additionalStockSnapshot: integer("additional_stock_snapshot").notNull().default(0),
+    totalAmountSnapshot: integer("total_amount_snapshot").notNull(),
+    currency: text("currency").notNull().default("IDR"),
+    paymentStatus: text("payment_status").notNull().default("UNPAID"),
+    // UNPAID | PENDING | PAID | FAILED | EXPIRED | REFUND_PENDING | REFUNDED
+    fulfillmentStatus: text("fulfillment_status").notNull().default("PENDING_PAYMENT"),
+    // PENDING_PAYMENT | READY_FOR_DISPATCH | DISPATCHED | RECEIVED | CANCELLED | REFUNDED
+    shippingAddressJson: text("shipping_address_json"),
+    courierName: text("courier_name"),
+    trackingNumber: text("tracking_number"),
+    paidAt: text("paid_at"),
+    dispatchedAt: text("dispatched_at"),
+    receivedAt: text("received_at"),
+    receiptConfirmedByUserId: text("receipt_confirmed_by_user_id").references(() => users.id, {
+      onDelete: "set null"
+    }),
+    cancelledAt: text("cancelled_at"),
+    notes: text("notes"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [
+    index("reseller_pkg_orders_user_idx").on(table.userId, table.createdAt),
+    index("reseller_pkg_orders_status_idx").on(table.paymentStatus, table.fulfillmentStatus),
+    index("reseller_pkg_orders_pkg_idx").on(table.packageId)
+  ]
+);
+var resellerPackagePayments = sqliteTable(
+  "reseller_package_payments",
+  {
+    id: text("id").primaryKey(),
+    packageOrderId: text("package_order_id").notNull().references(() => resellerPackageOrders.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    paymentReference: text("payment_reference").notNull().unique(),
+    externalTransactionId: text("external_transaction_id").unique(),
+    paymentMethod: text("payment_method").notNull().default("bank_transfer"),
+    providerKey: text("provider_key").notNull().default("manual_transfer"),
+    amountExpected: integer("amount_expected").notNull(),
+    amountPaid: integer("amount_paid").notNull().default(0),
+    currency: text("currency").notNull().default("IDR"),
+    status: text("status").notNull().default("UNPAID"),
+    // UNPAID | PENDING | PAID | FAILED | EXPIRED | REFUND_PENDING | REFUNDED
+    proofReference: text("proof_reference"),
+    proofImageUrl: text("proof_image_url"),
+    providerPayloadJson: text("provider_payload_json"),
+    verifiedByUserId: text("verified_by_user_id").references(() => users.id, {
+      onDelete: "set null"
+    }),
+    verifiedAt: text("verified_at"),
+    expiresAt: text("expires_at"),
+    notes: text("notes"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [
+    index("reseller_pkg_payments_order_idx").on(table.packageOrderId),
+    index("reseller_pkg_payments_status_idx").on(table.status)
+  ]
+);
+var resellerPackageStockReservations = sqliteTable(
+  "reseller_package_stock_reservations",
+  {
+    id: text("id").primaryKey(),
+    packageOrderId: text("package_order_id").notNull().references(() => resellerPackageOrders.id, { onDelete: "cascade" }),
+    warehouseId: text("warehouse_id").notNull().references(() => warehouses.id),
+    productId: text("product_id").notNull().references(() => products.id),
+    variantId: text("variant_id").references(() => productVariants.id, { onDelete: "set null" }),
+    variantKey: text("variant_key").notNull().default("__BASE__"),
+    quantityReserved: integer("quantity_reserved").notNull(),
+    status: text("status").notNull().default("active"),
+    // active | committed | released
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+  },
+  (table) => [
+    index("reseller_pkg_res_order_idx").on(table.packageOrderId),
+    index("reseller_pkg_res_wh_idx").on(table.warehouseId, table.status)
+  ]
+);
 
 // src/db/client.ts
 var nodeRequire = createRequire(import.meta.url);
@@ -3866,7 +4061,7 @@ async function bootstrapTursoDatabase(options) {
       const quickTables = quickTablesRes.rows.map((r) => String(r.name ?? "")).filter(Boolean);
       const quickSet = new Set(quickTables);
       const missingQuick = STAGE1_EXPECTED_TABLES.filter((t) => !quickSet.has(t));
-      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics")) {
+      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics") && quickSet.has("reseller_packages") && quickSet.has("reseller_package_items") && quickSet.has("reseller_package_orders") && quickSet.has("reseller_package_payments") && quickSet.has("reseller_package_stock_reservations")) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
           args: []
@@ -3920,6 +4115,11 @@ async function bootstrapTursoDatabase(options) {
         if (/^CREATE TABLE IF NOT EXISTS `reseller_customers`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `reseller_stock_orders`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `reseller_stock_order_items`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_packages`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_items`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_orders`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_payments`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `reseller_package_stock_reservations`/i.test(s)) return 10;
         if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13;
@@ -4247,6 +4447,73 @@ async function bootstrapTursoDatabase(options) {
         args: ["set_rbac_prompt8_seeded"]
       });
     }
+    const p9RbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ["rbac.prompt9_packages_seeded"]
+    });
+    if (p9RbacRow.rows.length === 0) {
+      const prompt9Grants = [
+        ["role_admin", "reseller_packages", "view"],
+        ["role_admin", "reseller_packages", "create"],
+        ["role_admin", "reseller_packages", "update"],
+        ["role_admin", "reseller_packages", "delete"],
+        ["role_admin", "reseller_packages", "approve"],
+        ["role_admin", "reseller_packages", "export"],
+        ["role_admin", "reseller_packages", "manage"],
+        ["role_finance_officer", "reseller_packages", "view"],
+        ["role_finance_officer", "reseller_packages", "approve"],
+        ["role_finance_officer", "reseller_packages", "export"],
+        ["role_order_manager", "reseller_packages", "view"],
+        ["role_order_manager", "reseller_packages", "update"],
+        ["role_director", "reseller_packages", "view"],
+        ["role_ceo", "reseller_packages", "view"],
+        ["role_ceo", "reseller_packages", "approve"],
+        ["role_ceo", "reseller_packages", "export"]
+      ];
+      for (const [roleId, mod, act] of prompt9Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto3.randomUUID(), roleId, mod, act]
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt9_packages_seeded', 'true', 1)`,
+        args: ["set_rbac_prompt9_packages_seeded"]
+      });
+    }
+    const starterPkgTemplates = [
+      [
+        "pkg_tpl_starter",
+        "RESELLER_STARTER",
+        "Reseller Starter",
+        "Template draf paket awal reseller. Lengkapi HPP, komposisi produk fisik, dan harga jual melalui modul Manajemen Paket Reseller sebelum diaktifkan.",
+        1
+      ],
+      [
+        "pkg_tpl_growth",
+        "RESELLER_GROWTH",
+        "Reseller Growth",
+        "Template draf paket pengembangan reseller. Lengkapi HPP, komposisi produk fisik, dan harga jual melalui modul Manajemen Paket Reseller sebelum diaktifkan.",
+        2
+      ],
+      [
+        "pkg_tpl_pro",
+        "RESELLER_PRO",
+        "Reseller Premium",
+        "Template draf paket reseller premium. Lengkapi HPP, komposisi produk fisik, dan harga jual melalui modul Manajemen Paket Reseller sebelum diaktifkan.",
+        3
+      ]
+    ];
+    for (const [id, code, name, desc16, sortOrder] of starterPkgTemplates) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO reseller_packages
+              (id, code, name, description, is_active, is_published, is_mandatory, max_purchases_per_user, shipping_rule, is_renewable, source_warehouse_id, hpp_total_amount, package_price_amount, sort_order)
+              VALUES (?, ?, ?, ?, 0, 0, 1, 1, 'flat_configured', 0, 'wh-main-central', NULL, NULL, ?)`,
+        args: [id, code, name, desc16, sortOrder]
+      });
+    }
     for (const tpl of [...EMAIL_TEMPLATE_SPECS, ...WHATSAPP_TEMPLATE_SPECS]) {
       const initialApproval = tpl.channel === "email" ? "APPROVED" : "PENDING_APPROVAL";
       await client.execute({
@@ -4345,8 +4612,8 @@ async function bootstrapTursoDatabase(options) {
 }
 
 // src/server/registerApiRoutes.ts
-import crypto20 from "node:crypto";
-import { and as and13, asc as asc9, desc as desc14, eq as eq15, sql as sql11 } from "drizzle-orm";
+import crypto21 from "node:crypto";
+import { and as and14, asc as asc10, desc as desc15, eq as eq16, sql as sql12 } from "drizzle-orm";
 
 // src/shared/operations.ts
 var PRODUCT_STATUSES = ["active", "draft", "inactive", "archived"];
@@ -7388,8 +7655,9 @@ function registerEnterpriseAdminRoutes(app) {
           return res.status(404).json({ ok: false, message: "Partner record not found." });
         }
         const updates = { updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        const reason = String(req.body?.reason ?? "").trim() || null;
         if (verificationStatus !== void 0) {
-          if (!["pending_review", "approved", "rejected", "suspended"].includes(verificationStatus)) {
+          if (!["pending_review", "approved", "rejected", "suspended", "terminated"].includes(verificationStatus)) {
             return res.status(400).json({ ok: false, message: "Invalid verificationStatus." });
           }
           updates.verificationStatus = verificationStatus;
@@ -7419,14 +7687,42 @@ function registerEnterpriseAdminRoutes(app) {
           }
           updates.longitude = lng || null;
         }
-        await db.update(partnerProfiles).set(updates).where(eq3(partnerProfiles.id, partnerId));
+        const existingPartner = existingRows[0];
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          await tx.update(partnerProfiles).set(updates).where(eq3(partnerProfiles.id, partnerId));
+          if (verificationStatus !== void 0 && verificationStatus !== existingPartner.verificationStatus) {
+            const linkedApps = await tx.select().from(partnerApplications).where(eq3(partnerApplications.userId, existingPartner.userId)).orderBy(desc2(partnerApplications.createdAt)).limit(1);
+            if (linkedApps.length > 0) {
+              const appRow = linkedApps[0];
+              await tx.update(partnerApplications).set({
+                reviewStatus: verificationStatus,
+                statusReason: reason ?? appRow.statusReason,
+                ...verificationStatus === "suspended" ? { suspendedAt: nowIso } : {},
+                ...verificationStatus === "terminated" ? { terminatedAt: nowIso } : {}
+              }).where(eq3(partnerApplications.id, appRow.id));
+              await tx.insert(partnerApprovalHistory).values({
+                id: crypto7.randomUUID(),
+                applicationId: appRow.id,
+                fromStatus: appRow.reviewStatus,
+                toStatus: verificationStatus,
+                decisionReason: reason ?? `Status mitra diubah menjadi ${verificationStatus} oleh ${actor.email}.`,
+                actorUserId: actor.id,
+                actorEmail: actor.email
+              });
+            }
+            if (verificationStatus === "terminated") {
+              await tx.update(users).set({ roleId: "role_customer_member", updatedAt: nowIso }).where(eq3(users.id, existingPartner.userId));
+            }
+          }
+        });
         await writeAuditLog(
           db,
           actor.id,
           "partner_enterprise_updated",
           "partner_profiles",
           partnerId,
-          updates,
+          { ...updates, reason },
           { actorRole: actor.roleCode, eventType: "partnership" }
         );
         return res.json({ ok: true, message: "Partner record updated in Turso." });
@@ -7441,13 +7737,22 @@ function registerEnterpriseAdminRoutes(app) {
   async function handlePartnerTierDirectory(tierCode, req, res) {
     const db = getDb();
     const q = String(req.query.q ?? "").trim().toLowerCase();
+    const memberIdFilter = String(req.query.memberId ?? "").trim().toLowerCase();
+    const phoneFilter = String(req.query.phone ?? "").trim().toLowerCase();
+    const packageNameFilter = String(req.query.packageName ?? "").trim().toLowerCase();
+    const applicationStatusFilter = String(req.query.applicationStatus ?? "all").trim().toLowerCase();
+    const paymentStatusFilter = String(req.query.paymentStatus ?? "all").trim().toUpperCase();
+    const verificationStatusFilter = String(req.query.verificationStatus ?? "all").trim().toLowerCase();
+    const dateFrom = String(req.query.dateFrom ?? "").trim();
+    const dateTo = String(req.query.dateTo ?? "").trim();
     try {
-      const [allPartners, whRows, balRows, ordRows] = await Promise.all([
+      const [allPartners, whRows, balRows, ordRows, pkgOrders, appRows, historyRows] = await Promise.all([
         db.select({
           id: partnerProfiles.id,
           userId: partnerProfiles.userId,
           email: users.email,
           memberId: users.memberId,
+          fullName: users.fullName,
           partnerCode: partnerProfiles.partnerCode,
           partnerTier: partnerProfiles.partnerTier,
           businessName: partnerProfiles.businessName,
@@ -7461,7 +7766,12 @@ function registerEnterpriseAdminRoutes(app) {
           operatingHours: partnerProfiles.operatingHours,
           latitude: partnerProfiles.latitude,
           longitude: partnerProfiles.longitude,
-          approvedAt: partnerProfiles.approvedAt
+          activePackageId: partnerProfiles.activePackageId,
+          activePackageOrderId: partnerProfiles.activePackageOrderId,
+          packageNameSnapshot: partnerProfiles.packageNameSnapshot,
+          packageExpiresAt: partnerProfiles.packageExpiresAt,
+          approvedAt: partnerProfiles.approvedAt,
+          createdAt: partnerProfiles.createdAt
         }).from(partnerProfiles).innerJoin(users, eq3(partnerProfiles.userId, users.id)).orderBy(asc(partnerProfiles.businessName)),
         db.select().from(warehouses),
         db.select({
@@ -7472,7 +7782,10 @@ function registerEnterpriseAdminRoutes(app) {
           buyerUserId: orders.buyerUserId,
           fulfillmentPartnerId: orders.fulfillmentPartnerId,
           orderStatus: orders.orderStatus
-        }).from(orders)
+        }).from(orders),
+        db.select().from(resellerPackageOrders).orderBy(desc2(resellerPackageOrders.createdAt)),
+        db.select().from(partnerApplications).orderBy(desc2(partnerApplications.createdAt)),
+        db.select().from(partnerApprovalHistory).orderBy(desc2(partnerApprovalHistory.createdAt))
       ]);
       const parentLookup = new Map(allPartners.map((p) => [p.id, p.businessName]));
       const childrenCount = /* @__PURE__ */ new Map();
@@ -7482,9 +7795,15 @@ function registerEnterpriseAdminRoutes(app) {
         }
       }
       const stockByWh = new Map(balRows.map((b) => [b.warehouseId, Number(b.avail ?? 0)]));
-      const filtered = allPartners.filter((p) => p.partnerTier === tierCode).filter(
-        (p) => !q ? true : `${p.businessName} ${p.partnerCode} ${p.cityProvince} ${p.contactPerson}`.toLowerCase().includes(q)
-      ).map((p) => {
+      const latestPkgOrderByUser = /* @__PURE__ */ new Map();
+      for (const po of pkgOrders) {
+        if (!latestPkgOrderByUser.has(po.userId)) latestPkgOrderByUser.set(po.userId, po);
+      }
+      const latestAppByUser = /* @__PURE__ */ new Map();
+      for (const a of appRows) {
+        if (a.userId && !latestAppByUser.has(a.userId)) latestAppByUser.set(a.userId, a);
+      }
+      const filtered = allPartners.filter((p) => p.partnerTier === tierCode).map((p) => {
         const linkedWarehouses = whRows.filter((w) => w.partnerProfileId === p.id);
         const totalStockUnits = linkedWarehouses.reduce(
           (sum, w) => sum + (stockByWh.get(w.id) ?? 0),
@@ -7493,16 +7812,62 @@ function registerEnterpriseAdminRoutes(app) {
         const ordersCount = ordRows.filter(
           (o) => (o.fulfillmentPartnerId === p.id || o.buyerUserId === p.userId) && o.orderStatus !== "cancelled"
         ).length;
+        const pkgOrder = latestPkgOrderByUser.get(p.userId) ?? null;
+        const appRow = latestAppByUser.get(p.userId) ?? null;
         return {
           ...p,
           parentBusinessName: p.parentPartnerId ? parentLookup.get(p.parentPartnerId) ?? null : null,
           linkedChildrenCount: childrenCount.get(p.id) ?? 0,
           linkedWarehousesCount: linkedWarehouses.length,
           totalStockUnits,
-          ordersCount
+          ordersCount,
+          packageName: p.packageNameSnapshot ?? pkgOrder?.packageNameSnapshot ?? null,
+          packageOrderNumber: pkgOrder?.orderNumber ?? null,
+          packagePaymentStatus: pkgOrder?.paymentStatus ?? null,
+          packageFulfillmentStatus: pkgOrder?.fulfillmentStatus ?? null,
+          applicationStatus: appRow?.reviewStatus ?? p.verificationStatus,
+          registeredAt: appRow?.createdAt ?? p.createdAt,
+          suspendedAt: appRow?.suspendedAt ?? null,
+          terminatedAt: appRow?.terminatedAt ?? null
+        };
+      }).filter((p) => {
+        if (q) {
+          const hay = `${p.businessName} ${p.partnerCode} ${p.cityProvince} ${p.contactPerson} ${p.memberId ?? ""} ${p.phoneWhatsapp} ${p.packageName ?? ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (memberIdFilter && !String(p.memberId ?? "").toLowerCase().includes(memberIdFilter)) {
+          return false;
+        }
+        if (phoneFilter && !String(p.phoneWhatsapp ?? "").toLowerCase().includes(phoneFilter)) {
+          return false;
+        }
+        if (packageNameFilter && !String(p.packageName ?? "").toLowerCase().includes(packageNameFilter)) {
+          return false;
+        }
+        if (verificationStatusFilter !== "all" && p.verificationStatus.toLowerCase() !== verificationStatusFilter) {
+          return false;
+        }
+        if (applicationStatusFilter !== "all" && String(p.applicationStatus ?? "").toLowerCase() !== applicationStatusFilter) {
+          return false;
+        }
+        if (paymentStatusFilter !== "all" && String(p.packagePaymentStatus ?? "").toUpperCase() !== paymentStatusFilter) {
+          return false;
+        }
+        if (dateFrom && p.registeredAt < dateFrom) return false;
+        if (dateTo && p.registeredAt.slice(0, 10) > dateTo) return false;
+        return true;
+      });
+      const appMap = new Map(appRows.map((a) => [a.id, a]));
+      const statusHistory = historyRows.filter((h) => appMap.get(h.applicationId)?.partnershipTier === tierCode).slice(0, 80).map((h) => {
+        const app2 = appMap.get(h.applicationId);
+        return {
+          ...h,
+          applicantMemberId: app2?.applicantMemberId ?? null,
+          applicantName: app2?.applicantName ?? null,
+          companyOrStoreName: app2?.companyOrStoreName ?? null
         };
       });
-      return res.json({ ok: true, items: filtered });
+      return res.json({ ok: true, items: filtered, statusHistory });
     } catch (err) {
       return res.status(500).json({
         ok: false,
@@ -11549,6 +11914,10 @@ async function loadAuthenticatedUserById(db, userId) {
       bankName: pp.bankName,
       bankAccountNumber: pp.bankAccountNumber,
       bankAccountHolder: pp.bankAccountHolder,
+      activePackageId: pp.activePackageId ?? null,
+      activePackageOrderId: pp.activePackageOrderId ?? null,
+      packageNameSnapshot: pp.packageNameSnapshot ?? null,
+      packageExpiresAt: pp.packageExpiresAt ?? null,
       approvedAt: pp.approvedAt
     } : null
   };
@@ -12886,14 +13255,16 @@ function registerStage2Routes(app) {
         "under_review",
         "revision_required",
         "approved",
-        "rejected"
+        "rejected",
+        "suspended",
+        "terminated"
       ].includes(reviewStatus)) {
         return res.status(400).json({ ok: false, message: "Invalid reviewStatus value." });
       }
-      if ((reviewStatus === "rejected" || reviewStatus === "revision_required") && !reviewNotes) {
+      if ((reviewStatus === "rejected" || reviewStatus === "revision_required" || reviewStatus === "suspended" || reviewStatus === "terminated") && !reviewNotes) {
         return res.status(400).json({
           ok: false,
-          message: reviewStatus === "revision_required" ? "Please include clear revision notes when requesting application revisions." : "Please include a decision reason when rejecting a partner application."
+          message: reviewStatus === "revision_required" ? "Please include clear revision notes when requesting application revisions." : "Please include a clear decision reason when rejecting, suspending, or terminating a partner."
         });
       }
       try {
@@ -12913,15 +13284,35 @@ function registerStage2Routes(app) {
             message: "Administrators cannot approve or reject their own partner application."
           });
         }
+        let linkedPkgOrder = null;
+        let linkedValidityDays = null;
+        if (application.packageOrderId) {
+          const ordRows = await db.select().from(resellerPackageOrders).where(eq6(resellerPackageOrders.id, application.packageOrderId)).limit(1);
+          linkedPkgOrder = ordRows[0] ?? null;
+          if (linkedPkgOrder && reviewStatus === "approved") {
+            if (linkedPkgOrder.totalAmountSnapshot > 0 && linkedPkgOrder.paymentStatus !== "PAID") {
+              return res.status(400).json({
+                ok: false,
+                message: `Pembayaran paket "${linkedPkgOrder.packageNameSnapshot}" (${linkedPkgOrder.orderNumber}) masih berstatus ${linkedPkgOrder.paymentStatus}. Verifikasi pembayaran ke PAID terlebih dahulu sebelum menyetujui pengajuan reseller.`
+              });
+            }
+            const pkgRows = await db.select({ validityDays: resellerPackages.validityDays }).from(resellerPackages).where(eq6(resellerPackages.id, linkedPkgOrder.packageId)).limit(1);
+            linkedValidityDays = pkgRows[0]?.validityDays ?? null;
+          }
+        }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         let provisionedUserAccount = false;
         await db.transaction(async (tx) => {
-          await tx.update(partnerApplications).set({
+          const appUpdates = {
             reviewStatus,
             reviewNotes,
             reviewedByUserId: actor.id,
-            reviewedAt: nowIso
-          }).where(eq6(partnerApplications.id, appId));
+            reviewedAt: nowIso,
+            statusReason: reviewNotes
+          };
+          if (reviewStatus === "suspended") appUpdates.suspendedAt = nowIso;
+          if (reviewStatus === "terminated") appUpdates.terminatedAt = nowIso;
+          await tx.update(partnerApplications).set(appUpdates).where(eq6(partnerApplications.id, appId));
           await tx.insert(partnerApprovalHistory).values({
             id: crypto11.randomUUID(),
             applicationId: appId,
@@ -12931,6 +13322,18 @@ function registerStage2Routes(app) {
             actorUserId: actor.id,
             actorEmail: actor.email
           });
+          if (reviewStatus === "suspended" || reviewStatus === "terminated") {
+            const targetUid = application.userId;
+            if (targetUid) {
+              await tx.update(partnerProfiles).set({ verificationStatus: reviewStatus, updatedAt: nowIso }).where(eq6(partnerProfiles.userId, targetUid));
+              if (reviewStatus === "terminated") {
+                const uRows = await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.id, targetUid)).limit(1);
+                if (uRows.length > 0 && !isAdminRole(uRows[0].roleCode)) {
+                  await tx.update(users).set({ roleId: "role_customer_member", updatedAt: nowIso }).where(eq6(users.id, targetUid));
+                }
+              }
+            }
+          }
           if (reviewStatus === "approved") {
             const tierCode = application.partnershipTier;
             const matchedUsers = application.userId ? await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.id, application.userId)).limit(1) : await tx.select({ id: users.id, roleCode: roles.code }).from(users).innerJoin(roles, eq6(users.roleId, roles.id)).where(eq6(users.email, application.email.toLowerCase())).limit(1);
@@ -12953,6 +13356,7 @@ function registerStage2Routes(app) {
                 partnerCode: partnerProfiles.partnerCode,
                 publicAddress: partnerProfiles.publicAddress
               }).from(partnerProfiles).where(eq6(partnerProfiles.userId, targetUser.id)).limit(1);
+              const computedExpiresAt = linkedValidityDays && linkedValidityDays > 0 ? new Date(Date.now() + linkedValidityDays * 24 * 60 * 60 * 1e3).toISOString() : null;
               let provisionedPartnerId;
               let provisionedPartnerCode;
               let provisionedPublicAddress = null;
@@ -12969,6 +13373,12 @@ function registerStage2Routes(app) {
                   verificationStatus: "approved",
                   approvedByUserId: actor.id,
                   approvedAt: nowIso,
+                  ...linkedPkgOrder ? {
+                    activePackageId: linkedPkgOrder.packageId,
+                    activePackageOrderId: linkedPkgOrder.id,
+                    packageNameSnapshot: linkedPkgOrder.packageNameSnapshot,
+                    packageExpiresAt: computedExpiresAt
+                  } : {},
                   updatedAt: nowIso
                 }).where(eq6(partnerProfiles.id, existingPartner[0].id));
               } else {
@@ -12986,11 +13396,15 @@ function registerStage2Routes(app) {
                   verificationStatus: "approved",
                   isPublicListed: false,
                   approvedByUserId: actor.id,
-                  approvedAt: nowIso
+                  approvedAt: nowIso,
+                  activePackageId: linkedPkgOrder?.packageId ?? null,
+                  activePackageOrderId: linkedPkgOrder?.id ?? null,
+                  packageNameSnapshot: linkedPkgOrder?.packageNameSnapshot ?? null,
+                  packageExpiresAt: computedExpiresAt
                 });
               }
               if (tierCode === "reseller") {
-                await ensureResellerWarehouse(tx, {
+                const wh = await ensureResellerWarehouse(tx, {
                   id: provisionedPartnerId,
                   partnerCode: provisionedPartnerCode,
                   businessName: application.companyOrStoreName,
@@ -12999,6 +13413,9 @@ function registerStage2Routes(app) {
                   cityProvince: application.cityProvince,
                   publicAddress: provisionedPublicAddress
                 });
+                if (linkedPkgOrder) {
+                  await tx.update(resellerPackageOrders).set({ targetResellerWarehouseId: wh.id, updatedAt: nowIso }).where(eq6(resellerPackageOrders.id, linkedPkgOrder.id));
+                }
               }
             }
           }
@@ -23567,6 +23984,8 @@ function registerResellerHybridRoutes(app) {
           (sum, o) => sum + Number(o.totalAmount ?? 0),
           0
         );
+        const pkgOrders = await db.select().from(resellerPackageOrders).where(eq14(resellerPackageOrders.userId, ctx.userId)).orderBy(desc13(resellerPackageOrders.createdAt)).limit(1);
+        const latestPkgOrder = pkgOrders[0] ?? null;
         return res.json({
           metrics: {
             totalSalesAmount,
@@ -23586,6 +24005,15 @@ function registerResellerHybridRoutes(app) {
               )
             ).length
           },
+          packageOverview: {
+            packageName: req.authUser?.partnerProfile?.packageNameSnapshot ?? latestPkgOrder?.packageNameSnapshot ?? null,
+            packageOrderNumber: latestPkgOrder?.orderNumber ?? null,
+            packagePaymentStatus: latestPkgOrder?.paymentStatus ?? null,
+            packageFulfillmentStatus: latestPkgOrder?.fulfillmentStatus ?? null,
+            registeredAt: req.authUser?.partnerProfile?.approvedAt ?? req.authUser?.createdAt ?? null,
+            packageExpiresAt: req.authUser?.partnerProfile?.packageExpiresAt ?? null,
+            verificationStatus: req.authUser?.partnerProfile?.verificationStatus ?? "approved"
+          },
           commissionPolicyActive: activePolicies.length > 0,
           resellerWarehouse: {
             id: ctx.resellerWarehouseId,
@@ -23596,6 +24024,56 @@ function registerResellerHybridRoutes(app) {
       } catch (err) {
         return res.status(500).json({
           message: err instanceof Error ? err.message : "Unable to load reseller dashboard."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/reseller/sales-report",
+    requireApprovedReseller,
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.resellerCtx;
+      const modeFilter = String(req.query.mode ?? "all").trim();
+      try {
+        const allOrders = await db.select().from(orders).where(eq14(orders.resellerPartnerId, ctx.partnerId)).orderBy(desc13(orders.createdAt));
+        const validOrders = allOrders.filter(
+          (o) => o.orderStatus !== "cancelled" && (modeFilter === "all" ? true : o.fulfillmentMode === modeFilter)
+        );
+        const orderIds = validOrders.map((o) => o.id);
+        const itemRows = orderIds.length > 0 ? await db.select().from(orderItems).where(inArray12(orderItems.orderId, orderIds)) : [];
+        let ownStockRevenue = 0;
+        let ownStockUnits = 0;
+        let dropshipRevenue = 0;
+        let dropshipUnits = 0;
+        let grossProfitTotal = 0;
+        for (const it of itemRows) {
+          if (it.fulfillmentSourceType === "reseller_own_stock") {
+            ownStockRevenue += it.lineTotalAmount;
+            ownStockUnits += it.quantity;
+          } else {
+            dropshipRevenue += it.lineTotalAmount;
+            dropshipUnits += it.quantity;
+          }
+          grossProfitTotal += it.estimatedGrossProfit ?? 0;
+        }
+        return res.json({
+          ok: true,
+          summary: {
+            ordersCount: validOrders.length,
+            totalRevenue: validOrders.reduce((s, o) => s + o.totalAmount, 0),
+            ownStockRevenue,
+            ownStockUnits,
+            dropshipRevenue,
+            dropshipUnits,
+            estimatedGrossProfit: grossProfitTotal
+          },
+          orders: validOrders.slice(0, 50)
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memuat laporan penjualan reseller."
         });
       }
     }
@@ -25248,6 +25726,2059 @@ function registerResellerHybridRoutes(app) {
   );
 }
 
+// src/server/resellerPackageRoutes.ts
+import crypto20 from "node:crypto";
+import { and as and13, asc as asc9, desc as desc14, eq as eq15, inArray as inArray13, sql as sql11 } from "drizzle-orm";
+
+// src/shared/resellerPackages.ts
+var PACKAGE_PAYMENT_STATUSES = [
+  "UNPAID",
+  "PENDING",
+  "PAID",
+  "FAILED",
+  "EXPIRED",
+  "REFUND_PENDING",
+  "REFUNDED"
+];
+var BANNED_INCOME_PROMISE_PATTERNS = [
+  { label: "Pasti untung", regex: /\bpasti\s+untung\b/i },
+  { label: "Penghasilan tetap", regex: /\bpenghasilan\s+tetap\b/i },
+  { label: "Balik modal dijamin", regex: /\bbalik\s+modal\s+dijamin\b/i },
+  { label: "Pendapatan pasif terjamin", regex: /\bpendapatan\s+pasif\s+terjamin\b/i },
+  { label: "Dijamin untung", regex: /\bdijamin\s+(untung|kaya|balik\s+modal)\b/i },
+  { label: "Guaranteed income/profit", regex: /\bguaranteed\s+(income|profit|return|passive)\b/i }
+];
+function validateCopyHasNoBannedClaims(text2) {
+  const source = String(text2 ?? "");
+  if (!source.trim()) {
+    return { valid: true, matchedClaims: [] };
+  }
+  const matchedClaims = [];
+  for (const rule of BANNED_INCOME_PROMISE_PATTERNS) {
+    if (rule.regex.test(source)) {
+      matchedClaims.push(rule.label);
+    }
+  }
+  return {
+    valid: matchedClaims.length === 0,
+    matchedClaims
+  };
+}
+function toSafeNonNegInt(val) {
+  if (val === null || val === void 0 || !Number.isFinite(Number(val))) return null;
+  const n = Math.round(Number(val));
+  return n >= 0 ? n : null;
+}
+function computeResellerPackagePricingBreakdown(input) {
+  const hppTotalAmount = toSafeNonNegInt(input.hppTotalAmount);
+  if (hppTotalAmount === null || hppTotalAmount <= 0) {
+    return null;
+  }
+  const packagingCostAmount = toSafeNonNegInt(input.packagingCostAmount) ?? 0;
+  const preparationCostAmount = toSafeNonNegInt(input.preparationCostAmount) ?? 0;
+  const paymentFeeAmount = toSafeNonNegInt(input.paymentFeeAmount) ?? 0;
+  const shippingCostAmount = toSafeNonNegInt(input.shippingCostAmount) ?? 0;
+  const reserveCostAmount = toSafeNonNegInt(input.reserveCostAmount) ?? 0;
+  const configuredPrice = toSafeNonNegInt(input.packagePriceAmount);
+  const nonHppCostAmount = packagingCostAmount + preparationCostAmount + paymentFeeAmount + shippingCostAmount + reserveCostAmount;
+  const baseCostFloorAmount = hppTotalAmount + nonHppCostAmount;
+  let marginAmount = toSafeNonNegInt(input.marginAmount) ?? 0;
+  if (configuredPrice !== null) {
+    marginAmount = Math.max(0, configuredPrice - baseCostFloorAmount);
+  }
+  const computedPackagePriceAmount = baseCostFloorAmount + marginAmount;
+  const effectivePackagePrice = configuredPrice ?? computedPackagePriceAmount;
+  const packageFeeAmount = Math.max(
+    0,
+    effectivePackagePrice - hppTotalAmount - shippingCostAmount - paymentFeeAmount
+  );
+  return {
+    hppTotalAmount,
+    packagingCostAmount,
+    preparationCostAmount,
+    paymentFeeAmount,
+    shippingCostAmount,
+    reserveCostAmount,
+    nonHppCostAmount,
+    baseCostFloorAmount,
+    marginAmount,
+    computedPackagePriceAmount,
+    configuredPackagePriceAmount: configuredPrice,
+    packageFeeAmount,
+    productValueAmount: hppTotalAmount,
+    shippingCostSeparatelyAmount: shippingCostAmount,
+    otherTransactionFeesAmount: paymentFeeAmount,
+    totalCheckoutAmount: effectivePackagePrice
+  };
+}
+function validateResellerPackageDraft(input) {
+  const errors = [];
+  const warnings = [];
+  if (!String(input.name ?? "").trim()) {
+    errors.push("Nama paket wajib diisi.");
+  }
+  const copyFields = [input.name, input.description, input.benefitsText, input.termsText];
+  for (const field of copyFields) {
+    const check = validateCopyHasNoBannedClaims(field);
+    if (!check.valid) {
+      errors.push(
+        `Teks paket mengandung klaim penghasilan terlarang (${check.matchedClaims.join(", ")}). Gunakan bahasa bisnis yang transparan.`
+      );
+      break;
+    }
+  }
+  if (!String(input.sourceWarehouseId ?? "").trim()) {
+    errors.push("Gudang sumber stok paket wajib dipilih.");
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    errors.push("Paket reseller wajib memiliki minimal 1 produk fisik.");
+  } else {
+    const seenKeys = /* @__PURE__ */ new Set();
+    for (const item of input.items) {
+      if (!String(item.productId ?? "").trim()) {
+        errors.push("Setiap item komposisi paket harus terhubung ke produk fisik yang valid.");
+      }
+      const qty = Number(item.quantity);
+      if (!Number.isInteger(qty) || qty <= 0) {
+        errors.push("Jumlah setiap produk dalam paket minimal 1 unit.");
+      }
+      const dupKey = `${item.productId}::${item.variantId || "__BASE__"}`;
+      if (seenKeys.has(dupKey)) {
+        errors.push("Terdapat duplikasi produk/varian dalam komposisi paket.");
+      }
+      seenKeys.add(dupKey);
+      if (item.availableStock !== void 0 && item.availableStock !== null) {
+        if (Number(item.availableStock) < qty) {
+          errors.push(
+            `Stok gudang untuk ${item.productNameSnapshot || item.productId} tidak mencukupi (tersedia ${item.availableStock}, butuh ${qty}).`
+          );
+        }
+      }
+    }
+  }
+  const breakdown = computeResellerPackagePricingBreakdown({
+    hppTotalAmount: input.hppTotalAmount,
+    packagingCostAmount: input.packagingCostAmount,
+    preparationCostAmount: input.preparationCostAmount,
+    paymentFeeAmount: input.paymentFeeAmount,
+    shippingCostAmount: input.shippingCostAmount,
+    reserveCostAmount: input.reserveCostAmount,
+    marginAmount: input.marginAmount,
+    packagePriceAmount: input.packagePriceAmount
+  });
+  if (!breakdown) {
+    errors.push("HPP total produk paket wajib diisi oleh admin dengan nilai positif sebelum paket dapat diaktifkan.");
+  } else {
+    const configuredPrice = toSafeNonNegInt(input.packagePriceAmount);
+    if (configuredPrice === null || configuredPrice <= 0) {
+      errors.push("Harga final paket wajib diisi oleh admin.");
+    } else if (configuredPrice < breakdown.baseCostFloorAmount) {
+      errors.push(
+        `Harga paket (${configuredPrice}) tidak boleh lebih rendah dari total HPP + biaya operasional (${breakdown.baseCostFloorAmount}).`
+      );
+    }
+  }
+  if (input.maxPurchasesPerUser !== void 0 && Number(input.maxPurchasesPerUser) < 1) {
+    errors.push("Batas pembelian per pengguna minimal 1.");
+  }
+  if (input.validityDays !== void 0 && input.validityDays !== null && Number(input.validityDays) < 1) {
+    errors.push("Masa berlaku paket (hari) harus >= 1 hari atau dikosongkan.");
+  }
+  if (!String(input.description ?? "").trim()) {
+    warnings.push("Deskripsi paket belum diisi.");
+  }
+  const readyForPurchase = errors.length === 0 && Boolean(input.isActive) && Boolean(input.isPublished);
+  return {
+    valid: errors.length === 0,
+    readyForPurchase,
+    errors,
+    warnings,
+    breakdown
+  };
+}
+function isPackagePurchasable(pkg) {
+  if (!pkg.isActive || !pkg.isPublished) return false;
+  const check = validateResellerPackageDraft({
+    name: "Check",
+    sourceWarehouseId: pkg.sourceWarehouseId ?? "",
+    hppTotalAmount: pkg.hppTotalAmount,
+    packagingCostAmount: pkg.packagingCostAmount ?? 0,
+    preparationCostAmount: pkg.preparationCostAmount ?? 0,
+    paymentFeeAmount: pkg.paymentFeeAmount ?? 0,
+    shippingCostAmount: pkg.shippingCostAmount ?? 0,
+    reserveCostAmount: pkg.reserveCostAmount ?? 0,
+    marginAmount: pkg.marginAmount ?? 0,
+    packagePriceAmount: pkg.packagePriceAmount,
+    isActive: pkg.isActive,
+    isPublished: pkg.isPublished,
+    items: pkg.items
+  });
+  return check.readyForPurchase;
+}
+function derivePartnershipLifecycleStatus(params) {
+  const v = String(params.verificationStatus ?? "").toLowerCase();
+  const app = String(params.applicationStatus ?? "").toLowerCase();
+  const pay = String(params.paymentStatus ?? "").toUpperCase();
+  const hasPaidAmount = Number(params.packageTotalAmount ?? 0) > 0;
+  if (v === "terminated" || app === "terminated") return "TERMINATED";
+  if (v === "suspended" || app === "suspended") return "SUSPENDED";
+  if (v === "approved" && params.roleCode === "reseller") return "ACTIVE";
+  if (app === "approved" && v === "approved") return "APPROVED";
+  if (app === "rejected" || v === "rejected") return "REJECTED";
+  if (app === "revision_required") return "REVISION_REQUIRED";
+  if (hasPaidAmount && (pay === "UNPAID" || pay === "FAILED" || pay === "EXPIRED")) {
+    return "PAYMENT_PENDING";
+  }
+  if (app === "under_review" || app === "pending_review") return "UNDER_REVIEW";
+  if (app) return "APPLICATION_SUBMITTED";
+  return "CUSTOMER";
+}
+
+// src/server/resellerPackageRoutes.ts
+function parseIntOrNull(val) {
+  if (val === null || val === void 0 || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(n) : NaN;
+}
+function parseIntOrZero(val) {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+function generatePkgOrderNumber() {
+  const d = /* @__PURE__ */ new Date();
+  const stamp = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(
+    d.getUTCDate()
+  ).padStart(2, "0")}`;
+  const rnd = crypto20.randomBytes(3).toString("hex").toUpperCase();
+  return `PKG-${stamp}-${rnd}`;
+}
+function generatePkgPaymentRef() {
+  const rnd = crypto20.randomBytes(4).toString("hex").toUpperCase();
+  return `PKGPAY-${Date.now().toString(36).toUpperCase()}-${rnd}`;
+}
+function normalizePkgCode(raw) {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
+}
+function safeJsonParse(raw, fallback) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+async function loadEnrichedPackages(db, options) {
+  const [pkgRows, pkgItems, whRows, balRows, orderRows, prodRows, varRows, priceRows] = await Promise.all([
+    db.select().from(resellerPackages).orderBy(asc9(resellerPackages.sortOrder), asc9(resellerPackages.name)),
+    db.select().from(resellerPackageItems),
+    db.select().from(warehouses),
+    db.select().from(inventoryBalances),
+    db.select({
+      id: resellerPackageOrders.id,
+      packageId: resellerPackageOrders.packageId,
+      paymentStatus: resellerPackageOrders.paymentStatus,
+      totalAmountSnapshot: resellerPackageOrders.totalAmountSnapshot
+    }).from(resellerPackageOrders),
+    db.select({ id: products.id, name: products.name, sku: products.sku, priceAmount: products.priceAmount }).from(products),
+    db.select().from(productVariants),
+    db.select().from(productPrices).where(eq15(productPrices.isActive, true))
+  ]);
+  const whMap = new Map(whRows.map((w) => [w.id, w]));
+  const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+  const varMap = new Map(varRows.map((v) => [v.id, v]));
+  const availMap = /* @__PURE__ */ new Map();
+  for (const b of balRows) {
+    availMap.set(`${b.warehouseId}::${b.productId}::${b.variantKey}`, b.quantityAvailable);
+  }
+  const retailPriceByProd = /* @__PURE__ */ new Map();
+  for (const pr of priceRows) {
+    if (pr.priceType === "retail" && pr.amount > 0) {
+      retailPriceByProd.set(pr.productId, pr.amount);
+    }
+  }
+  const itemsByPkg = /* @__PURE__ */ new Map();
+  for (const it of pkgItems) {
+    const list = itemsByPkg.get(it.packageId) ?? [];
+    list.push(it);
+    itemsByPkg.set(it.packageId, list);
+  }
+  const statsByPkg = /* @__PURE__ */ new Map();
+  for (const ord of orderRows) {
+    const entry = statsByPkg.get(ord.packageId) ?? {
+      buyersCount: 0,
+      paidOrdersCount: 0,
+      totalRevenue: 0
+    };
+    entry.buyersCount += 1;
+    if (ord.paymentStatus === "PAID") {
+      entry.paidOrdersCount += 1;
+      entry.totalRevenue += ord.totalAmountSnapshot;
+    }
+    statsByPkg.set(ord.packageId, entry);
+  }
+  const enriched = pkgRows.map((pkg) => {
+    const whId = pkg.sourceWarehouseId || "wh-main-central";
+    const rawItems = itemsByPkg.get(pkg.id) ?? [];
+    const hydratedItems = rawItems.map((it) => {
+      const prod = prodMap.get(it.productId);
+      const variant = it.variantId ? varMap.get(it.variantId) : null;
+      const vKey = it.variantKey || (it.variantId ? it.variantId : "__BASE__");
+      const availableStock = availMap.get(`${whId}::${it.productId}::${vKey}`) ?? 0;
+      const retailRef = it.unitRetailPriceSnapshot ?? retailPriceByProd.get(it.productId) ?? prod?.priceAmount ?? null;
+      return {
+        id: it.id,
+        productId: it.productId,
+        variantId: it.variantId,
+        variantKey: vKey,
+        quantity: it.quantity,
+        productNameSnapshot: prod?.name || it.productNameSnapshot || it.productId,
+        variantNameSnapshot: variant?.variantName || it.variantNameSnapshot || null,
+        skuSnapshot: variant?.sku || prod?.sku || it.skuSnapshot || null,
+        unitHppSnapshot: it.unitHppSnapshot ?? null,
+        unitRetailPriceSnapshot: retailRef,
+        availableStock
+      };
+    });
+    const validation = validateResellerPackageDraft({
+      code: pkg.code,
+      name: pkg.name,
+      description: pkg.description,
+      imageUrl: pkg.imageUrl,
+      isActive: Boolean(pkg.isActive),
+      isPublished: Boolean(pkg.isPublished),
+      isMandatory: Boolean(pkg.isMandatory),
+      maxPurchasesPerUser: pkg.maxPurchasesPerUser,
+      shippingRule: pkg.shippingRule,
+      isRenewable: Boolean(pkg.isRenewable),
+      validityDays: pkg.validityDays,
+      sourceWarehouseId: pkg.sourceWarehouseId,
+      benefitsText: pkg.benefitsText,
+      termsText: pkg.termsText,
+      hppTotalAmount: pkg.hppTotalAmount,
+      packagingCostAmount: pkg.packagingCostAmount,
+      preparationCostAmount: pkg.preparationCostAmount,
+      paymentFeeAmount: pkg.paymentFeeAmount,
+      shippingCostAmount: pkg.shippingCostAmount,
+      reserveCostAmount: pkg.reserveCostAmount,
+      marginAmount: pkg.marginAmount,
+      packagePriceAmount: pkg.packagePriceAmount,
+      items: hydratedItems
+    });
+    const purchasable = isPackagePurchasable({
+      isActive: Boolean(pkg.isActive),
+      isPublished: Boolean(pkg.isPublished),
+      hppTotalAmount: pkg.hppTotalAmount,
+      packagePriceAmount: pkg.packagePriceAmount,
+      packagingCostAmount: pkg.packagingCostAmount,
+      preparationCostAmount: pkg.preparationCostAmount,
+      paymentFeeAmount: pkg.paymentFeeAmount,
+      shippingCostAmount: pkg.shippingCostAmount,
+      reserveCostAmount: pkg.reserveCostAmount,
+      marginAmount: pkg.marginAmount,
+      sourceWarehouseId: pkg.sourceWarehouseId,
+      items: hydratedItems
+    });
+    const wh = pkg.sourceWarehouseId ? whMap.get(pkg.sourceWarehouseId) : null;
+    const stats = statsByPkg.get(pkg.id) ?? {
+      buyersCount: 0,
+      paidOrdersCount: 0,
+      totalRevenue: 0
+    };
+    return {
+      ...pkg,
+      isActive: Boolean(pkg.isActive),
+      isPublished: Boolean(pkg.isPublished),
+      isMandatory: Boolean(pkg.isMandatory),
+      isRenewable: Boolean(pkg.isRenewable),
+      sourceWarehouseName: wh?.name ?? pkg.sourceWarehouseId ?? null,
+      items: hydratedItems,
+      totalUnits: hydratedItems.reduce((sum, i) => sum + i.quantity, 0),
+      breakdown: validation.breakdown,
+      validation: {
+        valid: validation.valid,
+        readyForPurchase: purchasable,
+        errors: validation.errors,
+        warnings: validation.warnings
+      },
+      purchasable,
+      stats
+    };
+  });
+  if (options?.onlyPurchasable) {
+    return enriched.filter((p) => p.purchasable);
+  }
+  return enriched;
+}
+async function applyPackagePaymentTransition(params) {
+  const { db, packageOrderId, paymentId, nextStatus, actorUserId } = params;
+  const [orderRows, payRows] = await Promise.all([
+    db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.id, packageOrderId)).limit(1),
+    db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.id, paymentId)).limit(1)
+  ]);
+  if (orderRows.length === 0 || payRows.length === 0) {
+    return { ok: false, status: 404, message: "Pesanan atau tagihan paket reseller tidak ditemukan." };
+  }
+  const order = orderRows[0];
+  const payment = payRows[0];
+  if (payment.status === nextStatus && order.paymentStatus === nextStatus) {
+    return {
+      ok: true,
+      status: 200,
+      idempotentReplay: true,
+      message: `Status pembayaran paket ${order.orderNumber} sudah berada pada status ${nextStatus}.`
+    };
+  }
+  if (nextStatus === "PAID" && params.amountPaid !== void 0 && params.amountPaid < payment.amountExpected) {
+    return {
+      ok: false,
+      status: 400,
+      message: `Nominal pembayaran (${params.amountPaid}) lebih kecil dari total tagihan paket (${payment.amountExpected}).`
+    };
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const isReleasingStatus = ["FAILED", "EXPIRED", "REFUNDED"].includes(nextStatus);
+  const srcOwner = await getWarehouseOwnerMeta(db, order.sourceWarehouseId);
+  await db.transaction(async (tx) => {
+    const activeReservations = await tx.select().from(resellerPackageStockReservations).where(
+      and13(
+        eq15(resellerPackageStockReservations.packageOrderId, order.id),
+        eq15(resellerPackageStockReservations.status, "active")
+      )
+    );
+    if (nextStatus === "PAID") {
+      for (const r of activeReservations) {
+        await upsertBalanceAndSyncLegacyStock(tx, {
+          productId: r.productId,
+          variantId: r.variantId,
+          warehouseId: r.warehouseId,
+          reservedDelta: -r.quantityReserved
+        });
+      }
+      if (activeReservations.length > 0) {
+        await tx.update(resellerPackageStockReservations).set({ status: "committed", updatedAt: nowIso }).where(
+          and13(
+            eq15(resellerPackageStockReservations.packageOrderId, order.id),
+            eq15(resellerPackageStockReservations.status, "active")
+          )
+        );
+      }
+      await tx.update(resellerPackagePayments).set({
+        status: "PAID",
+        amountPaid: params.amountPaid ?? payment.amountExpected,
+        externalTransactionId: params.externalTransactionId ?? payment.externalTransactionId,
+        providerPayloadJson: params.providerPayload ? JSON.stringify(params.providerPayload) : payment.providerPayloadJson,
+        verifiedByUserId: actorUserId,
+        verifiedAt: nowIso,
+        notes: params.notes ?? payment.notes,
+        updatedAt: nowIso
+      }).where(eq15(resellerPackagePayments.id, payment.id));
+      await tx.update(resellerPackageOrders).set({
+        paymentStatus: "PAID",
+        fulfillmentStatus: order.fulfillmentStatus === "DISPATCHED" || order.fulfillmentStatus === "RECEIVED" ? order.fulfillmentStatus : "READY_FOR_DISPATCH",
+        paidAt: order.paidAt || nowIso,
+        updatedAt: nowIso
+      }).where(eq15(resellerPackageOrders.id, order.id));
+      if (order.applicationId) {
+        const appRows = await tx.select({ reviewStatus: partnerApplications.reviewStatus }).from(partnerApplications).where(eq15(partnerApplications.id, order.applicationId)).limit(1);
+        if (appRows.length > 0 && ["pending_review", "application_submitted", "revision_required"].includes(
+          appRows[0].reviewStatus
+        )) {
+          await tx.update(partnerApplications).set({ reviewStatus: "under_review" }).where(eq15(partnerApplications.id, order.applicationId));
+          await tx.insert(partnerApprovalHistory).values({
+            id: crypto20.randomUUID(),
+            applicationId: order.applicationId,
+            fromStatus: appRows[0].reviewStatus,
+            toStatus: "under_review",
+            decisionReason: `Pembayaran paket ${order.orderNumber} terverifikasi (PAID). Menunggu persetujuan admin.`,
+            actorUserId
+          });
+        }
+      }
+    } else if (isReleasingStatus) {
+      for (const r of activeReservations) {
+        const snap = await upsertBalanceAndSyncLegacyStock(tx, {
+          productId: r.productId,
+          variantId: r.variantId,
+          warehouseId: r.warehouseId,
+          availableDelta: r.quantityReserved,
+          reservedDelta: -r.quantityReserved
+        });
+        await tx.insert(inventoryMovements).values({
+          id: crypto20.randomUUID(),
+          productId: r.productId,
+          variantId: r.variantId,
+          warehouseId: r.warehouseId,
+          movementType: "adjustment_increase",
+          quantityDelta: r.quantityReserved,
+          quantityBefore: snap.beforeAvailable,
+          quantityAfter: snap.afterAvailable,
+          referenceType: "reseller_package_order",
+          referenceId: order.id,
+          stockOwnerType: srcOwner.stockOwnerType,
+          stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+          reason: `Reservasi stok paket ${order.orderNumber} dilepas (${nextStatus})`,
+          actorUserId
+        });
+      }
+      if (activeReservations.length > 0) {
+        await tx.update(resellerPackageStockReservations).set({ status: "released", updatedAt: nowIso }).where(
+          and13(
+            eq15(resellerPackageStockReservations.packageOrderId, order.id),
+            eq15(resellerPackageStockReservations.status, "active")
+          )
+        );
+      }
+      await tx.update(resellerPackagePayments).set({
+        status: nextStatus,
+        verifiedByUserId: actorUserId,
+        verifiedAt: nowIso,
+        notes: params.notes ?? payment.notes,
+        providerPayloadJson: params.providerPayload ? JSON.stringify(params.providerPayload) : payment.providerPayloadJson,
+        updatedAt: nowIso
+      }).where(eq15(resellerPackagePayments.id, payment.id));
+      await tx.update(resellerPackageOrders).set({
+        paymentStatus: nextStatus,
+        fulfillmentStatus: nextStatus === "REFUNDED" ? "REFUNDED" : "CANCELLED",
+        cancelledAt: nowIso,
+        updatedAt: nowIso
+      }).where(eq15(resellerPackageOrders.id, order.id));
+    } else {
+      await tx.update(resellerPackagePayments).set({
+        status: nextStatus,
+        notes: params.notes ?? payment.notes,
+        updatedAt: nowIso
+      }).where(eq15(resellerPackagePayments.id, payment.id));
+      await tx.update(resellerPackageOrders).set({
+        paymentStatus: nextStatus,
+        updatedAt: nowIso
+      }).where(eq15(resellerPackageOrders.id, order.id));
+    }
+  });
+  await writeAuditLog(
+    db,
+    actorUserId,
+    `reseller_package_payment_${nextStatus.toLowerCase()}`,
+    "reseller_package_payments",
+    payment.id,
+    {
+      packageOrderId: order.id,
+      orderNumber: order.orderNumber,
+      fromStatus: payment.status,
+      toStatus: nextStatus,
+      amountExpected: payment.amountExpected,
+      amountPaid: params.amountPaid ?? payment.amountPaid,
+      notes: params.notes ?? null
+    }
+  );
+  await createAndQueueBusinessNotification(db, {
+    recipientUserId: order.userId,
+    category: "payment",
+    messageGroup: "transactional",
+    notificationType: `reseller_package_payment_${nextStatus.toLowerCase()}`,
+    title: nextStatus === "PAID" ? `Pembayaran Paket ${order.orderNumber} Terverifikasi` : `Status Pembayaran Paket ${order.orderNumber}: ${nextStatus}`,
+    message: nextStatus === "PAID" ? `Pembayaran paket "${order.packageNameSnapshot}" telah diverifikasi. Pengajuan reseller Anda masuk tahap peninjauan admin.` : `Status pembayaran paket "${order.packageNameSnapshot}" diperbarui menjadi ${nextStatus}.`,
+    relatedEntityType: "reseller_package_orders",
+    relatedRecordId: order.id,
+    priority: nextStatus === "PAID" || nextStatus === "FAILED" ? "high" : "normal"
+  });
+  return {
+    ok: true,
+    status: 200,
+    message: `Status pembayaran paket ${order.orderNumber} diperbarui menjadi ${nextStatus}.`
+  };
+}
+function registerResellerPackageRoutes(app) {
+  app.get("/api/reseller-packages", async (req, res) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.json({ configured: false, items: [], message: config.message });
+    }
+    try {
+      const sessionUser = await resolveSessionUser(req).catch(() => null);
+      const purchasablePackages = await loadEnrichedPackages(db, { onlyPurchasable: true });
+      const userOrderCounts = /* @__PURE__ */ new Map();
+      if (sessionUser) {
+        const myOrders = await db.select({
+          packageId: resellerPackageOrders.packageId,
+          paymentStatus: resellerPackageOrders.paymentStatus
+        }).from(resellerPackageOrders).where(eq15(resellerPackageOrders.userId, sessionUser.id));
+        for (const o of myOrders) {
+          if (!["FAILED", "EXPIRED", "REFUNDED"].includes(o.paymentStatus)) {
+            userOrderCounts.set(o.packageId, (userOrderCounts.get(o.packageId) ?? 0) + 1);
+          }
+        }
+      }
+      return res.json({
+        configured: true,
+        items: purchasablePackages.map((pkg) => ({
+          id: pkg.id,
+          code: pkg.code,
+          name: pkg.name,
+          description: pkg.description,
+          imageUrl: pkg.imageUrl,
+          isMandatory: pkg.isMandatory,
+          maxPurchasesPerUser: pkg.maxPurchasesPerUser,
+          shippingRule: pkg.shippingRule,
+          isRenewable: pkg.isRenewable,
+          validityDays: pkg.validityDays,
+          sourceWarehouseId: pkg.sourceWarehouseId,
+          sourceWarehouseName: pkg.sourceWarehouseName,
+          currency: pkg.currency,
+          benefitsText: pkg.benefitsText,
+          termsText: pkg.termsText,
+          totalUnits: pkg.totalUnits,
+          items: pkg.items,
+          breakdown: pkg.breakdown,
+          myPurchaseCount: userOrderCounts.get(pkg.id) ?? 0
+        }))
+      });
+    } catch (err) {
+      return res.status(500).json({
+        configured: true,
+        items: [],
+        message: err instanceof Error ? err.message : "Gagal memuat paket reseller."
+      });
+    }
+  });
+  app.get("/api/reseller-packages/my-status", requireAuth, async (req, res) => {
+    const db = getDb();
+    const user = req.authUser;
+    try {
+      const [apps, pkgOrders, pkgPayments] = await Promise.all([
+        db.select().from(partnerApplications).where(eq15(partnerApplications.userId, user.id)).orderBy(desc14(partnerApplications.createdAt)),
+        db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.userId, user.id)).orderBy(desc14(resellerPackageOrders.createdAt)),
+        db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.userId, user.id)).orderBy(desc14(resellerPackagePayments.createdAt))
+      ]);
+      const appIds = apps.map((a) => a.id);
+      const historyRows = appIds.length > 0 ? await db.select().from(partnerApprovalHistory).where(inArray13(partnerApprovalHistory.applicationId, appIds)).orderBy(asc9(partnerApprovalHistory.createdAt)) : [];
+      const historyByApp = /* @__PURE__ */ new Map();
+      for (const h of historyRows) {
+        const list = historyByApp.get(h.applicationId) ?? [];
+        list.push(h);
+        historyByApp.set(h.applicationId, list);
+      }
+      const paymentsByOrder = /* @__PURE__ */ new Map();
+      for (const p of pkgPayments) {
+        if (!paymentsByOrder.has(p.packageOrderId)) {
+          paymentsByOrder.set(p.packageOrderId, p);
+        }
+      }
+      const latestApp = apps[0] ?? null;
+      const latestOrder = pkgOrders[0] ?? null;
+      const lifecycleStatus = derivePartnershipLifecycleStatus({
+        roleCode: user.roleCode,
+        verificationStatus: user.partnerProfile?.verificationStatus ?? null,
+        applicationStatus: latestApp?.reviewStatus ?? null,
+        paymentStatus: latestOrder?.paymentStatus ?? null,
+        packageTotalAmount: latestOrder?.totalAmountSnapshot ?? null
+      });
+      return res.json({
+        ok: true,
+        memberId: user.memberId,
+        roleCode: user.roleCode,
+        lifecycleStatus,
+        applications: apps.map((a) => ({
+          ...a,
+          history: historyByApp.get(a.id) ?? []
+        })),
+        packageOrders: pkgOrders.map((o) => ({
+          ...o,
+          items: safeJsonParse(o.itemsSnapshotJson, []),
+          shippingAddress: safeJsonParse(o.shippingAddressJson, null),
+          payment: paymentsByOrder.get(o.id) ?? null
+        }))
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat status pendaftaran reseller."
+      });
+    }
+  });
+  app.post(
+    "/api/reseller/register-application",
+    requireSameOriginForCookieMutation,
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      if (isAdminRole(user.roleCode)) {
+        return res.status(403).json({
+          ok: false,
+          message: "Akun administrator tidak dapat mendaftar sebagai reseller menggunakan akun staf."
+        });
+      }
+      const packageId = String(req.body?.packageId ?? "").trim();
+      const companyOrStoreName = String(req.body?.companyOrStoreName ?? "").trim();
+      const applicantName = String(req.body?.applicantName ?? user.fullName ?? "").trim();
+      const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? user.phoneWhatsapp ?? "").trim();
+      const cityProvince = String(req.body?.cityProvince ?? "").trim();
+      const district = String(req.body?.district ?? "").trim() || null;
+      const streetAddress = String(req.body?.streetAddress ?? "").trim();
+      const postalCode = String(req.body?.postalCode ?? "").trim() || null;
+      const businessSummary = String(req.body?.businessSummary ?? "").trim();
+      const paymentMethod = String(req.body?.paymentMethod ?? "bank_transfer").trim() || "bank_transfer";
+      const acceptedTerms = Boolean(req.body?.acceptedTerms);
+      const idempotencyKey = String(req.body?.idempotencyKey ?? "").trim() || `rslreg-${user.id}-${packageId}-${crypto20.randomUUID()}`;
+      if (!packageId) {
+        return res.status(400).json({ ok: false, message: "Pilih paket reseller terlebih dahulu." });
+      }
+      if (!acceptedTerms) {
+        return res.status(400).json({
+          ok: false,
+          message: "Anda wajib menyetujui Syarat & Ketentuan Kemitraan Reseller DGOINKS."
+        });
+      }
+      if (companyOrStoreName.length < 2 || applicantName.length < 2 || phoneWhatsapp.length < 8) {
+        return res.status(400).json({
+          ok: false,
+          message: "Nama lengkap, nama toko/usaha, dan nomor WhatsApp aktif wajib diisi."
+        });
+      }
+      if (cityProvince.length < 3 || streetAddress.length < 6) {
+        return res.status(400).json({
+          ok: false,
+          message: "Kota/provinsi dan alamat lengkap pengiriman paket wajib diisi."
+        });
+      }
+      if (businessSummary.length < 10) {
+        return res.status(400).json({
+          ok: false,
+          message: "Isi ringkasan rencana pemasaran / saluran penjualan minimal 10 karakter."
+        });
+      }
+      try {
+        const existingOrderRows = await db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.idempotencyKey, idempotencyKey)).limit(1);
+        if (existingOrderRows.length > 0) {
+          const existingOrder = existingOrderRows[0];
+          if (existingOrder.userId !== user.id) {
+            return res.status(409).json({ ok: false, message: "Idempotency key conflict." });
+          }
+          const payRows = await db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.packageOrderId, existingOrder.id)).limit(1);
+          return res.status(200).json({
+            ok: true,
+            idempotentReplay: true,
+            order: existingOrder,
+            payment: payRows[0] ?? null,
+            applicationId: existingOrder.applicationId,
+            message: `Pengajuan & pesanan paket ${existingOrder.orderNumber} sudah tercatat.`
+          });
+        }
+        const existingPendingApps = await db.select().from(partnerApplications).where(
+          and13(
+            eq15(partnerApplications.userId, user.id),
+            eq15(partnerApplications.partnershipTier, "reseller")
+          )
+        );
+        const hasOpenPending = existingPendingApps.some(
+          (a) => ["application_submitted", "pending_review", "under_review", "revision_required"].includes(
+            a.reviewStatus
+          )
+        );
+        if (hasOpenPending && user.roleCode === "customer_member") {
+          return res.status(409).json({
+            ok: false,
+            message: "Akun Anda sudah memiliki pengajuan reseller yang sedang diproses. Pantau status pada panel kemitraan Anda."
+          });
+        }
+        const purchasable = await loadEnrichedPackages(db, { onlyPurchasable: false });
+        const pkg = purchasable.find((p) => p.id === packageId);
+        if (!pkg) {
+          return res.status(404).json({ ok: false, message: "Paket reseller tidak ditemukan." });
+        }
+        if (!pkg.purchasable || !pkg.breakdown) {
+          return res.status(400).json({
+            ok: false,
+            message: pkg.validation.errors[0] || "Paket belum siap dibeli karena HPP, harga, komposisi produk fisik, atau stok gudang belum memenuhi ketentuan."
+          });
+        }
+        const priorPurchases = await db.select({ id: resellerPackageOrders.id, paymentStatus: resellerPackageOrders.paymentStatus }).from(resellerPackageOrders).where(
+          and13(
+            eq15(resellerPackageOrders.userId, user.id),
+            eq15(resellerPackageOrders.packageId, pkg.id)
+          )
+        );
+        const countedPurchases = priorPurchases.filter(
+          (p) => !["FAILED", "EXPIRED", "REFUNDED"].includes(p.paymentStatus)
+        ).length;
+        if (countedPurchases >= pkg.maxPurchasesPerUser) {
+          return res.status(409).json({
+            ok: false,
+            message: `Anda telah mencapai batas maksimal pembelian (${pkg.maxPurchasesPerUser}x) untuk paket "${pkg.name}".`
+          });
+        }
+        if (user.roleCode === "reseller" && !pkg.isRenewable) {
+          return res.status(409).json({
+            ok: false,
+            message: "Akun Anda sudah berstatus Reseller aktif. Gunakan menu Beli Stok untuk pengadaan stok tambahan."
+          });
+        }
+        const sourceWarehouseId = pkg.sourceWarehouseId || "wh-main-central";
+        const srcOwner = await getWarehouseOwnerMeta(db, sourceWarehouseId);
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const applicationId = crypto20.randomUUID();
+        const orderId = crypto20.randomUUID();
+        const paymentId = crypto20.randomUUID();
+        const orderNumber = generatePkgOrderNumber();
+        const paymentReference = generatePkgPaymentRef();
+        const breakdown = pkg.breakdown;
+        const isFreePackage = breakdown.totalCheckoutAmount <= 0;
+        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1e3).toISOString();
+        const shippingSnapshot = {
+          recipientName: applicantName,
+          phoneWhatsapp,
+          streetLine: streetAddress,
+          district,
+          cityProvince,
+          postalCode
+        };
+        await db.transaction(async (tx) => {
+          for (const item of pkg.items) {
+            const vKey = item.variantKey || "__BASE__";
+            const balRows = await tx.select({ quantityAvailable: inventoryBalances.quantityAvailable }).from(inventoryBalances).where(
+              and13(
+                eq15(inventoryBalances.warehouseId, sourceWarehouseId),
+                eq15(inventoryBalances.productId, item.productId),
+                eq15(inventoryBalances.variantKey, vKey)
+              )
+            ).limit(1);
+            const liveAvail = Number(balRows[0]?.quantityAvailable ?? 0);
+            if (liveAvail < item.quantity) {
+              throw new Error(
+                `Stok gudang untuk "${item.productNameSnapshot || item.productId}" tidak mencukupi (tersedia ${liveAvail}, dibutuhkan ${item.quantity}).`
+              );
+            }
+          }
+          await tx.insert(partnerApplications).values({
+            id: applicationId,
+            userId: user.id,
+            applicantMemberId: user.memberId,
+            applicantName,
+            companyOrStoreName,
+            email: user.email,
+            phoneWhatsapp,
+            cityProvince,
+            district,
+            partnershipTier: "reseller",
+            businessSummary,
+            businessDetailsJson: JSON.stringify({
+              shippingAddress: shippingSnapshot,
+              packageId: pkg.id,
+              packageName: pkg.name,
+              orderNumber
+            }),
+            acceptedTermsAt: nowIso,
+            reviewStatus: "pending_review",
+            packageId: pkg.id,
+            packageOrderId: orderId
+          });
+          await tx.insert(partnerApprovalHistory).values({
+            id: crypto20.randomUUID(),
+            applicationId,
+            fromStatus: null,
+            toStatus: "application_submitted",
+            decisionReason: `Pengajuan reseller diajukan dengan paket "${pkg.name}" (${orderNumber}).`,
+            actorUserId: user.id,
+            actorEmail: user.email
+          });
+          await tx.insert(resellerPackageOrders).values({
+            id: orderId,
+            orderNumber,
+            idempotencyKey,
+            userId: user.id,
+            memberIdSnapshot: user.memberId,
+            applicationId,
+            packageId: pkg.id,
+            sourceWarehouseId,
+            packageNameSnapshot: pkg.name,
+            packageCodeSnapshot: pkg.code,
+            packageTermsSnapshot: pkg.termsText || null,
+            itemsSnapshotJson: JSON.stringify(pkg.items),
+            packageFeeSnapshot: breakdown.packageFeeAmount,
+            productValueSnapshot: breakdown.productValueAmount,
+            hppTotalSnapshot: breakdown.hppTotalAmount,
+            packagingCostSnapshot: breakdown.packagingCostAmount,
+            preparationCostSnapshot: breakdown.preparationCostAmount,
+            paymentFeeSnapshot: breakdown.paymentFeeAmount,
+            shippingCostSnapshot: breakdown.shippingCostSeparatelyAmount,
+            reserveCostSnapshot: breakdown.reserveCostAmount,
+            marginSnapshot: breakdown.marginAmount,
+            otherFeesSnapshot: breakdown.otherTransactionFeesAmount,
+            additionalStockSnapshot: 0,
+            totalAmountSnapshot: breakdown.totalCheckoutAmount,
+            currency: pkg.currency || "IDR",
+            paymentStatus: isFreePackage ? "PAID" : "UNPAID",
+            fulfillmentStatus: isFreePackage ? "READY_FOR_DISPATCH" : "PENDING_PAYMENT",
+            shippingAddressJson: JSON.stringify(shippingSnapshot),
+            paidAt: isFreePackage ? nowIso : null,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          for (const item of pkg.items) {
+            const vKey = item.variantKey || "__BASE__";
+            const snap = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId ?? null,
+              warehouseId: sourceWarehouseId,
+              availableDelta: -item.quantity,
+              reservedDelta: item.quantity
+            });
+            await tx.insert(resellerPackageStockReservations).values({
+              id: crypto20.randomUUID(),
+              packageOrderId: orderId,
+              warehouseId: sourceWarehouseId,
+              productId: item.productId,
+              variantId: item.variantId ?? null,
+              variantKey: vKey,
+              quantityReserved: item.quantity,
+              status: "active"
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto20.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId ?? null,
+              warehouseId: sourceWarehouseId,
+              movementType: "adjustment_decrease",
+              quantityDelta: -item.quantity,
+              quantityBefore: snap.beforeAvailable,
+              quantityAfter: snap.afterAvailable,
+              referenceType: "reseller_package_order",
+              referenceId: orderId,
+              stockOwnerType: srcOwner.stockOwnerType,
+              stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+              reason: `Reservasi stok paket kemitraan ${orderNumber} (${pkg.name})`,
+              actorUserId: user.id
+            });
+          }
+          await tx.insert(resellerPackagePayments).values({
+            id: paymentId,
+            packageOrderId: orderId,
+            userId: user.id,
+            paymentReference,
+            paymentMethod,
+            providerKey: paymentMethod === "virtual_account" ? "va_manual_or_webhook" : "manual_transfer",
+            amountExpected: breakdown.totalCheckoutAmount,
+            amountPaid: isFreePackage ? breakdown.totalCheckoutAmount : 0,
+            currency: pkg.currency || "IDR",
+            status: isFreePackage ? "PAID" : "UNPAID",
+            expiresAt,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+        });
+        await writeAuditLog(
+          db,
+          user.id,
+          "reseller_package_registration_submitted",
+          "reseller_package_orders",
+          orderId,
+          {
+            orderNumber,
+            memberId: user.memberId,
+            packageId: pkg.id,
+            packageName: pkg.name,
+            totalAmount: breakdown.totalCheckoutAmount,
+            applicationId
+          }
+        );
+        await emitAdminNotification(db, {
+          category: "partner_application",
+          title: `Pengajuan Reseller + Paket (${orderNumber})`,
+          message: `${applicantName} (${user.memberId}) mengajukan kemitraan Reseller dengan paket ${pkg.name} senilai ${pkg.currency} ${breakdown.totalCheckoutAmount.toLocaleString("id-ID")}.`,
+          severity: "info",
+          targetEntity: "reseller_package_orders",
+          targetId: orderId,
+          createdByUserId: user.id
+        });
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: user.id,
+          category: "partner",
+          messageGroup: "transactional",
+          notificationType: "reseller_application_submitted",
+          title: `Pengajuan Reseller ${orderNumber} Diterima`,
+          message: `Pengajuan reseller Anda (${user.memberId}) untuk paket "${pkg.name}" telah tercatat. Selesaikan pembayaran paket sesuai rincian tagihan untuk proses verifikasi admin.`,
+          relatedEntityType: "reseller_package_orders",
+          relatedRecordId: orderId,
+          priority: "high"
+        });
+        const [createdOrder, createdPay] = await Promise.all([
+          db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.id, orderId)).limit(1),
+          db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.id, paymentId)).limit(1)
+        ]);
+        return res.status(201).json({
+          ok: true,
+          applicationId,
+          order: createdOrder[0],
+          payment: createdPay[0],
+          message: `Pengajuan reseller dan pesanan paket ${orderNumber} berhasil dibuat pada akun ${user.memberId}.`
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Gagal memproses pendaftaran reseller.";
+        return res.status(/tidak mencukupi|Insufficient available stock/i.test(msg) ? 409 : 500).json({
+          ok: false,
+          message: msg
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/reseller-packages/orders/:id/initiate-payment",
+    requireSameOriginForCookieMutation,
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const orderId = String(req.params.id ?? "").trim();
+      const paymentMethod = String(req.body?.paymentMethod ?? "bank_transfer").trim() || "bank_transfer";
+      try {
+        const orderRows = await db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.id, orderId)).limit(1);
+        if (orderRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Pesanan paket tidak ditemukan." });
+        }
+        const order = orderRows[0];
+        if (order.userId !== user.id) {
+          return res.status(403).json({ ok: false, message: "Akses ditolak." });
+        }
+        if (["PAID", "REFUNDED"].includes(order.paymentStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Pesanan sudah berstatus ${order.paymentStatus}.`
+          });
+        }
+        const payRows = await db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.packageOrderId, order.id)).limit(1);
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const payment = payRows[0];
+        if (!payment) {
+          return res.status(404).json({ ok: false, message: "Data tagihan pembayaran tidak ditemukan." });
+        }
+        await db.transaction(async (tx) => {
+          await tx.update(resellerPackagePayments).set({
+            paymentMethod,
+            status: "PENDING",
+            updatedAt: nowIso
+          }).where(eq15(resellerPackagePayments.id, payment.id));
+          await tx.update(resellerPackageOrders).set({
+            paymentStatus: "PENDING",
+            updatedAt: nowIso
+          }).where(eq15(resellerPackageOrders.id, order.id));
+        });
+        const refreshed = await db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.id, payment.id)).limit(1);
+        return res.json({
+          ok: true,
+          payment: refreshed[0],
+          message: `Instruksi pembayaran ${payment.paymentReference} siap. Pembayaran akan aktif setelah verifikasi resmi.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memulai pembayaran paket."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/reseller-packages/orders/:id/payment-proof",
+    requireSameOriginForCookieMutation,
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const orderId = String(req.params.id ?? "").trim();
+      const proofReference = String(req.body?.proofReference ?? "").trim();
+      const proofImageUrl = String(req.body?.proofImageUrl ?? "").trim() || null;
+      const notes = String(req.body?.notes ?? "").trim() || null;
+      if (proofReference.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          message: "Masukkan nomor referensi / catatan bukti transfer minimal 3 karakter."
+        });
+      }
+      if (proofImageUrl && !/^(https?:\/\/|\/)/i.test(proofImageUrl)) {
+        return res.status(400).json({
+          ok: false,
+          message: "URL bukti gambar harus diawali https://, http://, atau /."
+        });
+      }
+      try {
+        const orderRows = await db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.id, orderId)).limit(1);
+        if (orderRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Pesanan paket tidak ditemukan." });
+        }
+        const order = orderRows[0];
+        if (order.userId !== user.id) {
+          return res.status(403).json({ ok: false, message: "Akses ditolak." });
+        }
+        if (order.paymentStatus === "PAID") {
+          return res.status(400).json({ ok: false, message: "Pembayaran paket ini sudah terverifikasi lunas." });
+        }
+        const payRows = await db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.packageOrderId, order.id)).limit(1);
+        const payment = payRows[0];
+        if (!payment) {
+          return res.status(404).json({ ok: false, message: "Tagihan paket tidak ditemukan." });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          await tx.update(resellerPackagePayments).set({
+            proofReference,
+            proofImageUrl,
+            notes: notes ?? payment.notes,
+            status: "PENDING",
+            updatedAt: nowIso
+          }).where(eq15(resellerPackagePayments.id, payment.id));
+          await tx.update(resellerPackageOrders).set({
+            paymentStatus: "PENDING",
+            updatedAt: nowIso
+          }).where(eq15(resellerPackageOrders.id, order.id));
+        });
+        await writeAuditLog(
+          db,
+          user.id,
+          "reseller_package_payment_proof_submitted",
+          "reseller_package_payments",
+          payment.id,
+          { orderNumber: order.orderNumber, proofReference }
+        );
+        await emitAdminNotification(db, {
+          category: "payment",
+          title: `Bukti Pembayaran Paket Dikirim (${order.orderNumber})`,
+          message: `${user.fullName} (${user.memberId}) mengirim referensi pembayaran ${proofReference} untuk paket ${order.packageNameSnapshot}.`,
+          severity: "info",
+          targetEntity: "reseller_package_payments",
+          targetId: payment.id,
+          createdByUserId: user.id
+        });
+        return res.json({
+          ok: true,
+          message: `Bukti pembayaran ${proofReference} berhasil dikirim dan menunggu verifikasi Finance / Admin.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal mengirim bukti pembayaran paket."
+        });
+      }
+    }
+  );
+  app.post("/api/payments/reseller-package/webhook", async (req, res) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ ok: false, message: "Database unavailable." });
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim() || "";
+    if (!webhookSecret) {
+      return res.status(503).json({
+        ok: false,
+        message: "PAYMENT_WEBHOOK_SECRET is not configured on the server."
+      });
+    }
+    const rawBodyStr = JSON.stringify(req.body ?? {});
+    const providedSig = String(
+      req.headers["x-payment-signature"] ?? req.headers["x-webhook-signature"] ?? ""
+    ).trim();
+    const providedHeaderSecret = String(req.headers["x-webhook-secret"] ?? "").trim();
+    let signatureVerified = false;
+    if (providedSig) {
+      const expectedHmac = crypto20.createHmac("sha256", webhookSecret).update(rawBodyStr).digest("hex");
+      const cleanProvided = providedSig.replace(/^sha256=/i, "");
+      const a = Buffer.from(cleanProvided, "utf8");
+      const b = Buffer.from(expectedHmac, "utf8");
+      if (a.length === b.length && crypto20.timingSafeEqual(a, b)) {
+        signatureVerified = true;
+      }
+    } else if (providedHeaderSecret) {
+      const a = Buffer.from(providedHeaderSecret, "utf8");
+      const b = Buffer.from(webhookSecret, "utf8");
+      if (a.length === b.length && crypto20.timingSafeEqual(a, b)) {
+        signatureVerified = true;
+      }
+    }
+    const externalEventId = String(
+      req.body?.eventId ?? req.body?.externalTransactionId ?? req.body?.id ?? ""
+    ).trim();
+    const payloadHash = crypto20.createHash("sha256").update(rawBodyStr).digest("hex");
+    if (!signatureVerified) {
+      await db.insert(webhookEvents).values({
+        id: crypto20.randomUUID(),
+        provider: "reseller_package_payment",
+        externalEventId: externalEventId || `rejected-${payloadHash.slice(0, 16)}`,
+        signatureVerified: false,
+        payloadHash,
+        processingStatus: "rejected_signature",
+        rawSummaryJson: JSON.stringify({
+          orderNumber: req.body?.orderNumber ?? null,
+          status: req.body?.status ?? null
+        })
+      }).onConflictDoNothing();
+      return res.status(401).json({
+        ok: false,
+        message: "Invalid or missing payment webhook signature."
+      });
+    }
+    const paymentReference = String(req.body?.paymentReference ?? "").trim();
+    const orderNumber = String(req.body?.orderNumber ?? "").trim();
+    const nextStatusRaw = String(req.body?.status ?? "").trim().toUpperCase();
+    const amountPaid = req.body?.amountPaid !== void 0 ? Math.round(Number(req.body.amountPaid)) : void 0;
+    if (!PACKAGE_PAYMENT_STATUSES.includes(nextStatusRaw)) {
+      return res.status(400).json({ ok: false, message: "Invalid payment webhook status." });
+    }
+    if (externalEventId) {
+      const existingEvt = await db.select().from(webhookEvents).where(
+        and13(
+          eq15(webhookEvents.provider, "reseller_package_payment"),
+          eq15(webhookEvents.externalEventId, externalEventId)
+        )
+      ).limit(1);
+      if (existingEvt.length > 0 && existingEvt[0].processingStatus === "processed") {
+        return res.json({
+          ok: true,
+          idempotentReplay: true,
+          message: "Webhook event already processed."
+        });
+      }
+    }
+    try {
+      const payRows = paymentReference ? await db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.paymentReference, paymentReference)).limit(1) : orderNumber ? await db.select({
+        id: resellerPackagePayments.id,
+        packageOrderId: resellerPackagePayments.packageOrderId
+      }).from(resellerPackagePayments).innerJoin(
+        resellerPackageOrders,
+        eq15(resellerPackagePayments.packageOrderId, resellerPackageOrders.id)
+      ).where(eq15(resellerPackageOrders.orderNumber, orderNumber)).limit(1) : [];
+      if (payRows.length === 0) {
+        return res.status(404).json({ ok: false, message: "Matching package payment not found." });
+      }
+      const targetPay = payRows[0];
+      const result = await applyPackagePaymentTransition({
+        db,
+        packageOrderId: targetPay.packageOrderId,
+        paymentId: targetPay.id,
+        nextStatus: nextStatusRaw,
+        amountPaid,
+        externalTransactionId: externalEventId || null,
+        providerPayload: req.body,
+        actorUserId: null,
+        notes: `Verified via payment webhook (${externalEventId || "signed"})`
+      });
+      await db.insert(webhookEvents).values({
+        id: crypto20.randomUUID(),
+        provider: "reseller_package_payment",
+        externalEventId: externalEventId || `${targetPay.id}-${nextStatusRaw}-${Date.now()}`,
+        signatureVerified: true,
+        payloadHash,
+        processingStatus: result.ok ? "processed" : "rejected_replay",
+        relatedMessageId: targetPay.id,
+        rawSummaryJson: JSON.stringify({
+          status: nextStatusRaw,
+          amountPaid: amountPaid ?? null
+        })
+      }).onConflictDoNothing();
+      return res.status(result.status).json({
+        ok: result.ok,
+        idempotentReplay: result.idempotentReplay,
+        message: result.message
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Webhook processing failed."
+      });
+    }
+  });
+  app.get("/api/reseller/my-package", requireAuth, async (req, res) => {
+    const db = getDb();
+    const user = req.authUser;
+    try {
+      const [orderRows, payRows, whRows] = await Promise.all([
+        db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.userId, user.id)).orderBy(desc14(resellerPackageOrders.createdAt)),
+        db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.userId, user.id)).orderBy(desc14(resellerPackagePayments.createdAt)),
+        db.select({ id: warehouses.id, name: warehouses.name }).from(warehouses)
+      ]);
+      const whMap = new Map(whRows.map((w) => [w.id, w.name]));
+      const payByOrder = /* @__PURE__ */ new Map();
+      for (const p of payRows) {
+        if (!payByOrder.has(p.packageOrderId)) payByOrder.set(p.packageOrderId, p);
+      }
+      const items = orderRows.map((o) => ({
+        ...o,
+        sourceWarehouseName: whMap.get(o.sourceWarehouseId) ?? o.sourceWarehouseId,
+        targetResellerWarehouseName: o.targetResellerWarehouseId ? whMap.get(o.targetResellerWarehouseId) ?? o.targetResellerWarehouseId : null,
+        items: safeJsonParse(o.itemsSnapshotJson, []),
+        shippingAddress: safeJsonParse(o.shippingAddressJson, null),
+        payment: payByOrder.get(o.id) ?? null
+      }));
+      return res.json({
+        ok: true,
+        activePackage: {
+          packageId: user.partnerProfile?.activePackageId ?? items[0]?.packageId ?? null,
+          packageOrderId: user.partnerProfile?.activePackageOrderId ?? items[0]?.id ?? null,
+          packageName: user.partnerProfile?.packageNameSnapshot ?? items[0]?.packageNameSnapshot ?? null,
+          packageExpiresAt: user.partnerProfile?.packageExpiresAt ?? null
+        },
+        orders: items
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat informasi paket reseller."
+      });
+    }
+  });
+  app.post(
+    "/api/reseller/my-package/:orderId/confirm-receipt",
+    requireSameOriginForCookieMutation,
+    requireAuth,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const orderId = String(req.params.orderId ?? "").trim();
+      if (!user.partnerProfile || user.partnerProfile.partnerTier !== "reseller" || user.partnerProfile.verificationStatus !== "approved") {
+        return res.status(403).json({
+          ok: false,
+          message: "Hanya Reseller aktif yang telah disetujui administrator dapat mengonfirmasi penerimaan paket ke inventaris Own Stock."
+        });
+      }
+      try {
+        const rows = await db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.id, orderId)).limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Pesanan paket tidak ditemukan." });
+        }
+        const order = rows[0];
+        if (order.userId !== user.id) {
+          return res.status(403).json({
+            ok: false,
+            message: "Anda tidak berwenang mengonfirmasi penerimaan paket milik akun lain."
+          });
+        }
+        if (order.fulfillmentStatus === "RECEIVED") {
+          return res.json({
+            ok: true,
+            idempotentReplay: true,
+            message: `Penerimaan paket ${order.orderNumber} sudah dikonfirmasi sebelumnya.`
+          });
+        }
+        if (order.paymentStatus !== "PAID") {
+          return res.status(400).json({
+            ok: false,
+            message: "Pembayaran paket harus terverifikasi PAID sebelum penerimaan dapat dikonfirmasi."
+          });
+        }
+        if (order.fulfillmentStatus !== "DISPATCHED") {
+          return res.status(400).json({
+            ok: false,
+            message: "Paket harus dikirim oleh admin/gudang terlebih dahulu sebelum konfirmasi terima."
+          });
+        }
+        const wh = await ensureResellerWarehouse(db, {
+          id: user.partnerProfile.id,
+          partnerCode: user.partnerProfile.partnerCode,
+          businessName: user.partnerProfile.businessName,
+          contactPerson: user.partnerProfile.contactPerson,
+          phoneWhatsapp: user.partnerProfile.phoneWhatsapp,
+          cityProvince: user.partnerProfile.cityProvince,
+          publicAddress: user.partnerProfile.publicAddress
+        });
+        const pkgItems = safeJsonParse(order.itemsSnapshotJson, []);
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          for (const item of pkgItems) {
+            if (!item.productId || !Number.isInteger(item.quantity) || item.quantity <= 0) continue;
+            const snap = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId ?? null,
+              warehouseId: wh.id,
+              availableDelta: item.quantity
+            });
+            await tx.insert(inventoryMovements).values({
+              id: crypto20.randomUUID(),
+              productId: item.productId,
+              variantId: item.variantId ?? null,
+              warehouseId: wh.id,
+              movementType: "purchase_receipt",
+              quantityDelta: item.quantity,
+              quantityBefore: snap.beforeAvailable,
+              quantityAfter: snap.afterAvailable,
+              referenceType: "reseller_package_order",
+              referenceId: order.id,
+              stockOwnerType: "reseller",
+              stockOwnerPartnerId: user.partnerProfile.id,
+              reason: `Penerimaan paket kemitraan ${order.orderNumber} (${order.packageNameSnapshot}) dikonfirmasi reseller`,
+              actorUserId: user.id
+            });
+          }
+          await tx.update(resellerPackageOrders).set({
+            targetResellerWarehouseId: wh.id,
+            fulfillmentStatus: "RECEIVED",
+            receivedAt: nowIso,
+            receiptConfirmedByUserId: user.id,
+            updatedAt: nowIso
+          }).where(eq15(resellerPackageOrders.id, order.id));
+          await tx.update(partnerProfiles).set({
+            activePackageId: order.packageId,
+            activePackageOrderId: order.id,
+            packageNameSnapshot: order.packageNameSnapshot,
+            updatedAt: nowIso
+          }).where(eq15(partnerProfiles.id, user.partnerProfile.id));
+        });
+        await writeAuditLog(
+          db,
+          user.id,
+          "reseller_package_receipt_confirmed",
+          "reseller_package_orders",
+          order.id,
+          {
+            orderNumber: order.orderNumber,
+            targetResellerWarehouseId: wh.id,
+            itemsCredited: pkgItems.length
+          }
+        );
+        return res.json({
+          ok: true,
+          message: `Penerimaan paket ${order.orderNumber} dikonfirmasi. Produk fisik resmi masuk ke inventaris Own Stock Anda.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal mengonfirmasi penerimaan paket."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/enterprise/reseller-packages",
+    requireEnterprisePermission("reseller_packages", "view"),
+    async (_req, res) => {
+      const db = getDb();
+      try {
+        const [packages, warehouseList, productList, variantList, rulesRes] = await Promise.all([
+          loadEnrichedPackages(db, { onlyPurchasable: false }),
+          db.select({
+            id: warehouses.id,
+            code: warehouses.code,
+            name: warehouses.name,
+            warehouseType: warehouses.warehouseType,
+            cityProvince: warehouses.cityProvince
+          }).from(warehouses).where(eq15(warehouses.status, "active")).orderBy(asc9(warehouses.name)),
+          db.select({
+            id: products.id,
+            sku: products.sku,
+            name: products.name,
+            priceAmount: products.priceAmount,
+            status: products.status,
+            unitLabel: products.unitLabel
+          }).from(products).where(eq15(products.status, "active")).orderBy(asc9(products.name)),
+          db.select({
+            id: productVariants.id,
+            productId: productVariants.productId,
+            sku: productVariants.sku,
+            variantName: productVariants.variantName
+          }).from(productVariants).where(eq15(productVariants.status, "active")),
+          db.select().from(inventoryBalances)
+        ]);
+        const stockMap = /* @__PURE__ */ new Map();
+        for (const b of rulesRes) {
+          stockMap.set(`${b.warehouseId}::${b.productId}::${b.variantKey}`, b.quantityAvailable);
+        }
+        return res.json({
+          ok: true,
+          packages,
+          warehouses: warehouseList.filter((w) => ["main", "dgoinks_hub", "distributor"].includes(w.warehouseType)),
+          products: productList,
+          variants: variantList,
+          stockIndex: Object.fromEntries(stockMap.entries())
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memuat modul Manajemen Paket Reseller."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/enterprise/reseller-packages",
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission("reseller_packages", "create"),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const name = String(req.body?.name ?? "").trim();
+      const rawCode = String(req.body?.code ?? name);
+      const code = normalizePkgCode(rawCode) || `PKG_${crypto20.randomBytes(3).toString("hex").toUpperCase()}`;
+      const description = String(req.body?.description ?? "").trim() || null;
+      const imageUrl = String(req.body?.imageUrl ?? "").trim() || null;
+      const isActive = Boolean(req.body?.isActive);
+      const isPublished = Boolean(req.body?.isPublished);
+      const isMandatory = req.body?.isMandatory !== void 0 ? Boolean(req.body.isMandatory) : true;
+      const maxPurchasesPerUser = Math.max(1, Math.floor(Number(req.body?.maxPurchasesPerUser ?? 1) || 1));
+      const shippingRule = String(req.body?.shippingRule ?? "flat_configured").trim() || "flat_configured";
+      const isRenewable = Boolean(req.body?.isRenewable);
+      const validityDays = parseIntOrNull(req.body?.validityDays);
+      const sourceWarehouseId = String(req.body?.sourceWarehouseId ?? "wh-main-central").trim() || null;
+      const hppTotalAmount = parseIntOrNull(req.body?.hppTotalAmount);
+      const packagingCostAmount = parseIntOrZero(req.body?.packagingCostAmount);
+      const preparationCostAmount = parseIntOrZero(req.body?.preparationCostAmount);
+      const paymentFeeAmount = parseIntOrZero(req.body?.paymentFeeAmount);
+      const shippingCostAmount = parseIntOrZero(req.body?.shippingCostAmount);
+      const reserveCostAmount = parseIntOrZero(req.body?.reserveCostAmount);
+      const marginAmount = parseIntOrZero(req.body?.marginAmount);
+      const packagePriceAmount = parseIntOrNull(req.body?.packagePriceAmount);
+      const benefitsText = String(req.body?.benefitsText ?? "").trim() || null;
+      const termsText = String(req.body?.termsText ?? "").trim() || null;
+      const sortOrder = parseIntOrZero(req.body?.sortOrder);
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (imageUrl && !/^(https?:\/\/|\/)/i.test(imageUrl)) {
+        return res.status(400).json({ ok: false, message: "URL gambar harus diawali https://, http://, atau /." });
+      }
+      try {
+        const whId = sourceWarehouseId || "wh-main-central";
+        const [prodRows, varRows, balRows] = await Promise.all([
+          db.select().from(products),
+          db.select().from(productVariants),
+          db.select().from(inventoryBalances).where(eq15(inventoryBalances.warehouseId, whId))
+        ]);
+        const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+        const varMap = new Map(varRows.map((v) => [v.id, v]));
+        const availMap = new Map(balRows.map((b) => [`${b.productId}::${b.variantKey}`, b.quantityAvailable]));
+        const preparedItems = rawItems.map(
+          (it) => {
+            const productId = String(it.productId ?? "").trim();
+            const variantId = it.variantId ? String(it.variantId).trim() : null;
+            const variantKey = variantId || "__BASE__";
+            const prod = prodMap.get(productId);
+            const variant = variantId ? varMap.get(variantId) : null;
+            return {
+              productId,
+              variantId,
+              variantKey,
+              quantity: Math.floor(Number(it.quantity ?? 0)),
+              productNameSnapshot: prod?.name ?? productId,
+              variantNameSnapshot: variant?.variantName ?? null,
+              skuSnapshot: variant?.sku ?? prod?.sku ?? null,
+              unitHppSnapshot: parseIntOrNull(it.unitHppSnapshot),
+              unitRetailPriceSnapshot: prod?.priceAmount ?? null,
+              availableStock: availMap.get(`${productId}::${variantKey}`) ?? 0
+            };
+          }
+        );
+        const validation = validateResellerPackageDraft({
+          code,
+          name,
+          description,
+          imageUrl,
+          isActive,
+          isPublished,
+          isMandatory,
+          maxPurchasesPerUser,
+          shippingRule,
+          isRenewable,
+          validityDays: Number.isNaN(validityDays) ? null : validityDays,
+          sourceWarehouseId,
+          benefitsText,
+          termsText,
+          hppTotalAmount: Number.isNaN(hppTotalAmount) ? null : hppTotalAmount,
+          packagingCostAmount,
+          preparationCostAmount,
+          paymentFeeAmount,
+          shippingCostAmount,
+          reserveCostAmount,
+          marginAmount,
+          packagePriceAmount: Number.isNaN(packagePriceAmount) ? null : packagePriceAmount,
+          items: preparedItems
+        });
+        if (!validation.valid) {
+          return res.status(400).json({
+            ok: false,
+            message: validation.errors[0],
+            errors: validation.errors
+          });
+        }
+        const pkgId = crypto20.randomUUID();
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          await tx.insert(resellerPackages).values({
+            id: pkgId,
+            code,
+            name,
+            description,
+            imageUrl,
+            isActive,
+            isPublished,
+            isMandatory,
+            maxPurchasesPerUser,
+            shippingRule,
+            isRenewable,
+            validityDays: Number.isNaN(validityDays) ? null : validityDays,
+            sourceWarehouseId,
+            hppTotalAmount: validation.breakdown?.hppTotalAmount ?? hppTotalAmount,
+            packagingCostAmount,
+            preparationCostAmount,
+            paymentFeeAmount,
+            shippingCostAmount,
+            reserveCostAmount,
+            marginAmount: validation.breakdown?.marginAmount ?? marginAmount,
+            packagePriceAmount: validation.breakdown?.totalCheckoutAmount ?? packagePriceAmount,
+            currency: "IDR",
+            benefitsText,
+            termsText,
+            sortOrder,
+            createdByUserId: actor.id,
+            updatedByUserId: actor.id,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          for (const it of preparedItems) {
+            await tx.insert(resellerPackageItems).values({
+              id: crypto20.randomUUID(),
+              packageId: pkgId,
+              productId: it.productId,
+              variantId: it.variantId ?? null,
+              variantKey: it.variantKey || "__BASE__",
+              quantity: it.quantity,
+              productNameSnapshot: it.productNameSnapshot ?? null,
+              variantNameSnapshot: it.variantNameSnapshot ?? null,
+              skuSnapshot: it.skuSnapshot ?? null,
+              unitHppSnapshot: it.unitHppSnapshot ?? null,
+              unitRetailPriceSnapshot: it.unitRetailPriceSnapshot ?? null
+            });
+          }
+        });
+        await writeAuditLog(db, actor.id, "reseller_package_created", "reseller_packages", pkgId, {
+          code,
+          name,
+          isActive,
+          isPublished,
+          hppTotalAmount,
+          packagePriceAmount,
+          itemsCount: preparedItems.length
+        });
+        return res.status(201).json({
+          ok: true,
+          id: pkgId,
+          message: `Paket reseller "${name}" berhasil disimpan.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal membuat paket reseller."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/enterprise/reseller-packages/:id",
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission("reseller_packages", "update"),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const pkgId = String(req.params.id ?? "").trim();
+      try {
+        const existingRows = await db.select().from(resellerPackages).where(eq15(resellerPackages.id, pkgId)).limit(1);
+        if (existingRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Paket reseller tidak ditemukan." });
+        }
+        const existing = existingRows[0];
+        const existingItems = await db.select().from(resellerPackageItems).where(eq15(resellerPackageItems.packageId, pkgId));
+        const name = req.body?.name !== void 0 ? String(req.body.name).trim() : existing.name;
+        const code = req.body?.code !== void 0 ? normalizePkgCode(String(req.body.code)) || existing.code : existing.code;
+        const description = req.body?.description !== void 0 ? String(req.body.description ?? "").trim() || null : existing.description;
+        const imageUrl = req.body?.imageUrl !== void 0 ? String(req.body.imageUrl ?? "").trim() || null : existing.imageUrl;
+        const isActive = req.body?.isActive !== void 0 ? Boolean(req.body.isActive) : Boolean(existing.isActive);
+        const isPublished = req.body?.isPublished !== void 0 ? Boolean(req.body.isPublished) : Boolean(existing.isPublished);
+        const isMandatory = req.body?.isMandatory !== void 0 ? Boolean(req.body.isMandatory) : Boolean(existing.isMandatory);
+        const maxPurchasesPerUser = req.body?.maxPurchasesPerUser !== void 0 ? Math.max(1, Math.floor(Number(req.body.maxPurchasesPerUser) || 1)) : existing.maxPurchasesPerUser;
+        const shippingRule = req.body?.shippingRule !== void 0 ? String(req.body.shippingRule).trim() || "flat_configured" : existing.shippingRule;
+        const isRenewable = req.body?.isRenewable !== void 0 ? Boolean(req.body.isRenewable) : Boolean(existing.isRenewable);
+        const validityDays = req.body?.validityDays !== void 0 ? parseIntOrNull(req.body.validityDays) : existing.validityDays;
+        const sourceWarehouseId = req.body?.sourceWarehouseId !== void 0 ? String(req.body.sourceWarehouseId ?? "").trim() || null : existing.sourceWarehouseId;
+        const hppTotalAmount = req.body?.hppTotalAmount !== void 0 ? parseIntOrNull(req.body.hppTotalAmount) : existing.hppTotalAmount;
+        const packagingCostAmount = req.body?.packagingCostAmount !== void 0 ? parseIntOrZero(req.body.packagingCostAmount) : existing.packagingCostAmount;
+        const preparationCostAmount = req.body?.preparationCostAmount !== void 0 ? parseIntOrZero(req.body.preparationCostAmount) : existing.preparationCostAmount;
+        const paymentFeeAmount = req.body?.paymentFeeAmount !== void 0 ? parseIntOrZero(req.body.paymentFeeAmount) : existing.paymentFeeAmount;
+        const shippingCostAmount = req.body?.shippingCostAmount !== void 0 ? parseIntOrZero(req.body.shippingCostAmount) : existing.shippingCostAmount;
+        const reserveCostAmount = req.body?.reserveCostAmount !== void 0 ? parseIntOrZero(req.body.reserveCostAmount) : existing.reserveCostAmount;
+        const marginAmount = req.body?.marginAmount !== void 0 ? parseIntOrZero(req.body.marginAmount) : existing.marginAmount;
+        const packagePriceAmount = req.body?.packagePriceAmount !== void 0 ? parseIntOrNull(req.body.packagePriceAmount) : existing.packagePriceAmount;
+        const benefitsText = req.body?.benefitsText !== void 0 ? String(req.body.benefitsText ?? "").trim() || null : existing.benefitsText;
+        const termsText = req.body?.termsText !== void 0 ? String(req.body.termsText ?? "").trim() || null : existing.termsText;
+        const sortOrder = req.body?.sortOrder !== void 0 ? parseIntOrZero(req.body.sortOrder) : existing.sortOrder;
+        if (imageUrl && !/^(https?:\/\/|\/)/i.test(imageUrl)) {
+          return res.status(400).json({ ok: false, message: "URL gambar harus diawali https://, http://, atau /." });
+        }
+        const whId = sourceWarehouseId || "wh-main-central";
+        const [prodRows, varRows, balRows] = await Promise.all([
+          db.select().from(products),
+          db.select().from(productVariants),
+          db.select().from(inventoryBalances).where(eq15(inventoryBalances.warehouseId, whId))
+        ]);
+        const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+        const varMap = new Map(varRows.map((v) => [v.id, v]));
+        const availMap = new Map(balRows.map((b) => [`${b.productId}::${b.variantKey}`, b.quantityAvailable]));
+        const sourceItemsInput = Array.isArray(req.body?.items) ? req.body.items : existingItems.map((it) => ({
+          productId: it.productId,
+          variantId: it.variantId,
+          quantity: it.quantity,
+          unitHppSnapshot: it.unitHppSnapshot
+        }));
+        const preparedItems = sourceItemsInput.map(
+          (it) => {
+            const productId = String(it.productId ?? "").trim();
+            const variantId = it.variantId ? String(it.variantId).trim() : null;
+            const variantKey = variantId || "__BASE__";
+            const prod = prodMap.get(productId);
+            const variant = variantId ? varMap.get(variantId) : null;
+            return {
+              productId,
+              variantId,
+              variantKey,
+              quantity: Math.floor(Number(it.quantity ?? 0)),
+              productNameSnapshot: prod?.name ?? productId,
+              variantNameSnapshot: variant?.variantName ?? null,
+              skuSnapshot: variant?.sku ?? prod?.sku ?? null,
+              unitHppSnapshot: parseIntOrNull(it.unitHppSnapshot),
+              unitRetailPriceSnapshot: prod?.priceAmount ?? null,
+              availableStock: availMap.get(`${productId}::${variantKey}`) ?? 0
+            };
+          }
+        );
+        const validation = validateResellerPackageDraft({
+          code,
+          name,
+          description,
+          imageUrl,
+          isActive,
+          isPublished,
+          isMandatory,
+          maxPurchasesPerUser,
+          shippingRule,
+          isRenewable,
+          validityDays: Number.isNaN(validityDays) ? null : validityDays,
+          sourceWarehouseId,
+          benefitsText,
+          termsText,
+          hppTotalAmount: Number.isNaN(hppTotalAmount) ? null : hppTotalAmount,
+          packagingCostAmount,
+          preparationCostAmount,
+          paymentFeeAmount,
+          shippingCostAmount,
+          reserveCostAmount,
+          marginAmount,
+          packagePriceAmount: Number.isNaN(packagePriceAmount) ? null : packagePriceAmount,
+          items: preparedItems
+        });
+        if ((isActive || isPublished) && !validation.valid) {
+          return res.status(400).json({
+            ok: false,
+            message: validation.errors[0],
+            errors: validation.errors
+          });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.transaction(async (tx) => {
+          await tx.update(resellerPackages).set({
+            code,
+            name,
+            description,
+            imageUrl,
+            isActive,
+            isPublished,
+            isMandatory,
+            maxPurchasesPerUser,
+            shippingRule,
+            isRenewable,
+            validityDays: Number.isNaN(validityDays) ? null : validityDays,
+            sourceWarehouseId,
+            hppTotalAmount: Number.isNaN(hppTotalAmount) ? null : hppTotalAmount,
+            packagingCostAmount,
+            preparationCostAmount,
+            paymentFeeAmount,
+            shippingCostAmount,
+            reserveCostAmount,
+            marginAmount: validation.breakdown?.marginAmount ?? marginAmount,
+            packagePriceAmount: Number.isNaN(packagePriceAmount) ? null : packagePriceAmount,
+            benefitsText,
+            termsText,
+            sortOrder,
+            updatedByUserId: actor.id,
+            updatedAt: nowIso
+          }).where(eq15(resellerPackages.id, pkgId));
+          if (Array.isArray(req.body?.items)) {
+            await tx.delete(resellerPackageItems).where(eq15(resellerPackageItems.packageId, pkgId));
+            for (const it of preparedItems) {
+              await tx.insert(resellerPackageItems).values({
+                id: crypto20.randomUUID(),
+                packageId: pkgId,
+                productId: it.productId,
+                variantId: it.variantId ?? null,
+                variantKey: it.variantKey || "__BASE__",
+                quantity: it.quantity,
+                productNameSnapshot: it.productNameSnapshot ?? null,
+                variantNameSnapshot: it.variantNameSnapshot ?? null,
+                skuSnapshot: it.skuSnapshot ?? null,
+                unitHppSnapshot: it.unitHppSnapshot ?? null,
+                unitRetailPriceSnapshot: it.unitRetailPriceSnapshot ?? null
+              });
+            }
+          }
+        });
+        await writeAuditLog(db, actor.id, "reseller_package_updated", "reseller_packages", pkgId, {
+          name,
+          isActive,
+          isPublished,
+          hppTotalAmount,
+          packagePriceAmount,
+          note: "Existing order snapshots preserved immutably"
+        });
+        return res.json({
+          ok: true,
+          message: `Paket "${name}" berhasil diperbarui (snapshot transaksi lama tetap terjaga).`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui paket reseller."
+        });
+      }
+    }
+  );
+  app.delete(
+    "/api/enterprise/reseller-packages/:id",
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission("reseller_packages", "delete"),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const pkgId = String(req.params.id ?? "").trim();
+      try {
+        const linkedOrders = await db.select({ total: sql11`COUNT(*)` }).from(resellerPackageOrders).where(eq15(resellerPackageOrders.packageId, pkgId));
+        if (Number(linkedOrders[0]?.total ?? 0) > 0) {
+          return res.status(409).json({
+            ok: false,
+            message: "Paket ini sudah memiliki riwayat transaksi pembeli. Nonaktifkan paket saja agar snapshot historis tetap utuh."
+          });
+        }
+        await db.delete(resellerPackages).where(eq15(resellerPackages.id, pkgId));
+        await writeAuditLog(db, actor.id, "reseller_package_deleted", "reseller_packages", pkgId);
+        return res.json({ ok: true, message: "Draf paket berhasil dihapus." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menghapus paket."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/enterprise/reseller-package-orders",
+    requireEnterprisePermission("reseller_packages", "view"),
+    async (req, res) => {
+      const db = getDb();
+      const q = String(req.query.q ?? "").trim().toLowerCase();
+      const paymentStatus = String(req.query.paymentStatus ?? "all").trim();
+      const fulfillmentStatus = String(req.query.fulfillmentStatus ?? "all").trim();
+      try {
+        const [orderRows, payRows, userRows, appRows] = await Promise.all([
+          db.select().from(resellerPackageOrders).orderBy(desc14(resellerPackageOrders.createdAt)),
+          db.select().from(resellerPackagePayments).orderBy(desc14(resellerPackagePayments.createdAt)),
+          db.select({
+            id: users.id,
+            memberId: users.memberId,
+            fullName: users.fullName,
+            email: users.email,
+            phoneWhatsapp: users.phoneWhatsapp
+          }).from(users),
+          db.select({
+            id: partnerApplications.id,
+            reviewStatus: partnerApplications.reviewStatus,
+            companyOrStoreName: partnerApplications.companyOrStoreName
+          }).from(partnerApplications)
+        ]);
+        const userMap = new Map(userRows.map((u) => [u.id, u]));
+        const appMap = new Map(appRows.map((a) => [a.id, a]));
+        const payMap = /* @__PURE__ */ new Map();
+        for (const p of payRows) {
+          if (!payMap.has(p.packageOrderId)) payMap.set(p.packageOrderId, p);
+        }
+        const hydrated = orderRows.map((o) => {
+          const buyer = userMap.get(o.userId);
+          const appRow = o.applicationId ? appMap.get(o.applicationId) : null;
+          const pay = payMap.get(o.id) ?? null;
+          return {
+            ...o,
+            buyerName: buyer?.fullName ?? null,
+            buyerEmail: buyer?.email ?? null,
+            buyerPhone: buyer?.phoneWhatsapp ?? null,
+            companyOrStoreName: appRow?.companyOrStoreName ?? null,
+            applicationReviewStatus: appRow?.reviewStatus ?? null,
+            items: safeJsonParse(o.itemsSnapshotJson, []),
+            shippingAddress: safeJsonParse(
+              o.shippingAddressJson,
+              null
+            ),
+            payment: pay
+          };
+        }).filter((o) => {
+          if (paymentStatus !== "all" && o.paymentStatus !== paymentStatus) return false;
+          if (fulfillmentStatus !== "all" && o.fulfillmentStatus !== fulfillmentStatus) return false;
+          if (!q) return true;
+          return `${o.orderNumber} ${o.memberIdSnapshot} ${o.buyerName ?? ""} ${o.buyerEmail ?? ""} ${o.buyerPhone ?? ""} ${o.packageNameSnapshot}`.toLowerCase().includes(q);
+        });
+        const reportMap = /* @__PURE__ */ new Map();
+        for (const o of orderRows) {
+          const entry = reportMap.get(o.packageId) ?? {
+            packageId: o.packageId,
+            packageName: o.packageNameSnapshot,
+            totalOrders: 0,
+            paidOrders: 0,
+            pendingOrders: 0,
+            dispatchedOrders: 0,
+            receivedOrders: 0,
+            verifiedRevenue: 0,
+            hppTotal: 0,
+            shippingTotal: 0
+          };
+          entry.totalOrders += 1;
+          if (o.paymentStatus === "PAID") {
+            entry.paidOrders += 1;
+            entry.verifiedRevenue += o.totalAmountSnapshot;
+            entry.hppTotal += o.hppTotalSnapshot;
+            entry.shippingTotal += o.shippingCostSnapshot;
+          } else if (o.paymentStatus === "UNPAID" || o.paymentStatus === "PENDING") {
+            entry.pendingOrders += 1;
+          }
+          if (o.fulfillmentStatus === "DISPATCHED") entry.dispatchedOrders += 1;
+          if (o.fulfillmentStatus === "RECEIVED") entry.receivedOrders += 1;
+          reportMap.set(o.packageId, entry);
+        }
+        return res.json({
+          ok: true,
+          orders: hydrated,
+          salesReport: Array.from(reportMap.values())
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memuat pesanan paket reseller."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/enterprise/reseller-package-payments/:paymentId/verify",
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission("reseller_packages", "approve"),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const paymentId = String(req.params.paymentId ?? "").trim();
+      const nextStatusRaw = String(req.body?.status ?? "").trim().toUpperCase();
+      const notes = String(req.body?.notes ?? "").trim() || null;
+      const amountPaid = req.body?.amountPaid !== void 0 ? Math.round(Number(req.body.amountPaid)) : void 0;
+      if (!PACKAGE_PAYMENT_STATUSES.includes(nextStatusRaw)) {
+        return res.status(400).json({ ok: false, message: "Status verifikasi pembayaran tidak valid." });
+      }
+      try {
+        const payRows = await db.select().from(resellerPackagePayments).where(eq15(resellerPackagePayments.id, paymentId)).limit(1);
+        if (payRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Tagihan paket tidak ditemukan." });
+        }
+        const result = await applyPackagePaymentTransition({
+          db,
+          packageOrderId: payRows[0].packageOrderId,
+          paymentId,
+          nextStatus: nextStatusRaw,
+          amountPaid,
+          actorUserId: actor.id,
+          notes: notes ?? `Diverifikasi manual oleh ${actor.email}`
+        });
+        return res.status(result.status).json({
+          ok: result.ok,
+          idempotentReplay: result.idempotentReplay,
+          message: result.message
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memverifikasi pembayaran paket."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/enterprise/reseller-package-orders/:orderId/dispatch",
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission("reseller_packages", "update"),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const orderId = String(req.params.orderId ?? "").trim();
+      const courierName = String(req.body?.courierName ?? "").trim();
+      const trackingNumber = String(req.body?.trackingNumber ?? "").trim();
+      if (courierName.length < 2 || trackingNumber.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          message: "Nama kurir dan nomor resi / referensi pengiriman wajib diisi."
+        });
+      }
+      try {
+        const orderRows = await db.select().from(resellerPackageOrders).where(eq15(resellerPackageOrders.id, orderId)).limit(1);
+        if (orderRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Pesanan paket tidak ditemukan." });
+        }
+        const order = orderRows[0];
+        if (order.paymentStatus !== "PAID") {
+          return res.status(400).json({
+            ok: false,
+            message: "Paket hanya dapat dikirim setelah pembayaran berstatus PAID."
+          });
+        }
+        const ppRows = await db.select().from(partnerProfiles).where(eq15(partnerProfiles.userId, order.userId)).limit(1);
+        if (ppRows.length === 0 || ppRows[0].verificationStatus !== "approved") {
+          return res.status(400).json({
+            ok: false,
+            message: "Pengajuan kemitraan reseller harus disetujui admin terlebih dahulu sebelum pengiriman paket."
+          });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.update(resellerPackageOrders).set({
+          courierName,
+          trackingNumber,
+          fulfillmentStatus: "DISPATCHED",
+          dispatchedAt: nowIso,
+          updatedAt: nowIso
+        }).where(eq15(resellerPackageOrders.id, order.id));
+        await writeAuditLog(
+          db,
+          actor.id,
+          "reseller_package_order_dispatched",
+          "reseller_package_orders",
+          order.id,
+          { orderNumber: order.orderNumber, courierName, trackingNumber }
+        );
+        await createAndQueueBusinessNotification(db, {
+          recipientUserId: order.userId,
+          category: "order",
+          messageGroup: "transactional",
+          notificationType: "reseller_package_dispatched",
+          title: `Paket Kemitraan ${order.orderNumber} Dikirim`,
+          message: `Paket "${order.packageNameSnapshot}" dikirim via ${courierName} (Resi: ${trackingNumber}). Konfirmasi terima paket di menu Paket Kemitraan Saya setelah barang diterima.`,
+          relatedEntityType: "reseller_package_orders",
+          relatedRecordId: order.id,
+          priority: "high"
+        });
+        return res.json({
+          ok: true,
+          message: `Paket ${order.orderNumber} berhasil dikirim via ${courierName} (${trackingNumber}).`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal mengirim paket reseller."
+        });
+      }
+    }
+  );
+}
+
 // src/server/registerApiRoutes.ts
 function isMissingTableError(err) {
   const message = err instanceof Error ? err.message : String(err);
@@ -25335,7 +27866,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const rows = await db.select().from(productCategories).where(eq15(productCategories.isActive, true)).orderBy(asc9(productCategories.sortOrder), asc9(productCategories.name));
+      const rows = await db.select().from(productCategories).where(eq16(productCategories.isActive, true)).orderBy(asc10(productCategories.sortOrder), asc10(productCategories.name));
       return res.json({
         configured: true,
         tableReady: true,
@@ -25398,17 +27929,17 @@ function registerApiRoutes(app, options) {
         galleryImagesJson: products.galleryImagesJson,
         status: products.status,
         isFeatured: products.isFeatured
-      }).from(products).leftJoin(productCategories, eq15(products.categoryId, productCategories.id)).where(eq15(products.status, "active")).orderBy(desc14(products.isFeatured), asc9(products.name));
+      }).from(products).leftJoin(productCategories, eq16(products.categoryId, productCategories.id)).where(eq16(products.status, "active")).orderBy(desc15(products.isFeatured), asc10(products.name));
       const sessionUser = await resolveSessionUser(req).catch(() => null);
       const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
       const [stockRows, varRows, imgRows, priceRows] = await Promise.all([
         db.select({
           productId: inventoryStocks.productId,
-          totalAvailable: sql11`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+          totalAvailable: sql12`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
         }).from(inventoryStocks).groupBy(inventoryStocks.productId),
-        db.select().from(productVariants).where(eq15(productVariants.status, "active")).orderBy(asc9(productVariants.sortOrder), asc9(productVariants.variantName)),
-        db.select().from(productImages).orderBy(desc14(productImages.isPrimary), asc9(productImages.sortOrder)),
-        db.select().from(productPrices).where(eq15(productPrices.isActive, true))
+        db.select().from(productVariants).where(eq16(productVariants.status, "active")).orderBy(asc10(productVariants.sortOrder), asc10(productVariants.variantName)),
+        db.select().from(productImages).orderBy(desc15(productImages.isPrimary), asc10(productImages.sortOrder)),
+        db.select().from(productPrices).where(eq16(productPrices.isActive, true))
       ]);
       const stockByProductId = /* @__PURE__ */ new Map();
       for (const s of stockRows) {
@@ -25545,7 +28076,7 @@ function registerApiRoutes(app, options) {
         galleryImagesJson: products.galleryImagesJson,
         status: products.status,
         isFeatured: products.isFeatured
-      }).from(products).leftJoin(productCategories, eq15(products.categoryId, productCategories.id)).where(eq15(products.slug, slug)).limit(1);
+      }).from(products).leftJoin(productCategories, eq16(products.categoryId, productCategories.id)).where(eq16(products.slug, slug)).limit(1);
       if (rows.length === 0) {
         return res.status(404).json({ message: "Product record not found." });
       }
@@ -25554,11 +28085,11 @@ function registerApiRoutes(app, options) {
       const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
       const [stockRows, varRows, imgRows, priceRows] = await Promise.all([
         db.select({
-          totalAvailable: sql11`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
-        }).from(inventoryStocks).where(eq15(inventoryStocks.productId, row.id)),
-        db.select().from(productVariants).where(and13(eq15(productVariants.productId, row.id), eq15(productVariants.status, "active"))).orderBy(asc9(productVariants.sortOrder), asc9(productVariants.variantName)),
-        db.select().from(productImages).where(eq15(productImages.productId, row.id)).orderBy(desc14(productImages.isPrimary), asc9(productImages.sortOrder)),
-        db.select().from(productPrices).where(and13(eq15(productPrices.productId, row.id), eq15(productPrices.isActive, true)))
+          totalAvailable: sql12`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+        }).from(inventoryStocks).where(eq16(inventoryStocks.productId, row.id)),
+        db.select().from(productVariants).where(and14(eq16(productVariants.productId, row.id), eq16(productVariants.status, "active"))).orderBy(asc10(productVariants.sortOrder), asc10(productVariants.variantName)),
+        db.select().from(productImages).where(eq16(productImages.productId, row.id)).orderBy(desc15(productImages.isPrimary), asc10(productImages.sortOrder)),
+        db.select().from(productPrices).where(and14(eq16(productPrices.productId, row.id), eq16(productPrices.isActive, true)))
       ]);
       const resolved = resolveEffectiveUnitPrice({
         fallbackBasePrice: row.priceAmount,
@@ -25642,11 +28173,11 @@ function registerApiRoutes(app, options) {
         latitude: partnerProfiles.latitude,
         longitude: partnerProfiles.longitude
       }).from(partnerProfiles).where(
-        and13(
-          eq15(partnerProfiles.verificationStatus, "approved"),
-          eq15(partnerProfiles.isPublicListed, true)
+        and14(
+          eq16(partnerProfiles.verificationStatus, "approved"),
+          eq16(partnerProfiles.isPublicListed, true)
         )
-      ).orderBy(asc9(partnerProfiles.cityProvince), asc9(partnerProfiles.businessName));
+      ).orderBy(asc10(partnerProfiles.cityProvince), asc10(partnerProfiles.businessName));
       const safeLocations = rows.map((r) => toPublicLocationRecord(r)).filter((r) => r !== null);
       const filtered = filterPublicLocations(safeLocations, query, tier);
       return res.json({
@@ -25688,7 +28219,7 @@ function registerApiRoutes(app, options) {
         question: faqs.question,
         answer: faqs.answer,
         sortOrder: faqs.sortOrder
-      }).from(faqs).where(eq15(faqs.isPublished, true)).orderBy(asc9(faqs.sortOrder), asc9(faqs.question));
+      }).from(faqs).where(eq16(faqs.isPublished, true)).orderBy(asc10(faqs.sortOrder), asc10(faqs.question));
       return res.json({
         configured: true,
         tableReady: true,
@@ -25736,7 +28267,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const id = crypto20.randomUUID();
+      const id = crypto21.randomUUID();
       await db.insert(contactInquiries).values({
         id,
         senderName: payload.senderName.trim(),
@@ -25777,6 +28308,7 @@ function registerApiRoutes(app, options) {
   registerPrompt7BiRoutes(app);
   registerPrompt8CommRoutes(app, options?.comm);
   registerResellerHybridRoutes(app);
+  registerResellerPackageRoutes(app);
 }
 
 // src/server/createApp.ts

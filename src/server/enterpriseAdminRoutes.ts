@@ -22,6 +22,7 @@ import {
   productCategories,
   products,
   productVariants,
+  resellerPackageOrders,
   rolePermissions,
   roles,
   systemSettings,
@@ -1399,8 +1400,9 @@ export function registerEnterpriseAdminRoutes(app: Express) {
         }
 
         const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+        const reason = String(req.body?.reason ?? '').trim() || null;
         if (verificationStatus !== undefined) {
-          if (!['pending_review', 'approved', 'rejected', 'suspended'].includes(verificationStatus)) {
+          if (!['pending_review', 'approved', 'rejected', 'suspended', 'terminated'].includes(verificationStatus)) {
             return res.status(400).json({ ok: false, message: 'Invalid verificationStatus.' });
           }
           updates.verificationStatus = verificationStatus;
@@ -1431,14 +1433,59 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           updates.longitude = lng || null;
         }
 
-        await db.update(partnerProfiles).set(updates).where(eq(partnerProfiles.id, partnerId));
+        const existingPartner = existingRows[0];
+        const nowIso = new Date().toISOString();
+
+        await db.transaction(async (tx) => {
+          await tx.update(partnerProfiles).set(updates).where(eq(partnerProfiles.id, partnerId));
+
+          if (verificationStatus !== undefined && verificationStatus !== existingPartner.verificationStatus) {
+            const linkedApps = await tx
+              .select()
+              .from(partnerApplications)
+              .where(eq(partnerApplications.userId, existingPartner.userId))
+              .orderBy(desc(partnerApplications.createdAt))
+              .limit(1);
+
+            if (linkedApps.length > 0) {
+              const appRow = linkedApps[0];
+              await tx
+                .update(partnerApplications)
+                .set({
+                  reviewStatus: verificationStatus,
+                  statusReason: reason ?? appRow.statusReason,
+                  ...(verificationStatus === 'suspended' ? { suspendedAt: nowIso } : {}),
+                  ...(verificationStatus === 'terminated' ? { terminatedAt: nowIso } : {}),
+                })
+                .where(eq(partnerApplications.id, appRow.id));
+
+              await tx.insert(partnerApprovalHistory).values({
+                id: crypto.randomUUID(),
+                applicationId: appRow.id,
+                fromStatus: appRow.reviewStatus,
+                toStatus: verificationStatus,
+                decisionReason: reason ?? `Status mitra diubah menjadi ${verificationStatus} oleh ${actor.email}.`,
+                actorUserId: actor.id,
+                actorEmail: actor.email,
+              });
+            }
+
+            if (verificationStatus === 'terminated') {
+              await tx
+                .update(users)
+                .set({ roleId: 'role_customer_member', updatedAt: nowIso })
+                .where(eq(users.id, existingPartner.userId));
+            }
+          }
+        });
+
         await writeAuditLog(
           db,
           actor.id,
           'partner_enterprise_updated',
           'partner_profiles',
           partnerId,
-          updates,
+          { ...updates, reason },
           { actorRole: actor.roleCode, eventType: 'partnership' }
         );
 
@@ -1459,48 +1506,67 @@ export function registerEnterpriseAdminRoutes(app: Express) {
   ) {
     const db = getDb()!;
     const q = String(req.query.q ?? '').trim().toLowerCase();
+    const memberIdFilter = String(req.query.memberId ?? '').trim().toLowerCase();
+    const phoneFilter = String(req.query.phone ?? '').trim().toLowerCase();
+    const packageNameFilter = String(req.query.packageName ?? '').trim().toLowerCase();
+    const applicationStatusFilter = String(req.query.applicationStatus ?? 'all').trim().toLowerCase();
+    const paymentStatusFilter = String(req.query.paymentStatus ?? 'all').trim().toUpperCase();
+    const verificationStatusFilter = String(req.query.verificationStatus ?? 'all').trim().toLowerCase();
+    const dateFrom = String(req.query.dateFrom ?? '').trim();
+    const dateTo = String(req.query.dateTo ?? '').trim();
+
     try {
-      const [allPartners, whRows, balRows, ordRows] = await Promise.all([
-        db
-          .select({
-            id: partnerProfiles.id,
-            userId: partnerProfiles.userId,
-            email: users.email,
-            memberId: users.memberId,
-            partnerCode: partnerProfiles.partnerCode,
-            partnerTier: partnerProfiles.partnerTier,
-            businessName: partnerProfiles.businessName,
-            contactPerson: partnerProfiles.contactPerson,
-            phoneWhatsapp: partnerProfiles.phoneWhatsapp,
-            cityProvince: partnerProfiles.cityProvince,
-            parentPartnerId: partnerProfiles.parentPartnerId,
-            verificationStatus: partnerProfiles.verificationStatus,
-            isPublicListed: partnerProfiles.isPublicListed,
-            publicAddress: partnerProfiles.publicAddress,
-            operatingHours: partnerProfiles.operatingHours,
-            latitude: partnerProfiles.latitude,
-            longitude: partnerProfiles.longitude,
-            approvedAt: partnerProfiles.approvedAt,
-          })
-          .from(partnerProfiles)
-          .innerJoin(users, eq(partnerProfiles.userId, users.id))
-          .orderBy(asc(partnerProfiles.businessName)),
-        db.select().from(warehouses),
-        db
-          .select({
-            warehouseId: inventoryBalances.warehouseId,
-            avail: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
-          })
-          .from(inventoryBalances)
-          .groupBy(inventoryBalances.warehouseId),
-        db
-          .select({
-            buyerUserId: orders.buyerUserId,
-            fulfillmentPartnerId: orders.fulfillmentPartnerId,
-            orderStatus: orders.orderStatus,
-          })
-          .from(orders),
-      ]);
+      const [allPartners, whRows, balRows, ordRows, pkgOrders, appRows, historyRows] =
+        await Promise.all([
+          db
+            .select({
+              id: partnerProfiles.id,
+              userId: partnerProfiles.userId,
+              email: users.email,
+              memberId: users.memberId,
+              fullName: users.fullName,
+              partnerCode: partnerProfiles.partnerCode,
+              partnerTier: partnerProfiles.partnerTier,
+              businessName: partnerProfiles.businessName,
+              contactPerson: partnerProfiles.contactPerson,
+              phoneWhatsapp: partnerProfiles.phoneWhatsapp,
+              cityProvince: partnerProfiles.cityProvince,
+              parentPartnerId: partnerProfiles.parentPartnerId,
+              verificationStatus: partnerProfiles.verificationStatus,
+              isPublicListed: partnerProfiles.isPublicListed,
+              publicAddress: partnerProfiles.publicAddress,
+              operatingHours: partnerProfiles.operatingHours,
+              latitude: partnerProfiles.latitude,
+              longitude: partnerProfiles.longitude,
+              activePackageId: partnerProfiles.activePackageId,
+              activePackageOrderId: partnerProfiles.activePackageOrderId,
+              packageNameSnapshot: partnerProfiles.packageNameSnapshot,
+              packageExpiresAt: partnerProfiles.packageExpiresAt,
+              approvedAt: partnerProfiles.approvedAt,
+              createdAt: partnerProfiles.createdAt,
+            })
+            .from(partnerProfiles)
+            .innerJoin(users, eq(partnerProfiles.userId, users.id))
+            .orderBy(asc(partnerProfiles.businessName)),
+          db.select().from(warehouses),
+          db
+            .select({
+              warehouseId: inventoryBalances.warehouseId,
+              avail: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+            })
+            .from(inventoryBalances)
+            .groupBy(inventoryBalances.warehouseId),
+          db
+            .select({
+              buyerUserId: orders.buyerUserId,
+              fulfillmentPartnerId: orders.fulfillmentPartnerId,
+              orderStatus: orders.orderStatus,
+            })
+            .from(orders),
+          db.select().from(resellerPackageOrders).orderBy(desc(resellerPackageOrders.createdAt)),
+          db.select().from(partnerApplications).orderBy(desc(partnerApplications.createdAt)),
+          db.select().from(partnerApprovalHistory).orderBy(desc(partnerApprovalHistory.createdAt)),
+        ]);
 
       const parentLookup = new Map(allPartners.map((p) => [p.id, p.businessName]));
       const childrenCount = new Map<string, number>();
@@ -1511,15 +1577,17 @@ export function registerEnterpriseAdminRoutes(app: Express) {
       }
       const stockByWh = new Map(balRows.map((b) => [b.warehouseId, Number(b.avail ?? 0)]));
 
+      const latestPkgOrderByUser = new Map<string, (typeof pkgOrders)[number]>();
+      for (const po of pkgOrders) {
+        if (!latestPkgOrderByUser.has(po.userId)) latestPkgOrderByUser.set(po.userId, po);
+      }
+      const latestAppByUser = new Map<string, (typeof appRows)[number]>();
+      for (const a of appRows) {
+        if (a.userId && !latestAppByUser.has(a.userId)) latestAppByUser.set(a.userId, a);
+      }
+
       const filtered = allPartners
         .filter((p) => p.partnerTier === tierCode)
-        .filter((p) =>
-          !q
-            ? true
-            : `${p.businessName} ${p.partnerCode} ${p.cityProvince} ${p.contactPerson}`
-                .toLowerCase()
-                .includes(q)
-        )
         .map((p) => {
           const linkedWarehouses = whRows.filter((w) => w.partnerProfileId === p.id);
           const totalStockUnits = linkedWarehouses.reduce(
@@ -1532,6 +1600,9 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               o.orderStatus !== 'cancelled'
           ).length;
 
+          const pkgOrder = latestPkgOrderByUser.get(p.userId) ?? null;
+          const appRow = latestAppByUser.get(p.userId) ?? null;
+
           return {
             ...p,
             parentBusinessName: p.parentPartnerId ? parentLookup.get(p.parentPartnerId) ?? null : null,
@@ -1539,10 +1610,71 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             linkedWarehousesCount: linkedWarehouses.length,
             totalStockUnits,
             ordersCount,
+            packageName: p.packageNameSnapshot ?? pkgOrder?.packageNameSnapshot ?? null,
+            packageOrderNumber: pkgOrder?.orderNumber ?? null,
+            packagePaymentStatus: pkgOrder?.paymentStatus ?? null,
+            packageFulfillmentStatus: pkgOrder?.fulfillmentStatus ?? null,
+            applicationStatus: appRow?.reviewStatus ?? p.verificationStatus,
+            registeredAt: appRow?.createdAt ?? p.createdAt,
+            suspendedAt: appRow?.suspendedAt ?? null,
+            terminatedAt: appRow?.terminatedAt ?? null,
+          };
+        })
+        .filter((p) => {
+          if (q) {
+            const hay = `${p.businessName} ${p.partnerCode} ${p.cityProvince} ${p.contactPerson} ${p.memberId ?? ''} ${p.phoneWhatsapp} ${p.packageName ?? ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          if (memberIdFilter && !String(p.memberId ?? '').toLowerCase().includes(memberIdFilter)) {
+            return false;
+          }
+          if (phoneFilter && !String(p.phoneWhatsapp ?? '').toLowerCase().includes(phoneFilter)) {
+            return false;
+          }
+          if (
+            packageNameFilter &&
+            !String(p.packageName ?? '').toLowerCase().includes(packageNameFilter)
+          ) {
+            return false;
+          }
+          if (
+            verificationStatusFilter !== 'all' &&
+            p.verificationStatus.toLowerCase() !== verificationStatusFilter
+          ) {
+            return false;
+          }
+          if (
+            applicationStatusFilter !== 'all' &&
+            String(p.applicationStatus ?? '').toLowerCase() !== applicationStatusFilter
+          ) {
+            return false;
+          }
+          if (
+            paymentStatusFilter !== 'all' &&
+            String(p.packagePaymentStatus ?? '').toUpperCase() !== paymentStatusFilter
+          ) {
+            return false;
+          }
+          if (dateFrom && p.registeredAt < dateFrom) return false;
+          if (dateTo && p.registeredAt.slice(0, 10) > dateTo) return false;
+          return true;
+        });
+
+      const appMap = new Map(appRows.map((a) => [a.id, a]));
+      const statusHistory = historyRows
+        .filter((h) => appMap.get(h.applicationId)?.partnershipTier === tierCode)
+        .slice(0, 80)
+        .map((h) => {
+          const app = appMap.get(h.applicationId);
+          return {
+            ...h,
+            applicantMemberId: app?.applicantMemberId ?? null,
+            applicantName: app?.applicantName ?? null,
+            companyOrStoreName: app?.companyOrStoreName ?? null,
           };
         });
 
-      return res.json({ ok: true, items: filtered });
+      return res.json({ ok: true, items: filtered, statusHistory });
     } catch (err) {
       return res.status(500).json({
         ok: false,

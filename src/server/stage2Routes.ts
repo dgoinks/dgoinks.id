@@ -17,6 +17,8 @@ import {
   passwordResetTokens,
   productCategories,
   products,
+  resellerPackageOrders,
+  resellerPackages,
   roles,
   userRoles,
   userSessions,
@@ -334,6 +336,10 @@ export async function loadAuthenticatedUserById(
           bankName: pp.bankName,
           bankAccountNumber: pp.bankAccountNumber,
           bankAccountHolder: pp.bankAccountHolder,
+          activePackageId: pp.activePackageId ?? null,
+          activePackageOrderId: pp.activePackageOrderId ?? null,
+          packageNameSnapshot: pp.packageNameSnapshot ?? null,
+          packageExpiresAt: pp.packageExpiresAt ?? null,
           approvedAt: pp.approvedAt,
         }
       : null,
@@ -2001,18 +2007,26 @@ export function registerStage2Routes(app: Express) {
           'revision_required',
           'approved',
           'rejected',
+          'suspended',
+          'terminated',
         ].includes(reviewStatus)
       ) {
         return res.status(400).json({ ok: false, message: 'Invalid reviewStatus value.' });
       }
 
-      if ((reviewStatus === 'rejected' || reviewStatus === 'revision_required') && !reviewNotes) {
+      if (
+        (reviewStatus === 'rejected' ||
+          reviewStatus === 'revision_required' ||
+          reviewStatus === 'suspended' ||
+          reviewStatus === 'terminated') &&
+        !reviewNotes
+      ) {
         return res.status(400).json({
           ok: false,
           message:
             reviewStatus === 'revision_required'
               ? 'Please include clear revision notes when requesting application revisions.'
-              : 'Please include a decision reason when rejecting a partner application.',
+              : 'Please include a clear decision reason when rejecting, suspending, or terminating a partner.',
         });
       }
 
@@ -2043,19 +2057,48 @@ export function registerStage2Routes(app: Express) {
           });
         }
 
+        // Strict Payment Verification Gate for Paid Reseller Packages
+        let linkedPkgOrder: typeof resellerPackageOrders.$inferSelect | null = null;
+        let linkedValidityDays: number | null = null;
+        if (application.packageOrderId) {
+          const ordRows = await db
+            .select()
+            .from(resellerPackageOrders)
+            .where(eq(resellerPackageOrders.id, application.packageOrderId))
+            .limit(1);
+          linkedPkgOrder = ordRows[0] ?? null;
+
+          if (linkedPkgOrder && reviewStatus === 'approved') {
+            if (linkedPkgOrder.totalAmountSnapshot > 0 && linkedPkgOrder.paymentStatus !== 'PAID') {
+              return res.status(400).json({
+                ok: false,
+                message: `Pembayaran paket "${linkedPkgOrder.packageNameSnapshot}" (${linkedPkgOrder.orderNumber}) masih berstatus ${linkedPkgOrder.paymentStatus}. Verifikasi pembayaran ke PAID terlebih dahulu sebelum menyetujui pengajuan reseller.`,
+              });
+            }
+            const pkgRows = await db
+              .select({ validityDays: resellerPackages.validityDays })
+              .from(resellerPackages)
+              .where(eq(resellerPackages.id, linkedPkgOrder.packageId))
+              .limit(1);
+            linkedValidityDays = pkgRows[0]?.validityDays ?? null;
+          }
+        }
+
         const nowIso = new Date().toISOString();
         let provisionedUserAccount = false;
 
         await db.transaction(async (tx) => {
-          await tx
-            .update(partnerApplications)
-            .set({
-              reviewStatus,
-              reviewNotes,
-              reviewedByUserId: actor.id,
-              reviewedAt: nowIso,
-            })
-            .where(eq(partnerApplications.id, appId));
+          const appUpdates: Record<string, unknown> = {
+            reviewStatus,
+            reviewNotes,
+            reviewedByUserId: actor.id,
+            reviewedAt: nowIso,
+            statusReason: reviewNotes,
+          };
+          if (reviewStatus === 'suspended') appUpdates.suspendedAt = nowIso;
+          if (reviewStatus === 'terminated') appUpdates.terminatedAt = nowIso;
+
+          await tx.update(partnerApplications).set(appUpdates).where(eq(partnerApplications.id, appId));
 
           await tx.insert(partnerApprovalHistory).values({
             id: crypto.randomUUID(),
@@ -2066,6 +2109,31 @@ export function registerStage2Routes(app: Express) {
             actorUserId: actor.id,
             actorEmail: actor.email,
           });
+
+          if (reviewStatus === 'suspended' || reviewStatus === 'terminated') {
+            const targetUid = application.userId;
+            if (targetUid) {
+              await tx
+                .update(partnerProfiles)
+                .set({ verificationStatus: reviewStatus, updatedAt: nowIso })
+                .where(eq(partnerProfiles.userId, targetUid));
+
+              if (reviewStatus === 'terminated') {
+                const uRows = await tx
+                  .select({ id: users.id, roleCode: roles.code })
+                  .from(users)
+                  .innerJoin(roles, eq(users.roleId, roles.id))
+                  .where(eq(users.id, targetUid))
+                  .limit(1);
+                if (uRows.length > 0 && !isAdminRole(uRows[0].roleCode)) {
+                  await tx
+                    .update(users)
+                    .set({ roleId: 'role_customer_member', updatedAt: nowIso })
+                    .where(eq(users.id, targetUid));
+                }
+              }
+            }
+          }
 
           if (reviewStatus === 'approved') {
             const tierCode = application.partnershipTier as PartnershipTierCode;
@@ -2098,7 +2166,7 @@ export function registerStage2Routes(app: Express) {
                   })
                   .onConflictDoNothing();
 
-                // Activate partner role on user primary role (unless already Admin/Super Admin)
+                // Activate partner role on same user primary role (preserving same account & memberId)
                 if (!isAdminRole(targetUser.roleCode)) {
                   await tx
                     .update(users)
@@ -2116,6 +2184,11 @@ export function registerStage2Routes(app: Express) {
                 .from(partnerProfiles)
                 .where(eq(partnerProfiles.userId, targetUser.id))
                 .limit(1);
+
+              const computedExpiresAt =
+                linkedValidityDays && linkedValidityDays > 0
+                  ? new Date(Date.now() + linkedValidityDays * 24 * 60 * 60 * 1000).toISOString()
+                  : null;
 
               let provisionedPartnerId: string;
               let provisionedPartnerCode: string;
@@ -2136,6 +2209,14 @@ export function registerStage2Routes(app: Express) {
                     verificationStatus: 'approved',
                     approvedByUserId: actor.id,
                     approvedAt: nowIso,
+                    ...(linkedPkgOrder
+                      ? {
+                          activePackageId: linkedPkgOrder.packageId,
+                          activePackageOrderId: linkedPkgOrder.id,
+                          packageNameSnapshot: linkedPkgOrder.packageNameSnapshot,
+                          packageExpiresAt: computedExpiresAt,
+                        }
+                      : {}),
                     updatedAt: nowIso,
                   })
                   .where(eq(partnerProfiles.id, existingPartner[0].id));
@@ -2155,11 +2236,15 @@ export function registerStage2Routes(app: Express) {
                   isPublicListed: false,
                   approvedByUserId: actor.id,
                   approvedAt: nowIso,
+                  activePackageId: linkedPkgOrder?.packageId ?? null,
+                  activePackageOrderId: linkedPkgOrder?.id ?? null,
+                  packageNameSnapshot: linkedPkgOrder?.packageNameSnapshot ?? null,
+                  packageExpiresAt: computedExpiresAt,
                 });
               }
 
               if (tierCode === 'reseller') {
-                await ensureResellerWarehouse(tx, {
+                const wh = await ensureResellerWarehouse(tx, {
                   id: provisionedPartnerId,
                   partnerCode: provisionedPartnerCode,
                   businessName: application.companyOrStoreName,
@@ -2168,6 +2253,13 @@ export function registerStage2Routes(app: Express) {
                   cityProvince: application.cityProvince,
                   publicAddress: provisionedPublicAddress,
                 });
+
+                if (linkedPkgOrder) {
+                  await tx
+                    .update(resellerPackageOrders)
+                    .set({ targetResellerWarehouseId: wh.id, updatedAt: nowIso })
+                    .where(eq(resellerPackageOrders.id, linkedPkgOrder.id));
+                }
               }
             }
           }

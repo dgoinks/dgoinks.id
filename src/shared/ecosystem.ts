@@ -248,6 +248,10 @@ export interface PartnerProfileSummary {
   bankName?: string | null;
   bankAccountNumber?: string | null;
   bankAccountHolder?: string | null;
+  activePackageId?: string | null;
+  activePackageOrderId?: string | null;
+  packageNameSnapshot?: string | null;
+  packageExpiresAt?: string | null;
 }
 
 export interface AuthenticatedUser {

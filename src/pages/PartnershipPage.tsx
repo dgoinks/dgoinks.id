@@ -1,8 +1,19 @@
-import { CheckCircle2, Clock, Info, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Info,
+  Package,
+  RefreshCw,
+  ShieldAlert,
+  UserPlus,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  formatCurrencyAmount,
   formatPartnerTierLabel,
   getLocalizedPartnershipTiers,
+  type AppRoute,
   type AuthenticatedUser,
   type PartnerApplicationRecord,
   type PartnershipTierCode,
@@ -13,11 +24,15 @@ import {
   validatePrompt3PartnerApplication,
   type Prompt3PartnerApplicationInput,
 } from '../shared/portal';
+import {
+  formatPackagePaymentStatusLabel,
+  formatPartnershipLifecycleLabel,
+} from '../shared/resellerPackages';
 import { PartnershipCard } from '../components/PartnershipCard';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { SelectField, TextAreaField, TextField } from '../components/ui/FormFields';
-import { DatabaseStatusBanner } from '../components/ui/StateViews';
+import { DatabaseStatusBanner, EmptyState } from '../components/ui/StateViews';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useLocalizedCopy } from '../utils/languageContext';
 import { apiFetch } from '../utils/sessionClient';
@@ -28,6 +43,7 @@ interface PartnershipPageProps {
   dbConfigured: boolean;
   dbConnected: boolean;
   dbMessage?: string;
+  onNavigate?: (route: AppRoute) => void;
 }
 
 export function PartnershipPage({
@@ -36,20 +52,60 @@ export function PartnershipPage({
   dbConfigured,
   dbConnected,
   dbMessage,
+  onNavigate,
 }: PartnershipPageProps) {
   const { language, bi } = useLocalizedCopy();
   const formRef = useRef<HTMLDivElement | null>(null);
+  const packageFlowRef = useRef<HTMLDivElement | null>(null);
 
   const localizedTiers = useMemo(() => getLocalizedPartnershipTiers(language), [language]);
-  const tierOptions = useMemo(
+  const nonResellerTierOptions = useMemo(
     () =>
-      localizedTiers.map((t) => ({
-        value: t.code,
-        label: `${t.title} — ${t.subtitle}`,
-      })),
+      localizedTiers
+        .filter((t) => t.code !== 'reseller')
+        .map((t) => ({
+          value: t.code,
+          label: `${t.title} — ${t.subtitle}`,
+        })),
     [localizedTiers]
   );
 
+  // Purchasable Reseller Packages (from Turso; only valid HPP + SKU + stock)
+  const [packagesLoading, setPackagesLoading] = useState(true);
+  const [resellerPackages, setResellerPackages] = useState<any[]>([]);
+  const [selectedPackageId, setSelectedPackageId] = useState<string>('');
+  const [lifecycleStatus, setLifecycleStatus] = useState<string>('CUSTOMER');
+  const [packageOrders, setPackageOrders] = useState<any[]>([]);
+
+  // Single-account reseller package registration form state
+  const [rslApplicantName, setRslApplicantName] = useState(authUser?.fullName ?? '');
+  const [rslStoreName, setRslStoreName] = useState('');
+  const [rslPhone, setRslPhone] = useState(authUser?.phoneWhatsapp ?? '');
+  const [rslCityProvince, setRslCityProvince] = useState(
+    authUser?.customerProfile?.preferredCity ?? ''
+  );
+  const [rslDistrict, setRslDistrict] = useState('');
+  const [rslStreetAddress, setRslStreetAddress] = useState('');
+  const [rslPostalCode, setRslPostalCode] = useState('');
+  const [rslBusinessSummary, setRslBusinessSummary] = useState('');
+  const [rslPaymentMethod, setRslPaymentMethod] = useState('bank_transfer');
+  const [rslAcceptTerms, setRslAcceptTerms] = useState(false);
+  const [rslSubmitting, setRslSubmitting] = useState(false);
+  const [rslFeedback, setRslFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
+  );
+
+  // Payment instruction & proof form state
+  const [proofRefDraft, setProofRefDraft] = useState('');
+  const [proofUrlDraft, setProofUrlDraft] = useState('');
+  const [proofNotesDraft, setProofNotesDraft] = useState('');
+  const [paymentActionBusy, setPaymentActionBusy] = useState(false);
+  const [paymentFeedback, setPaymentFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Non-reseller institutional/Hub/Distributor form state
   const [form, setForm] = useState<Prompt3PartnerApplicationInput>({
     applicantName: authUser?.fullName ?? '',
     applicantMemberId: authUser?.memberId ?? '',
@@ -58,7 +114,7 @@ export function PartnershipPage({
     phoneWhatsapp: authUser?.phoneWhatsapp ?? '',
     cityProvince: authUser?.customerProfile?.preferredCity ?? '',
     district: '',
-    partnershipTier: initialTier ?? '',
+    partnershipTier: initialTier && initialTier !== 'reseller' ? initialTier : '',
     businessSummary: '',
     acceptTerms: false,
     businessDetails: {},
@@ -79,6 +135,38 @@ export function PartnershipPage({
   const [revisePhone, setRevisePhone] = useState('');
   const [reviseSummary, setReviseSummary] = useState('');
   const [resubmitting, setResubmitting] = useState(false);
+
+  const loadResellerPackagesAndStatus = useCallback(async () => {
+    setPackagesLoading(true);
+    try {
+      const pkgRes = await apiFetch('/api/reseller-packages', { credentials: 'same-origin' });
+      const pkgJson = await pkgRes.json();
+      const pkgList: any[] = Array.isArray(pkgJson.items) ? pkgJson.items : [];
+      setResellerPackages(pkgList);
+      setSelectedPackageId((prev) => {
+        if (prev && pkgList.some((p) => p.id === prev)) return prev;
+        return pkgList[0]?.id ?? '';
+      });
+
+      if (authUser) {
+        const stRes = await apiFetch('/api/reseller-packages/my-status', {
+          credentials: 'same-origin',
+        });
+        if (stRes.ok) {
+          const stJson = await stRes.json();
+          setLifecycleStatus(stJson.lifecycleStatus ?? 'CUSTOMER');
+          setPackageOrders(Array.isArray(stJson.packageOrders) ? stJson.packageOrders : []);
+        }
+      } else {
+        setLifecycleStatus('CUSTOMER');
+        setPackageOrders([]);
+      }
+    } catch {
+      // Non-fatal fallback
+    } finally {
+      setPackagesLoading(false);
+    }
+  }, [authUser]);
 
   const loadMyApplications = useCallback(async () => {
     if (!authUser) {
@@ -105,7 +193,7 @@ export function PartnershipPage({
   }, [authUser]);
 
   useEffect(() => {
-    if (initialTier) {
+    if (initialTier && initialTier !== 'reseller') {
       setForm((prev) => ({ ...prev, partnershipTier: initialTier }));
     }
   }, [initialTier]);
@@ -120,11 +208,30 @@ export function PartnershipPage({
         phoneWhatsapp: prev.phoneWhatsapp || authUser.phoneWhatsapp || '',
         cityProvince: prev.cityProvince || authUser.customerProfile?.preferredCity || '',
       }));
+      setRslApplicantName((prev) => prev || authUser.fullName);
+      setRslPhone((prev) => prev || authUser.phoneWhatsapp || '');
+      setRslCityProvince((prev) => prev || authUser.customerProfile?.preferredCity || '');
     }
     loadMyApplications();
-  }, [authUser, loadMyApplications]);
+    loadResellerPackagesAndStatus();
+  }, [authUser, loadMyApplications, loadResellerPackagesAndStatus]);
+
+  const selectedPackage = useMemo(
+    () => resellerPackages.find((p) => p.id === selectedPackageId) ?? null,
+    [resellerPackages, selectedPackageId]
+  );
+
+  const handleChoosePackage = (pkgId: string) => {
+    setSelectedPackageId(pkgId);
+    setRslFeedback(null);
+    packageFlowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const handleSelectTier = (tierCode: PartnershipTierCode) => {
+    if (tierCode === 'reseller') {
+      packageFlowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     setForm((prev) => ({
       ...prev,
       partnershipTier: tierCode,
@@ -132,6 +239,132 @@ export function PartnershipPage({
     }));
     setErrors((prev) => ({ ...prev, partnershipTier: undefined, businessDetails: undefined }));
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSubmitResellerRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRslFeedback(null);
+    if (!authUser) {
+      setRslFeedback({
+        type: 'error',
+        message: bi(
+          'Silakan buat akun atau masuk terlebih dahulu agar ID Member Anda tetap tunggal.',
+          'Please register or sign in first so your single Member ID is preserved.'
+        ),
+      });
+      return;
+    }
+    if (!selectedPackage) {
+      setRslFeedback({
+        type: 'error',
+        message: bi('Pilih paket reseller terlebih dahulu.', 'Please select a reseller package first.'),
+      });
+      return;
+    }
+
+    setRslSubmitting(true);
+    try {
+      const res = await apiFetch('/api/reseller/register-application', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          packageId: selectedPackage.id,
+          applicantName: rslApplicantName,
+          companyOrStoreName: rslStoreName,
+          phoneWhatsapp: rslPhone,
+          cityProvince: rslCityProvince,
+          district: rslDistrict,
+          streetAddress: rslStreetAddress,
+          postalCode: rslPostalCode,
+          businessSummary: rslBusinessSummary,
+          paymentMethod: rslPaymentMethod,
+          acceptedTerms: rslAcceptTerms,
+        }),
+      });
+      const json = await res.json();
+      setRslFeedback({
+        type: res.ok ? 'success' : 'error',
+        message:
+          json.message ??
+          (res.ok
+            ? bi('Pengajuan reseller dan pesanan paket berhasil tercatat.', 'Reseller application submitted.')
+            : bi('Gagal mengirim pengajuan reseller.', 'Unable to submit reseller application.')),
+      });
+      if (res.ok) {
+        setRslStoreName('');
+        setRslStreetAddress('');
+        setRslBusinessSummary('');
+        setRslAcceptTerms(false);
+        await loadMyApplications();
+        await loadResellerPackagesAndStatus();
+      }
+    } catch {
+      setRslFeedback({
+        type: 'error',
+        message: bi('Terjadi kendala jaringan saat mendaftar reseller.', 'Network error submitting registration.'),
+      });
+    } finally {
+      setRslSubmitting(false);
+    }
+  };
+
+  const handleInitiatePackagePayment = async (orderId: string, method: string) => {
+    setPaymentActionBusy(true);
+    setPaymentFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/reseller-packages/orders/${encodeURIComponent(orderId)}/initiate-payment`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ paymentMethod: method }),
+        }
+      );
+      const json = await res.json();
+      setPaymentFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: json.message ?? bi('Instruksi pembayaran diperbarui.', 'Payment initiated.'),
+      });
+      if (res.ok) await loadResellerPackagesAndStatus();
+    } finally {
+      setPaymentActionBusy(false);
+    }
+  };
+
+  const handleSubmitPaymentProof = async (e: React.FormEvent, orderId: string) => {
+    e.preventDefault();
+    setPaymentActionBusy(true);
+    setPaymentFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/reseller-packages/orders/${encodeURIComponent(orderId)}/payment-proof`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            proofReference: proofRefDraft,
+            proofImageUrl: proofUrlDraft.trim() || undefined,
+            notes: proofNotesDraft.trim() || undefined,
+          }),
+        }
+      );
+      const json = await res.json();
+      setPaymentFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: json.message ?? bi('Bukti pembayaran dikirim.', 'Payment proof submitted.'),
+      });
+      if (res.ok) {
+        setProofRefDraft('');
+        setProofUrlDraft('');
+        setProofNotesDraft('');
+        await loadResellerPackagesAndStatus();
+      }
+    } finally {
+      setPaymentActionBusy(false);
+    }
   };
 
   const activeCategorySpecs = form.partnershipTier
@@ -160,16 +393,14 @@ export function PartnershipPage({
       const data = await response.json();
 
       if (!response.ok) {
-        if (data.errors) {
-          setErrors(data.errors);
-        }
+        if (data.errors) setErrors(data.errors);
         setSubmitFeedback({
           type: 'error',
           message:
             data.message ??
             bi(
               'Gagal mengirim pengajuan kemitraan saat ini. Mohon periksa kembali isian formulir Anda.',
-              'Unable to submit application right now. Please verify your submission details.'
+              'Unable to submit application right now.'
             ),
         });
         return;
@@ -181,7 +412,7 @@ export function PartnershipPage({
           data.message ??
           bi(
             'Pengajuan berhasil diterima dan masuk antrean tinjauan administratif PT AINK JAYA SEJAHTERA.',
-            'Application received and queued for administrative review by PT AINK JAYA SEJAHTERA.'
+            'Application received and queued for administrative review.'
           ),
       });
       setForm({
@@ -201,10 +432,7 @@ export function PartnershipPage({
     } catch {
       setSubmitFeedback({
         type: 'error',
-        message: bi(
-          'Terjadi kendala jaringan saat mengirim pengajuan kemitraan.',
-          'Network error occurred while submitting your partnership application.'
-        ),
+        message: bi('Terjadi kendala jaringan saat mengirim pengajuan kemitraan.', 'Network error submitting application.'),
       });
     } finally {
       setSubmitting(false);
@@ -212,6 +440,7 @@ export function PartnershipPage({
   };
 
   const latestApp = myApps[0] ?? null;
+  const latestPkgOrder = packageOrders[0] ?? null;
 
   const handleResubmitRevision = async (e: React.FormEvent, appId: string) => {
     e.preventDefault();
@@ -233,15 +462,9 @@ export function PartnershipPage({
       const data = await res.json();
       setSubmitFeedback({
         type: res.ok ? 'success' : 'error',
-        message:
-          data.message ??
-          (res.ok
-            ? bi('Revisi pengajuan berhasil dikirim kembali.', 'Revision resubmitted.')
-            : bi('Gagal mengirim ulang revisi.', 'Unable to resubmit revision.')),
+        message: data.message ?? bi('Revisi dikirim.', 'Revision resubmitted.'),
       });
-      if (res.ok) {
-        await loadMyApplications();
-      }
+      if (res.ok) await loadMyApplications();
     } finally {
       setResubmitting(false);
     }
@@ -249,158 +472,761 @@ export function PartnershipPage({
 
   return (
     <div className="bg-[#FAFFF4] min-h-[75vh] py-10 sm:py-14">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-10">
         <div className="max-w-3xl">
           <p className="text-sm font-semibold text-[#28643B]">
-            {bi('Ekosistem Kemitraan DGOINKS', 'DGOINKS Partnership Ecosystem')}
+            {bi('Pendaftaran Reseller & Kemitraan DGOINKS', 'DGOINKS Reseller Registration & Partnership')}
           </p>
           <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#17211B] sm:text-4xl">
             {bi(
-              'Bertumbuh Bersama Melalui Kolaborasi Terstruktur',
-              'Grow Together Through Structured Collaboration'
+              'Daftar Menjadi Reseller dengan Akun & ID Member Tunggal',
+              'Register as a Reseller Using Your Single Member ID'
             )}
           </h1>
           <p className="mt-3 text-base leading-relaxed text-[#5A695E]">
             {bi(
-              'PT AINK JAYA SEJAHTERA menata jaringan distribusi melalui empat kategori kemitraan yang saling melengkapi. Ketentuan komersial dan pasokan dibahas secara transparan pada proses peninjauan resmi.',
-              'PT AINK JAYA SEJAHTERA organizes distribution across four complementary partnership tiers. Commercial terms, supply terms, and onboarding eligibility are discussed transparently during administrative review—never through speculative promises.'
+              'Semua calon reseller menggunakan akun pelanggan dan ID Member yang sudah dimiliki (contoh ID00001). Pilih paket kemitraan resmi dengan rincian biaya transparan, selesaikan pembayaran paket, dan akses Reseller Dashboard aktif setelah persetujuan admin.',
+              'Every reseller uses their existing customer account and Member ID. Select an official package with transparent itemized pricing, complete payment verification, and unlock your Reseller Dashboard upon admin approval.'
             )}
           </p>
         </div>
 
         {/* Signed-in Single Account Lifecycle Tracker */}
         {authUser ? (
-          <Card padding="lg" className="mt-6">
+          <Card padding="lg">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold text-[#28643B]">
-                  {bi('Perjalanan Akun Tunggal', 'Single-Account Partnership Journey')} ·{' '}
-                  <span className="font-mono">{authUser.memberId}</span>
+                  {bi('Status Akun Tunggal', 'Single-Account Lifecycle')} ·{' '}
+                  <span className="font-mono font-bold">{authUser.memberId}</span>
                 </p>
                 <h2 className="mt-0.5 font-display text-lg font-bold text-[#17211B]">
                   {bi(
-                    'CUSTOMER → PENGAJUAN → PENINJAUAN → KEPUTUSAN → AKTIF',
-                    'CUSTOMER → APPLICATION SUBMITTED → UNDER REVIEW → DECISION → ACTIVE'
+                    'PELANGGAN → PILIH PAKET → PENGAJUAN → PEMBAYARAN → PENINJAUAN ADMIN → RESELLER AKTIF',
+                    'CUSTOMER → SELECT PACKAGE → APPLICATION → PAYMENT → ADMIN REVIEW → ACTIVE RESELLER'
                   )}
                 </h2>
                 <p className="mt-0.5 text-xs text-[#5A695E]">
                   {bi(
-                    'ID Member Anda tetap sama sepanjang proses. Penolakan atau permintaan revisi tidak akan menghapus akun pelanggan Anda.',
-                    'Your Member ID stays unchanged throughout the process. Rejections or revision requests never delete your customer account.'
+                    'Sistem tidak membuat akun ganda. Hak akses reseller ditambahkan langsung pada akun ini setelah verifikasi.',
+                    'No duplicate account is created. Reseller permissions activate on this same account.'
                   )}
                 </p>
               </div>
-              {latestApp ? (
-                <StatusBadge
-                  tone={
-                    latestApp.reviewStatus === 'approved'
-                      ? 'success'
-                      : latestApp.reviewStatus === 'rejected'
-                        ? 'error'
-                        : latestApp.reviewStatus === 'under_review'
-                          ? 'info'
-                          : 'warning'
-                  }
-                  label={formatReviewStatusLabel(latestApp.reviewStatus, language)}
-                />
-              ) : (
-                <StatusBadge tone="neutral" label={bi('Customer Terdaftar', 'Registered Customer')} />
-              )}
+              <StatusBadge
+                tone={
+                  lifecycleStatus === 'ACTIVE' || lifecycleStatus === 'APPROVED'
+                    ? 'success'
+                    : ['SUSPENDED', 'TERMINATED', 'REJECTED'].includes(lifecycleStatus)
+                      ? 'error'
+                      : 'warning'
+                }
+                label={formatPartnershipLifecycleLabel(lifecycleStatus)}
+              />
             </div>
 
-            {latestApp ? (
-              <div className="mt-4 space-y-3 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 text-xs">
+            {latestPkgOrder ? (
+              <div className="mt-4 rounded-[14px] border border-[#B9DBA0] bg-[#FAFFF4] p-4 text-xs space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[#17211B]">
-                    {latestApp.companyOrStoreName} ·{' '}
-                    {formatPartnerTierLabel(latestApp.partnershipTier, language)}
-                  </span>
-                  <span className="tabular-nums text-[#5A695E]">
-                    {latestApp.createdAt.slice(0, 10)}
-                  </span>
+                  <div>
+                    <span className="font-mono text-sm font-bold text-[#17211B]">
+                      {latestPkgOrder.orderNumber}
+                    </span>{' '}
+                    · <strong className="text-[#28643B]">{latestPkgOrder.packageNameSnapshot}</strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge
+                      tone={
+                        latestPkgOrder.paymentStatus === 'PAID'
+                          ? 'success'
+                          : ['FAILED', 'EXPIRED', 'REFUNDED'].includes(latestPkgOrder.paymentStatus)
+                            ? 'error'
+                            : 'warning'
+                      }
+                      label={formatPackagePaymentStatusLabel(latestPkgOrder.paymentStatus)}
+                    />
+                    <span className="font-bold tabular-nums text-[#17211B]">
+                      {formatCurrencyAmount(latestPkgOrder.totalAmountSnapshot, latestPkgOrder.currency)}
+                    </span>
+                  </div>
                 </div>
-                {latestApp.reviewNotes ? (
-                  <p className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] p-2.5 text-[#17211B]">
-                    <strong>{bi('Catatan Admin:', 'Admin Notes:')}</strong> {latestApp.reviewNotes}
+
+                {/* Separated Cost Snapshot */}
+                <div className="grid gap-2 sm:grid-cols-4 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 tabular-nums">
+                  <div>
+                    <span className="text-[#5A695E]">{bi('Biaya Paket Kemitraan:', 'Partnership Fee:')}</span>
+                    <p className="font-semibold">
+                      {formatCurrencyAmount(latestPkgOrder.packageFeeSnapshot, latestPkgOrder.currency)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#5A695E]">{bi('Nilai Produk Fisik:', 'Physical Products:')}</span>
+                    <p className="font-semibold">
+                      {formatCurrencyAmount(latestPkgOrder.productValueSnapshot, latestPkgOrder.currency)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#5A695E]">{bi('Biaya Pengiriman:', 'Shipping Cost:')}</span>
+                    <p className="font-semibold">
+                      {formatCurrencyAmount(latestPkgOrder.shippingCostSnapshot, latestPkgOrder.currency)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#5A695E]">{bi('Biaya Transaksi Lain:', 'Other Fees:')}</span>
+                    <p className="font-semibold">
+                      {formatCurrencyAmount(latestPkgOrder.otherFeesSnapshot, latestPkgOrder.currency)}
+                    </p>
+                  </div>
+                </div>
+
+                {latestPkgOrder.payment ? (
+                  <p className="text-[#5A695E]">
+                    {bi('Referensi Pembayaran:', 'Payment Reference:')}{' '}
+                    <strong className="font-mono text-[#17211B]">
+                      {latestPkgOrder.payment.paymentReference}
+                    </strong>
+                    {latestPkgOrder.payment.proofReference
+                      ? ` · ${bi('Bukti:', 'Proof:')} ${latestPkgOrder.payment.proofReference}`
+                      : ''}
                   </p>
                 ) : null}
 
-                {latestApp.reviewStatus === 'revision_required' ? (
+                {!['PAID', 'REFUNDED'].includes(latestPkgOrder.paymentStatus) ? (
                   <form
-                    onSubmit={(e) => handleResubmitRevision(e, latestApp.id)}
-                    className="mt-3 space-y-3 rounded-[12px] border border-[#E7CB97] bg-[#FFF8EB] p-4"
+                    onSubmit={(e) => handleSubmitPaymentProof(e, latestPkgOrder.id)}
+                    className="rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 space-y-3"
                   >
-                    <div className="flex items-center gap-2 font-semibold text-[#8F5810]">
-                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                      <span>
-                        {bi(
-                          'Pengajuan Memerlukan Revisi — Perbarui & Kirim Ulang',
-                          'Revision Required — Update & Resubmit'
-                        )}
-                      </span>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <TextField
-                        id="revise-company"
-                        label={bi('Nama Toko / Usaha', 'Company / Store Name')}
-                        value={reviseCompany}
-                        onChange={(e) => setReviseCompany(e.target.value)}
-                      />
-                      <TextField
-                        id="revise-phone"
-                        label={bi('WhatsApp / HP', 'WhatsApp / Phone')}
-                        value={revisePhone}
-                        onChange={(e) => setRevisePhone(e.target.value)}
-                      />
-                      <TextField
-                        id="revise-city"
-                        label={bi('Kota & Provinsi', 'City & Province')}
-                        value={reviseCity}
-                        onChange={(e) => setReviseCity(e.target.value)}
-                      />
-                      <TextField
-                        id="revise-district"
-                        label={bi('Kecamatan', 'District')}
-                        value={reviseDistrict}
-                        onChange={(e) => setReviseDistrict(e.target.value)}
-                      />
-                    </div>
-                    <TextAreaField
-                      id="revise-summary"
-                      label={bi('Ringkasan Usaha Revisi', 'Revised Business Summary')}
-                      rows={3}
-                      value={reviseSummary}
-                      onChange={(e) => setReviseSummary(e.target.value)}
-                    />
-                    <div className="flex justify-end">
-                      <Button type="submit" variant="primary" size="sm" disabled={resubmitting}>
-                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-[#17211B] flex items-center gap-1.5">
+                        <CreditCard className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
                         <span>
-                          {resubmitting
-                            ? bi('Mengirim Ulang...', 'Resubmitting...')
-                            : bi('Kirim Ulang Revisi untuk Peninjauan', 'Resubmit Revision for Review')}
+                          {bi(
+                            'Konfirmasi / Kirim Referensi Pembayaran Paket',
+                            'Submit Package Payment Reference / Proof'
+                          )}
                         </span>
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={paymentActionBusy}
+                        onClick={() =>
+                          handleInitiatePackagePayment(
+                            latestPkgOrder.id,
+                            latestPkgOrder.payment?.paymentMethod || 'bank_transfer'
+                          )
+                        }
+                      >
+                        {bi('Muat Ulang Instruksi Bayar', 'Initiate Payment Instruction')}
                       </Button>
                     </div>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        required
+                        value={proofRefDraft}
+                        onChange={(e) => setProofRefDraft(e.target.value)}
+                        placeholder={bi('No. Referensi Transfer / VA *', 'Transfer / VA Ref *')}
+                        className="h-9 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={proofUrlDraft}
+                        onChange={(e) => setProofUrlDraft(e.target.value)}
+                        placeholder={bi('URL Bukti Transfer (Opsional)', 'Proof Image URL (Optional)')}
+                        className="h-9 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={proofNotesDraft}
+                        onChange={(e) => setProofNotesDraft(e.target.value)}
+                        placeholder={bi('Catatan pengirim (Nama bank/rekening)', 'Sender notes')}
+                        className="h-9 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-xs"
+                      />
+                    </div>
+                    {paymentFeedback ? (
+                      <p
+                        className={`font-medium ${
+                          paymentFeedback.type === 'success' ? 'text-[#28643B]' : 'text-[#9F303F]'
+                        }`}
+                      >
+                        {paymentFeedback.message}
+                      </p>
+                    ) : null}
+                    <Button type="submit" variant="primary" size="sm" disabled={paymentActionBusy}>
+                      {paymentActionBusy
+                        ? bi('Mengirim...', 'Submitting...')
+                        : bi('Kirim Bukti Pembayaran Paket', 'Submit Package Payment Proof')}
+                    </Button>
                   </form>
                 ) : null}
+
+                {latestPkgOrder.fulfillmentStatus === 'DISPATCHED' ? (
+                  <p className="font-semibold text-[#28643B]">
+                    {bi(
+                      `Paket telah dikirim (${latestPkgOrder.courierName ?? ''} · ${latestPkgOrder.trackingNumber ?? ''}). Setelah diterima, buka Portal → Reseller Dashboard → Paket Kemitraan Saya untuk konfirmasi terima barang.`,
+                      `Package dispatched. Open Portal → My Package to confirm delivery into your Own Stock.`
+                    )}
+                  </p>
+                ) : null}
               </div>
+            ) : null}
+
+            {latestApp && latestApp.reviewStatus === 'revision_required' ? (
+              <form
+                onSubmit={(e) => handleResubmitRevision(e, latestApp.id)}
+                className="mt-4 space-y-3 rounded-[12px] border border-[#E7CB97] bg-[#FFF8EB] p-4"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#8F5810]">
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>{bi('Pengajuan Memerlukan Revisi', 'Revision Required — Update & Resubmit')}</span>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <TextField
+                    id="revise-company"
+                    label={bi('Nama Toko / Usaha', 'Store Name')}
+                    value={reviseCompany}
+                    onChange={(e) => setReviseCompany(e.target.value)}
+                  />
+                  <TextField
+                    id="revise-phone"
+                    label={bi('WhatsApp / HP', 'WhatsApp / Phone')}
+                    value={revisePhone}
+                    onChange={(e) => setRevisePhone(e.target.value)}
+                  />
+                  <TextField
+                    id="revise-city"
+                    label={bi('Kota & Provinsi', 'City & Province')}
+                    value={reviseCity}
+                    onChange={(e) => setReviseCity(e.target.value)}
+                  />
+                  <TextField
+                    id="revise-district"
+                    label={bi('Kecamatan', 'District')}
+                    value={reviseDistrict}
+                    onChange={(e) => setReviseDistrict(e.target.value)}
+                  />
+                </div>
+                <TextAreaField
+                  id="revise-summary"
+                  label={bi('Ringkasan Usaha Revisi', 'Revised Summary')}
+                  rows={2}
+                  value={reviseSummary}
+                  onChange={(e) => setReviseSummary(e.target.value)}
+                />
+                <Button type="submit" variant="primary" size="sm" disabled={resubmitting}>
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{resubmitting ? bi('Mengirim...', 'Sending...') : bi('Kirim Ulang Revisi', 'Resubmit')}</span>
+                </Button>
+              </form>
             ) : null}
           </Card>
         ) : null}
 
+        {/* ================================================================= */}
+        {/* C. RESELLER PACKAGE CARDS & COMPARISON MATRIX                     */}
+        {/* ================================================================= */}
+        <section id="paket-reseller" className="space-y-6">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#28643B]">
+              {bi('Pilihan Paket Kemitraan Reseller', 'Reseller Partnership Packages')}
+            </p>
+            <h2 className="mt-1 font-display text-2xl font-bold text-[#17211B]">
+              {bi('Pilih Paket Kemitraan Transparan & Berbasis Produk Fisik', 'Choose Your Physical-Product Reseller Package')}
+            </h2>
+            <p className="mt-1 text-sm text-[#5A695E]">
+              {bi(
+                'Setiap paket hanya tampil apabila harga berbasis HPP, komposisi SKU fisik, dan ketersediaan stok gudang telah ditetapkan admin. Kami menyajikan rincian biaya secara jujur tanpa klaim pendapatan pasti.',
+                'Packages appear only after administrators configure HPP pricing, physical SKU composition, and live warehouse stock.'
+              )}
+            </p>
+          </div>
+
+          {packagesLoading ? (
+            <Card padding="lg">
+              <p className="text-sm text-[#5A695E]">{bi('Memuat paket reseller...', 'Loading packages...')}</p>
+            </Card>
+          ) : resellerPackages.length === 0 ? (
+            <Card padding="lg">
+              <EmptyState
+                title={bi('Belum Ada Paket Reseller yang Dibuka untuk Pembelian', 'No Reseller Packages Ready for Purchase Yet')}
+                description={bi(
+                  'Administrator DGOINKS belum mengaktifkan paket kemitraan berharga resmi dan komposisi stok produk fisik saat ini. Silakan hubungi admin atau pantau pembaruan pada halaman ini.',
+                  'DGOINKS administrators have not activated priced physical-SKU reseller packages yet. Please check back once package setup is completed.'
+                )}
+              />
+            </Card>
+          ) : (
+            <>
+              <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                {resellerPackages.map((pkg) => {
+                  const isSelected = selectedPackageId === pkg.id;
+                  return (
+                    <Card
+                      key={pkg.id}
+                      padding="md"
+                      className={`flex flex-col justify-between transition-all ${
+                        isSelected ? 'ring-2 ring-[#28643B] border-[#28643B]' : ''
+                      }`}
+                    >
+                      <div className="space-y-4">
+                        {pkg.imageUrl ? (
+                          <div className="aspect-[16/9] overflow-hidden rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4]">
+                            <img
+                              src={pkg.imageUrl}
+                              alt={pkg.name}
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex h-28 items-center justify-center rounded-[12px] border border-[#DCE8D0] bg-gradient-to-br from-[#DDF2C5] to-[#FAFFF4]">
+                            <Package className="h-10 w-10 text-[#28643B]" aria-hidden="true" />
+                          </div>
+                        )}
+
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-display text-xl font-bold text-[#17211B]">{pkg.name}</h3>
+                            {pkg.isMandatory ? (
+                              <StatusBadge tone="success" label={bi('Paket Utama', 'Starter Kit')} />
+                            ) : (
+                              <StatusBadge tone="neutral" label={bi('Opsional', 'Optional')} />
+                            )}
+                          </div>
+                          {pkg.description ? (
+                            <p className="mt-1.5 text-xs leading-relaxed text-[#5A695E]">
+                              {pkg.description}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        {/* Itemized Cost Summary */}
+                        <div className="rounded-[12px] border border-[#B9DBA0] bg-[#FAFFF4] p-3.5 text-xs space-y-1.5 tabular-nums">
+                          <div className="flex justify-between text-[#5A695E]">
+                            <span>{bi('Biaya Kemitraan / Operasional:', 'Partnership Fee:')}</span>
+                            <span className="font-semibold text-[#17211B]">
+                              {formatCurrencyAmount(pkg.breakdown.packageFeeAmount, pkg.currency)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[#5A695E]">
+                            <span>{bi('Nilai Produk Fisik:', 'Physical Product Value:')}</span>
+                            <span className="font-semibold text-[#17211B]">
+                              {formatCurrencyAmount(pkg.breakdown.productValueAmount, pkg.currency)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[#5A695E]">
+                            <span>{bi('Biaya Pengiriman:', 'Shipping Cost:')}</span>
+                            <span className="font-semibold text-[#17211B]">
+                              {formatCurrencyAmount(pkg.breakdown.shippingCostSeparatelyAmount, pkg.currency)}
+                            </span>
+                          </div>
+                          {pkg.breakdown.otherTransactionFeesAmount > 0 ? (
+                            <div className="flex justify-between text-[#5A695E]">
+                              <span>{bi('Biaya Transaksi Lain:', 'Other Fees:')}</span>
+                              <span>
+                                {formatCurrencyAmount(pkg.breakdown.otherTransactionFeesAmount, pkg.currency)}
+                              </span>
+                            </div>
+                          ) : null}
+                          <div className="flex justify-between border-t border-[#DCE8D0] pt-2 text-sm font-bold text-[#28643B]">
+                            <span>{bi('Total Pembayaran:', 'Total Package Price:')}</span>
+                            <span>{formatCurrencyAmount(pkg.breakdown.totalCheckoutAmount, pkg.currency)}</span>
+                          </div>
+                        </div>
+
+                        {/* Physical SKU Items */}
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#5A695E]">
+                            {bi('Isi Produk Fisik dalam Paket', 'Physical Product Contents')} ({pkg.totalUnits} unit)
+                          </p>
+                          <ul className="mt-1.5 space-y-1 text-xs">
+                            {pkg.items.map((it: any, idx: number) => (
+                              <li
+                                key={`${it.productId}-${idx}`}
+                                className="flex items-center justify-between rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 py-1.5"
+                              >
+                                <span className="font-medium text-[#17211B]">
+                                  {it.productNameSnapshot || it.productId}
+                                  {it.variantNameSnapshot ? ` (${it.variantNameSnapshot})` : ''}
+                                </span>
+                                <span className="font-mono font-bold text-[#28643B]">
+                                  {it.quantity} unit
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        {pkg.benefitsText ? (
+                          <div className="text-xs text-[#5A695E]">
+                            <p className="font-semibold text-[#17211B]">
+                              {bi('Manfaat & Fasilitas:', 'Facilities & Benefits:')}
+                            </p>
+                            <p className="mt-0.5 leading-relaxed">{pkg.benefitsText}</p>
+                          </div>
+                        ) : null}
+
+                        <div className="text-[11px] text-[#5A695E] space-y-0.5">
+                          <p>
+                            {bi('Batas Pembelian:', 'Max Purchases:')}{' '}
+                            <strong>{pkg.maxPurchasesPerUser}×</strong> {bi('per akun', 'per account')} ·{' '}
+                            {pkg.validityDays
+                              ? bi(`Masa berlaku ${pkg.validityDays} hari`, `${pkg.validityDays} days validity`)
+                              : bi('Tanpa masa kedaluwarsa wajib', 'No mandatory expiry')}
+                          </p>
+                          <p>
+                            {bi('Gudang Asal Paket:', 'Fulfillment Warehouse:')} {pkg.sourceWarehouseName}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-5">
+                        <Button
+                          variant={isSelected ? 'primary' : 'outline'}
+                          className="w-full"
+                          onClick={() => handleChoosePackage(pkg.id)}
+                        >
+                          <span>
+                            {isSelected
+                              ? bi(`Paket Dipilih: ${pkg.name}`, `Selected: ${pkg.name}`)
+                              : bi('Pilih Paket', 'Select Package')}
+                          </span>
+                        </Button>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+
+              {/* Package Comparison Table */}
+              <Card padding="none" className="overflow-hidden">
+                <div className="border-b border-[#DCE8D0] bg-[#FAFFF4] px-5 py-3.5">
+                  <h3 className="font-display text-base font-bold text-[#17211B]">
+                    {bi('Perbandingan Paket Reseller', 'Reseller Package Comparison')}
+                  </h3>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#28643B] text-[#FFFFFF]">
+                      <tr>
+                        <th className="px-4 py-3 font-semibold">{bi('Kriteria', 'Criteria')}</th>
+                        {resellerPackages.map((p) => (
+                          <th key={p.id} className="px-4 py-3 font-semibold">
+                            {p.name}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#DCE8D0] bg-[#FFFFFF] tabular-nums">
+                      <tr>
+                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
+                          {bi('Total Harga Paket', 'Total Checkout Price')}
+                        </td>
+                        {resellerPackages.map((p) => (
+                          <td key={p.id} className="px-4 py-2.5 font-bold text-[#28643B]">
+                            {formatCurrencyAmount(p.breakdown.totalCheckoutAmount, p.currency)}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
+                          {bi('Nilai Produk Fisik', 'Physical Product Value')}
+                        </td>
+                        {resellerPackages.map((p) => (
+                          <td key={p.id} className="px-4 py-2.5">
+                            {formatCurrencyAmount(p.breakdown.productValueAmount, p.currency)}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
+                          {bi('Biaya Pengiriman', 'Shipping Fee')}
+                        </td>
+                        {resellerPackages.map((p) => (
+                          <td key={p.id} className="px-4 py-2.5">
+                            {formatCurrencyAmount(p.breakdown.shippingCostSeparatelyAmount, p.currency)}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
+                          {bi('Total Unit Produk Fisik', 'Total Physical Units')}
+                        </td>
+                        {resellerPackages.map((p) => (
+                          <td key={p.id} className="px-4 py-2.5 font-semibold">
+                            {p.totalUnits} unit ({p.items.length} SKU)
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
+                          {bi('Perpanjangan / Pembelian Ulang', 'Renewal / Repeat Limit')}
+                        </td>
+                        {resellerPackages.map((p) => (
+                          <td key={p.id} className="px-4 py-2.5">
+                            {p.isRenewable ? bi('Dapat diperbarui', 'Renewable') : bi('Sekali aktivasi', 'One-time')} (
+                            {bi(`Maks ${p.maxPurchasesPerUser}×`, `Max ${p.maxPurchasesPerUser}×`)})
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            </>
+          )}
+        </section>
+
+        {/* ================================================================= */}
+        {/* A & D. SINGLE-ACCOUNT RESELLER PACKAGE CHECKOUT FORM              */}
+        {/* ================================================================= */}
+        <section ref={packageFlowRef} className="scroll-mt-24">
+          <Card padding="lg">
+            <div className="grid gap-8 lg:grid-cols-12">
+              <div className="lg:col-span-5 space-y-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#28643B]">
+                  {bi('Formulir Pengajuan & Checkout Paket Reseller', 'Reseller Application & Package Checkout')}
+                </p>
+                <h2 className="font-display text-2xl font-bold text-[#17211B]">
+                  {bi('Daftar Menjadi Reseller DGOINKS', 'Register as a DGOINKS Reseller')}
+                </h2>
+
+                {!authUser ? (
+                  <div className="rounded-[14px] border border-[#E7CB97] bg-[#FFF8EB] p-4 space-y-3 text-xs text-[#8F5810]">
+                    <p className="font-semibold flex items-center gap-2">
+                      <UserPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {bi(
+                          'Langkah Wajib: Buat Akun / Masuk Pelanggan Terlebih Dahulu',
+                          'Required First Step: Sign In or Register a Customer Account'
+                        )}
+                      </span>
+                    </p>
+                    <p className="leading-relaxed">
+                      {bi(
+                        'Sistem memberikan ID Member berurutan (misal ID00001) pada akun pelanggan Anda, lalu mengaktifkan hak akses reseller di akun yang sama setelah disetujui admin.',
+                        'The system assigns a sequential Member ID to your customer account and activates reseller access on that exact account after approval.'
+                      )}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {onNavigate ? (
+                        <>
+                          <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>
+                            {bi('Buat Akun Pelanggan', 'Create Customer Account')}
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={() => onNavigate('login')}>
+                            {bi('Masuk Akun Saya', 'Sign In')}
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5] p-4 text-xs text-[#28643B] space-y-1">
+                    <p className="font-semibold">
+                      {bi('Terhubung ke Akun & Member ID Tunggal Anda:', 'Linked to Your Single Account:')}
+                    </p>
+                    <p className="font-mono text-sm font-bold">{authUser.memberId}</p>
+                    <p>
+                      {authUser.fullName} ({authUser.email})
+                    </p>
+                  </div>
+                )}
+
+                {selectedPackage ? (
+                  <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 text-xs space-y-2 tabular-nums">
+                    <p className="font-display text-sm font-bold text-[#17211B]">
+                      {bi('Ringkasan Pembayaran Paket:', 'Package Payment Summary:')} {selectedPackage.name}
+                    </p>
+                    <div className="flex justify-between">
+                      <span>{bi('1. Biaya Paket Kemitraan', '1. Partnership Package Fee')}</span>
+                      <span className="font-semibold">
+                        {formatCurrencyAmount(selectedPackage.breakdown.packageFeeAmount, selectedPackage.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>{bi('2. Nilai Produk Fisik Diterima', '2. Physical Product Value')}</span>
+                      <span className="font-semibold">
+                        {formatCurrencyAmount(selectedPackage.breakdown.productValueAmount, selectedPackage.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>{bi('3. Biaya Pengiriman', '3. Shipping Cost')}</span>
+                      <span className="font-semibold">
+                        {formatCurrencyAmount(
+                          selectedPackage.breakdown.shippingCostSeparatelyAmount,
+                          selectedPackage.currency
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>{bi('4. Biaya Transaksi Lainnya', '4. Other Transaction Fees')}</span>
+                      <span className="font-semibold">
+                        {formatCurrencyAmount(
+                          selectedPackage.breakdown.otherTransactionFeesAmount,
+                          selectedPackage.currency
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#DCE8D0] pt-2 text-sm font-bold text-[#28643B]">
+                      <span>{bi('Total Pembayaran Paket', 'Total Payable Amount')}</span>
+                      <span>
+                        {formatCurrencyAmount(
+                          selectedPackage.breakdown.totalCheckoutAmount,
+                          selectedPackage.currency
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+
+                <DatabaseStatusBanner
+                  configured={dbConfigured}
+                  connected={dbConnected}
+                  message={dbMessage}
+                />
+              </div>
+
+              <form onSubmit={handleSubmitResellerRegistration} className="lg:col-span-7 space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField
+                    id="rsl-reg-name"
+                    label={bi('Nama Lengkap Pemohon *', 'Applicant Full Name *')}
+                    value={rslApplicantName}
+                    onChange={(e) => setRslApplicantName(e.target.value)}
+                  />
+                  <TextField
+                    id="rsl-reg-member-id"
+                    label={bi('ID Member Aktif (Akun Tunggal)', 'Active Member ID')}
+                    value={authUser?.memberId ?? bi('Masuk / Daftar Dahulu', 'Sign In First')}
+                    readOnly
+                  />
+                  <TextField
+                    id="rsl-reg-store"
+                    label={bi('Nama Toko / Usaha Reseller *', 'Store / Reseller Business Name *')}
+                    placeholder={bi('Contoh: Gerai Sehat Nusantara', 'e.g. Healthy Nusantara Store')}
+                    value={rslStoreName}
+                    onChange={(e) => setRslStoreName(e.target.value)}
+                  />
+                  <TextField
+                    id="rsl-reg-phone"
+                    label={bi('Nomor WhatsApp Aktif *', 'Active WhatsApp Number *')}
+                    placeholder="+62 812..."
+                    value={rslPhone}
+                    onChange={(e) => setRslPhone(e.target.value)}
+                  />
+                  <TextField
+                    id="rsl-reg-city"
+                    label={bi('Kota & Provinsi *', 'City & Province *')}
+                    placeholder={bi('Contoh: Bandung, Jawa Barat', 'e.g. Bandung, Jawa Barat')}
+                    value={rslCityProvince}
+                    onChange={(e) => setRslCityProvince(e.target.value)}
+                  />
+                  <TextField
+                    id="rsl-reg-district"
+                    label={bi('Kecamatan', 'District')}
+                    value={rslDistrict}
+                    onChange={(e) => setRslDistrict(e.target.value)}
+                  />
+                </div>
+
+                <TextField
+                  id="rsl-reg-street"
+                  label={bi('Alamat Lengkap Pengiriman Paket *', 'Complete Package Delivery Address *')}
+                  placeholder={bi('Nama jalan, nomor rumah/toko, patokan', 'Street, number, landmark')}
+                  value={rslStreetAddress}
+                  onChange={(e) => setRslStreetAddress(e.target.value)}
+                />
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField
+                    id="rsl-reg-postal"
+                    label={bi('Kode Pos', 'Postal Code')}
+                    value={rslPostalCode}
+                    onChange={(e) => setRslPostalCode(e.target.value)}
+                  />
+                  <SelectField
+                    id="rsl-reg-paymethod"
+                    label={bi('Metode Pembayaran Paket', 'Package Payment Method')}
+                    value={rslPaymentMethod}
+                    onChange={(e) => setRslPaymentMethod(e.target.value)}
+                    options={[
+                      { value: 'bank_transfer', label: bi('Transfer Bank Resmi Perusahaan', 'Official Bank Transfer') },
+                      { value: 'virtual_account', label: 'Virtual Account' },
+                      { value: 'qris', label: 'QRIS' },
+                    ]}
+                  />
+                </div>
+
+                <TextAreaField
+                  id="rsl-reg-summary"
+                  label={bi('Rencana Pemasaran & Saluran Penjualan (Min 10 karakter) *', 'Sales Channel & Retail Plan *')}
+                  rows={3}
+                  placeholder={bi(
+                    'Jelaskan saluran penjualan Anda (toko fisik, marketplace, atau komunitas lokal)...',
+                    'Describe your sales channels (retail outlet, marketplace, local community)...'
+                  )}
+                  value={rslBusinessSummary}
+                  onChange={(e) => setRslBusinessSummary(e.target.value)}
+                />
+
+                <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
+                  <input
+                    id="rsl-reg-terms"
+                    type="checkbox"
+                    checked={rslAcceptTerms}
+                    onChange={(e) => setRslAcceptTerms(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                  />
+                  <span>
+                    {bi(
+                      'Saya menyetujui Syarat & Ketentuan Kemitraan Reseller PT AINK JAYA SEJAHTERA dan memahami bahwa hak akses reseller aktif setelah verifikasi pembayaran dan persetujuan admin resmi.',
+                      'I agree to the Reseller Partnership Terms and understand reseller activation requires verified payment and admin approval.'
+                    )}
+                  </span>
+                </label>
+
+                {rslFeedback ? (
+                  <div
+                    role="status"
+                    className={`rounded-[12px] border px-4 py-3 text-sm ${
+                      rslFeedback.type === 'success'
+                        ? 'border-[#B9DBA0] bg-[#DDF2C5] text-[#28643B]'
+                        : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                    }`}
+                  >
+                    {rslFeedback.message}
+                  </div>
+                ) : null}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  disabled={rslSubmitting || !authUser || !selectedPackage}
+                >
+                  {rslSubmitting
+                    ? bi('Memproses Pengajuan & Reservasi Stok...', 'Processing Application & Stock Reservation...')
+                    : bi('Ajukan Reseller & Buat Pesanan Paket', 'Submit Reseller Application & Package Order')}
+                </Button>
+              </form>
+            </div>
+          </Card>
+        </section>
+
         {/* Governance Rule Banner */}
-        <div className="mt-6 rounded-[16px] border border-[#B9DBA0] bg-[#DDF2C5] px-5 py-4 text-sm text-[#28643B]">
+        <div className="rounded-[16px] border border-[#B9DBA0] bg-[#DDF2C5] px-5 py-4 text-sm text-[#28643B]">
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
             <div>
               <p className="font-semibold">
-                {bi('Kebijakan Tinjauan Administratif', 'Administrative Review Policy')}
+                {bi('Kebijakan Kemitraan Non-Reseller & Tata Kelola Resmi', 'Other Partnership Tiers & Governance')}
               </p>
               <p className="mt-0.5 leading-relaxed">
                 {bi(
-                  'Mengirim pengajuan atau mendaftar akun member tidak otomatis memberikan hak kemitraan. Setiap calon Reseller, DGOINKS Hub, Distributor, dan Mitra Strategis wajib melalui verifikasi serta persetujuan admin resmi.',
-                  'Submitting an application or registering a member account does not automatically grant partner privileges. Every Reseller, DGOINKS Hub, Distributor, and Strategic Partner requires formal administrative review and non-self approval.'
+                  'Untuk pengajuan DGOINKS Hub, Distributor Wilayah, atau Mitra Strategis Institusional, gunakan pilihan kartu kategori dan formulir kemitraan non-reseller di bawah ini.',
+                  'For DGOINKS Hub, Regional Distributor, or Strategic Partner applications, use the tier cards and form below.'
                 )}
               </p>
             </div>
@@ -408,7 +1234,7 @@ export function PartnershipPage({
         </div>
 
         {/* 4 Partnership Category Cards */}
-        <div className="mt-8 grid gap-6 md:grid-cols-2">
+        <div className="grid gap-6 md:grid-cols-2">
           {localizedTiers.map((tier) => (
             <PartnershipCard
               key={tier.code}
@@ -419,53 +1245,24 @@ export function PartnershipPage({
           ))}
         </div>
 
-        {/* Application Form */}
-        <div ref={formRef} className="mt-12 scroll-mt-24">
+        {/* Non-Reseller Partnership Form (Hub / Distributor / Strategic) */}
+        <div ref={formRef} className="scroll-mt-24">
           <Card padding="lg">
             <div className="grid gap-8 lg:grid-cols-12">
               <div className="lg:col-span-5 space-y-4">
                 <p className="text-sm font-semibold text-[#28643B]">
-                  {bi('Formulir Pengajuan Mitra', 'Partner Application')}
+                  {bi('Formulir Kemitraan Hub / Distributor / Strategis', 'Hub / Distributor / Strategic Form')}
                 </p>
                 <h2 className="font-display text-2xl font-bold text-[#17211B]">
-                  {bi('Ajukan Pendaftaran Kemitraan', 'Submit Partnership Application')}
+                  {bi('Ajukan DGOINKS Hub atau Distributor', 'Apply for Hub or Distributor')}
                 </h2>
-                <p className="text-sm leading-relaxed text-[#5A695E]">
-                  {bi(
-                    'Lengkapi formulir ini untuk mendaftarkan minat bergabung di ekosistem DGOINKS. Pengajuan akan tercatat dengan status',
-                    'Complete this form to register your interest in joining the DGOINKS ecosystem. Applications are stored with status'
-                  )}{' '}
-                  <span className="font-medium text-[#17211B]">
-                    {bi('Menunggu Tinjauan Admin', 'Pending Administrative Review')}
-                  </span>
-                  .
-                </p>
-
-                {authUser ? (
-                  <div className="rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5] px-4 py-3 text-xs text-[#28643B]">
-                    {bi('Mengajukan sebagai Member aktif', 'Submitting as signed-in Member')}{' '}
-                    <span className="font-mono font-bold">{authUser.memberId}</span> (
-                    {authUser.fullName}).{' '}
-                    {bi(
-                      'Riwayat status pengajuan dapat dipantau langsung di Portal Anda.',
-                      'Your status timeline will appear in your Portal.'
-                    )}
-                  </div>
-                ) : null}
-
-                <DatabaseStatusBanner
-                  configured={dbConfigured}
-                  connected={dbConnected}
-                  message={dbMessage}
-                />
-
                 <div className="rounded-[14px] bg-[#FAFFF4] border border-[#DCE8D0] p-4 text-xs leading-relaxed text-[#5A695E]">
                   <div className="flex items-start gap-2.5">
                     <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#28643B]" aria-hidden="true" />
                     <span>
                       {bi(
-                        'Skema kerja sama dan pasokan hanya dibagikan setelah pengajuan diverifikasi oleh tim admin kami.',
-                        'Commercial structures and supply terms are shared only upon formal review with verified applicants.'
+                        'Untuk mendaftar sebagai Reseller, gunakan bagian Paket Reseller di atas agar paket starter dan inventaris Own Stock Anda tertaut otomatis.',
+                        'For Reseller registration, use the Reseller Package flow above.'
                       )}
                     </span>
                   </div>
@@ -477,7 +1274,6 @@ export function PartnershipPage({
                   <TextField
                     id="partner-applicant-name"
                     label={bi('Nama Lengkap Pemohon', 'Applicant Full Name')}
-                    placeholder={bi('Contoh: Budi Santoso', 'e.g. Budi Santoso')}
                     value={form.applicantName}
                     onChange={(e) => setForm({ ...form, applicantName: e.target.value })}
                     error={errors.applicantName}
@@ -485,7 +1281,6 @@ export function PartnershipPage({
                   <TextField
                     id="partner-member-id"
                     label={bi('ID Member (Opsional)', 'Member ID (Optional)')}
-                    placeholder={bi('Contoh: ID00001', 'e.g. ID00001')}
                     value={form.applicantMemberId ?? ''}
                     readOnly={Boolean(authUser?.memberId)}
                     onChange={(e) =>
@@ -498,8 +1293,7 @@ export function PartnershipPage({
                 <div className="grid gap-4 sm:grid-cols-2">
                   <TextField
                     id="partner-company-name"
-                    label={bi('Nama Perusahaan / Toko / Hub', 'Company / Store / Hub Name')}
-                    placeholder={bi('Contoh: Toko Sehat Nusantara', 'e.g. Toko Sehat Nusantara')}
+                    label={bi('Nama Perusahaan / Hub / Distributor', 'Company / Hub Name')}
                     value={form.companyOrStoreName}
                     onChange={(e) => setForm({ ...form, companyOrStoreName: e.target.value })}
                     error={errors.companyOrStoreName}
@@ -507,8 +1301,8 @@ export function PartnershipPage({
                   <SelectField
                     id="partner-tier"
                     label={bi('Kategori Kemitraan', 'Partnership Category')}
-                    placeholder={bi('Pilih kategori kemitraan...', 'Select a category...')}
-                    options={tierOptions}
+                    placeholder={bi('Pilih DGOINKS Hub / Distributor / Strategis...', 'Select tier...')}
+                    options={nonResellerTierOptions}
                     value={form.partnershipTier}
                     onChange={(e) =>
                       setForm({
@@ -526,7 +1320,6 @@ export function PartnershipPage({
                     id="partner-email"
                     type="email"
                     label={bi('Alamat Email', 'Email Address')}
-                    placeholder="nama@perusahaan.com"
                     value={form.email}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
                     error={errors.email}
@@ -535,7 +1328,6 @@ export function PartnershipPage({
                     id="partner-whatsapp"
                     type="tel"
                     label={bi('Nomor WhatsApp / Telepon', 'WhatsApp / Mobile Number')}
-                    placeholder="+62 812 xxxx xxxx"
                     value={form.phoneWhatsapp}
                     onChange={(e) => setForm({ ...form, phoneWhatsapp: e.target.value })}
                     error={errors.phoneWhatsapp}
@@ -546,29 +1338,23 @@ export function PartnershipPage({
                   <TextField
                     id="partner-city"
                     label={bi('Kota & Provinsi', 'City & Province')}
-                    placeholder={bi('Contoh: Bandung, Jawa Barat', 'e.g. Bandung, Jawa Barat')}
                     value={form.cityProvince}
                     onChange={(e) => setForm({ ...form, cityProvince: e.target.value })}
                     error={errors.cityProvince}
                   />
                   <TextField
                     id="partner-district"
-                    label={bi('Kecamatan / Area', 'District / Sub-district')}
-                    placeholder={bi('Contoh: Antapani', 'e.g. Antapani')}
+                    label={bi('Kecamatan / Area', 'District')}
                     value={form.district}
                     onChange={(e) => setForm({ ...form, district: e.target.value })}
                     error={errors.district}
                   />
                 </div>
 
-                {/* Category-Specific Operational Readiness Fields */}
                 {activeCategorySpecs.length > 0 ? (
                   <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 space-y-3">
                     <p className="text-xs font-semibold text-[#28643B]">
-                      {bi(
-                        'Detail Kesiapan Khusus Kategori',
-                        'Category-Specific Readiness Details'
-                      )}
+                      {bi('Detail Kesiapan Khusus Kategori', 'Category Readiness Details')}
                     </p>
                     <div className="grid gap-4 sm:grid-cols-2">
                       {activeCategorySpecs.map((spec) => (
@@ -590,48 +1376,34 @@ export function PartnershipPage({
                         />
                       ))}
                     </div>
-                    {errors.businessDetails ? (
-                      <p className="text-xs text-[#9F303F]">{errors.businessDetails}</p>
-                    ) : null}
                   </div>
                 ) : null}
 
                 <TextAreaField
                   id="partner-summary"
-                  label={bi(
-                    'Latar Belakang Usaha & Kapasitas Distribusi',
-                    'Business Background & Distribution Capacity'
-                  )}
-                  rows={4}
-                  placeholder={bi(
-                    'Jelaskan pengalaman ritel/distribusi, kesiapan ruang penyimpanan, cakupan wilayah, atau lingkup kolaborasi Anda...',
-                    'Describe your retail presence, storage suitability, regional coverage, or institutional collaboration scope...'
-                  )}
+                  label={bi('Latar Belakang Usaha & Kapasitas Distribusi', 'Business Summary')}
+                  rows={3}
                   value={form.businessSummary}
                   onChange={(e) => setForm({ ...form, businessSummary: e.target.value })}
                   error={errors.businessSummary}
                 />
 
-                <div className="space-y-1">
-                  <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
-                    <input
-                      id="partner-accept-terms"
-                      type="checkbox"
-                      checked={form.acceptTerms}
-                      onChange={(e) => setForm({ ...form, acceptTerms: e.target.checked })}
-                      className="mt-0.5 h-4 w-4 accent-[#28643B]"
-                    />
-                    <span>
-                      {bi(
-                        'Saya menyatakan data pengajuan ini benar dan menyetujui kebijakan tinjauan administratif serta kepatuhan kemitraan PT AINK JAYA SEJAHTERA.',
-                        "I confirm this application information is accurate and agree to PT AINK JAYA SEJAHTERA's administrative review and partnership compliance policy."
-                      )}
-                    </span>
-                  </label>
-                  {errors.acceptTerms ? (
-                    <p className="text-xs text-[#9F303F]">{errors.acceptTerms}</p>
-                  ) : null}
-                </div>
+                <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
+                  <input
+                    id="partner-accept-terms"
+                    type="checkbox"
+                    checked={form.acceptTerms}
+                    onChange={(e) => setForm({ ...form, acceptTerms: e.target.checked })}
+                    className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                  />
+                  <span>
+                    {bi(
+                      'Saya menyatakan data pengajuan ini benar dan menyetujui kebijakan tinjauan administratif PT AINK JAYA SEJAHTERA.',
+                      'I confirm this information is accurate and agree to the review policy.'
+                    )}
+                  </span>
+                </label>
+                {errors.acceptTerms ? <p className="text-xs text-[#9F303F]">{errors.acceptTerms}</p> : null}
 
                 {submitFeedback ? (
                   <div
@@ -649,13 +1421,11 @@ export function PartnershipPage({
                   </div>
                 ) : null}
 
-                <div className="pt-2">
-                  <Button type="submit" variant="primary" size="lg" disabled={submitting}>
-                    {submitting
-                      ? bi('Mengirim Pengajuan...', 'Submitting Application...')
-                      : bi('Kirim Pengajuan untuk Ditinjau', 'Submit Application for Review')}
-                  </Button>
-                </div>
+                <Button type="submit" variant="primary" size="lg" disabled={submitting}>
+                  {submitting
+                    ? bi('Mengirim Pengajuan...', 'Submitting...')
+                    : bi('Kirim Pengajuan Mitra', 'Submit Partner Application')}
+                </Button>
               </form>
             </div>
           </Card>

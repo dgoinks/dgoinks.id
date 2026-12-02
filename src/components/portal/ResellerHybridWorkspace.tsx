@@ -40,6 +40,10 @@ import {
   formatStockOwnerTypeLabel,
   type FulfillmentSourceType,
 } from '../../shared/resellerHybrid';
+import {
+  formatPackagePaymentStatusLabel,
+  formatPartnershipLifecycleLabel,
+} from '../../shared/resellerPackages';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { apiFetch } from '../../utils/sessionClient';
 import { Button } from '../ui/Button';
@@ -51,12 +55,23 @@ import { DigitalMemberCard } from './DigitalMemberCard';
 
 type ResellerMenuTab =
   | 'dashboard'
-  | 'profil'
-  | 'penjualan'
-  | 'pengadaan'
+  | 'profil_reseller'
+  | 'kartu_anggota'
+  | 'paket_saya'
+  | 'katalog_produk'
+  | 'pos_order'
+  | 'pelanggan_saya'
+  | 'beli_stok'
+  | 'stok_saya'
   | 'dropship'
-  | 'keuangan'
-  | 'layanan';
+  | 'pesanan_pengiriman'
+  | 'riwayat_penjualan'
+  | 'riwayat_beli_stok'
+  | 'ringkasan_keuangan'
+  | 'laporan_penjualan'
+  | 'referral_langsung'
+  | 'notifikasi'
+  | 'pusat_bantuan';
 
 interface ResellerDashboardData {
   metrics: {
@@ -72,6 +87,15 @@ interface ResellerDashboardData {
     customerCount: number;
     stockPoCount: number;
     pendingStockPoCount: number;
+  };
+  packageOverview?: {
+    packageName: string | null;
+    packageOrderNumber: string | null;
+    packagePaymentStatus: string | null;
+    packageFulfillmentStatus: string | null;
+    registeredAt: string | null;
+    packageExpiresAt: string | null;
+    verificationStatus: string | null;
   };
   commissionPolicyActive: boolean;
   resellerWarehouse: { id: string; name: string };
@@ -187,10 +211,18 @@ export function ResellerHybridWorkspace({
   const [salesOrders, setSalesOrders] = useState<any[]>([]);
   const [financeData, setFinanceData] = useState<any | null>(null);
   const [servicesData, setServicesData] = useState<any | null>(null);
+  const [myPackageData, setMyPackageData] = useState<{
+    activePackage: any;
+    orders: any[];
+  } | null>(null);
+  const [salesReportMode, setSalesReportMode] = useState<'all' | 'own_stock' | 'dropship' | 'hybrid'>('all');
+  const [salesReportData, setSalesReportData] = useState<{
+    summary: any;
+    orders: any[];
+  } | null>(null);
+  const [confirmingPackageOrderId, setConfirmingPackageOrderId] = useState<string | null>(null);
 
-  // Sub-tabs within menus
-  const [salesSubTab, setSalesSubTab] = useState<'pos' | 'customers' | 'history'>('pos');
-  const [procSubTab, setProcSubTab] = useState<'buy' | 'po_history' | 'my_stock' | 'mutations'>('buy');
+  // Sub-tabs within dropship view
   const [dropshipSubTab, setDropshipSubTab] = useState<'create' | 'active' | 'addresses' | 'history'>('create');
 
   // Profile & bank account form
@@ -240,30 +272,48 @@ export function ResellerHybridWorkspace({
   const loadAllResellerData = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, catRes, custRes, poRes, invRes, movRes, ordRes, finRes, srvRes] =
-        await Promise.all([
-          apiFetch('/api/reseller/dashboard', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/catalog', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/customers', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/stock-orders', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/inventory', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/inventory/movements', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/orders', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/finance', { credentials: 'same-origin' }),
-          apiFetch('/api/reseller/services', { credentials: 'same-origin' }),
-        ]);
-
-      const [dashJ, catJ, custJ, poJ, invJ, movJ, ordJ, finJ, srvJ] = await Promise.all([
-        dashRes.json(),
-        catRes.json(),
-        custRes.json(),
-        poRes.json(),
-        invRes.json(),
-        movRes.json(),
-        ordRes.json(),
-        finRes.json(),
-        srvRes.json(),
+      const [
+        dashRes,
+        catRes,
+        custRes,
+        poRes,
+        invRes,
+        movRes,
+        ordRes,
+        finRes,
+        srvRes,
+        pkgRes,
+        repRes,
+      ] = await Promise.all([
+        apiFetch('/api/reseller/dashboard', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/catalog', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/customers', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/stock-orders', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/inventory', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/inventory/movements', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/orders', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/finance', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/services', { credentials: 'same-origin' }),
+        apiFetch('/api/reseller/my-package', { credentials: 'same-origin' }),
+        apiFetch(`/api/reseller/sales-report?mode=${encodeURIComponent(salesReportMode)}`, {
+          credentials: 'same-origin',
+        }),
       ]);
+
+      const [dashJ, catJ, custJ, poJ, invJ, movJ, ordJ, finJ, srvJ, pkgJ, repJ] =
+        await Promise.all([
+          dashRes.json(),
+          catRes.json(),
+          custRes.json(),
+          poRes.json(),
+          invRes.json(),
+          movRes.json(),
+          ordRes.json(),
+          finRes.json(),
+          srvRes.json(),
+          pkgRes.json(),
+          repRes.json(),
+        ]);
 
       if (dashRes.ok) setDashboard(dashJ);
       const catItems: ResellerCatalogSku[] = Array.isArray(catJ.items) ? catJ.items : [];
@@ -278,14 +328,45 @@ export function ResellerHybridWorkspace({
       setSalesOrders(Array.isArray(ordJ.items) ? ordJ.items : []);
       if (finRes.ok) setFinanceData(finJ);
       if (srvRes.ok) setServicesData(srvJ);
+      if (pkgRes.ok) setMyPackageData({ activePackage: pkgJ.activePackage, orders: pkgJ.orders ?? [] });
+      if (repRes.ok) setSalesReportData({ summary: repJ.summary, orders: repJ.orders ?? [] });
     } finally {
       setLoading(false);
     }
-  }, [poSourceWhId]);
+  }, [poSourceWhId, salesReportMode]);
 
   useEffect(() => {
     loadAllResellerData();
   }, [loadAllResellerData]);
+
+  const handleConfirmPackageReceipt = async (orderId: string) => {
+    setConfirmingPackageOrderId(orderId);
+    setFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/reseller/my-package/${encodeURIComponent(orderId)}/confirm-receipt`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+        }
+      );
+      const json = await res.json();
+      setFeedback({
+        tone: res.ok ? 'ok' : 'err',
+        text:
+          json.message ??
+          (res.ok
+            ? bi('Penerimaan paket dikonfirmasi dan stok masuk ke Own Stock.', 'Receipt confirmed.')
+            : bi('Gagal mengonfirmasi penerimaan paket.', 'Failed to confirm receipt.')),
+      });
+      if (res.ok) {
+        await loadAllResellerData();
+        if (onPublicDataChanged) await onPublicDataChanged();
+      }
+    } finally {
+      setConfirmingPackageOrderId(null);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -413,7 +494,7 @@ export function ResellerHybridWorkspace({
       if (res.ok) {
         setPoLines([]);
         setPoNotes('');
-        setProcSubTab('po_history');
+        setMenu('riwayat_beli_stok');
         await loadAllResellerData();
         if (onPublicDataChanged) await onPublicDataChanged();
       }
@@ -638,12 +719,23 @@ export function ResellerHybridWorkspace({
 
   const navMenus: Array<{ id: ResellerMenuTab; label: string; Icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: bi('Dashboard', 'Dashboard'), Icon: LayoutDashboard },
-    { id: 'profil', label: bi('Profil & Kemitraan', 'Profile & Partnership'), Icon: UserCheck },
-    { id: 'penjualan', label: bi('Penjualan', 'Sales & POS'), Icon: ShoppingCart },
-    { id: 'pengadaan', label: bi('Pengadaan & Inventaris', 'Procurement & Stock'), Icon: Boxes },
+    { id: 'profil_reseller', label: bi('Profil Reseller', 'Reseller Profile'), Icon: UserCheck },
+    { id: 'kartu_anggota', label: bi('Kartu Anggota Digital', 'Digital Member Card'), Icon: ClipboardCheck },
+    { id: 'paket_saya', label: bi('Paket Kemitraan Saya', 'My Package'), Icon: Package },
+    { id: 'katalog_produk', label: bi('Katalog Produk', 'Product Catalog'), Icon: ShoppingBag },
+    { id: 'pos_order', label: bi('POS / Buat Pesanan', 'POS / Order'), Icon: ShoppingCart },
+    { id: 'pelanggan_saya', label: bi('Pelanggan Saya', 'My Customers'), Icon: Users },
+    { id: 'beli_stok', label: bi('Beli Stok', 'Buy Stock'), Icon: Plus },
+    { id: 'stok_saya', label: bi('Stok Saya', 'My Stock'), Icon: Boxes },
     { id: 'dropship', label: bi('Dropship', 'Dropship'), Icon: Truck },
-    { id: 'keuangan', label: bi('Keuangan', 'Finance'), Icon: Banknote },
-    { id: 'layanan', label: bi('Layanan', 'Services'), Icon: HelpCircle },
+    { id: 'pesanan_pengiriman', label: bi('Pesanan dan Pengiriman', 'Orders & Shipping'), Icon: MapPin },
+    { id: 'riwayat_penjualan', label: bi('Riwayat Penjualan', 'Sales History'), Icon: History },
+    { id: 'riwayat_beli_stok', label: bi('Riwayat Pembelian Stok', 'Stock PO History'), Icon: ClipboardCheck },
+    { id: 'ringkasan_keuangan', label: bi('Ringkasan Keuangan', 'Finance Summary'), Icon: Banknote },
+    { id: 'laporan_penjualan', label: bi('Laporan Penjualan', 'Sales Report'), Icon: BarChart3 },
+    { id: 'referral_langsung', label: bi('Referral Langsung', 'Direct Referral'), Icon: Users },
+    { id: 'notifikasi', label: bi('Notifikasi', 'Notifications'), Icon: Bell },
+    { id: 'pusat_bantuan', label: bi('Pusat Bantuan', 'Help Center'), Icon: HelpCircle },
   ];
 
   // Computed live POS summary
@@ -678,23 +770,81 @@ export function ResellerHybridWorkspace({
     ).values()
   );
 
+  const pkgOverview = dashboard?.packageOverview;
+  const activeOwnedPackageName =
+    pkgOverview?.packageName ??
+    myPackageData?.activePackage?.packageName ??
+    user.partnerProfile?.packageNameSnapshot ??
+    bi('Belum Terkait Paket', 'No Package Linked');
+  const activePkgPaymentStatus =
+    pkgOverview?.packagePaymentStatus ??
+    myPackageData?.orders?.[0]?.paymentStatus ??
+    null;
+  const activeRegistrationDate =
+    pkgOverview?.registeredAt ?? user.createdAt;
+  const activeValidityDate =
+    pkgOverview?.packageExpiresAt ?? user.partnerProfile?.packageExpiresAt ?? null;
+
   return (
     <div className="space-y-5" data-testid="dashboard-reseller">
-      {/* Top Identity Strip */}
+      {/* Reseller Header Metadata Strip */}
       <Card padding="md">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-semibold text-[#28643B]">
-              {bi('Reseller Hybrid DGOINKS', 'DGOINKS Hybrid Reseller')} ·{' '}
-              <span className="font-mono">{user.memberId}</span>
-              {user.partnerProfile?.partnerCode ? ` · ${user.partnerProfile.partnerCode}` : ''}
-            </p>
-            <h2 className="font-display text-xl font-bold text-[#17211B]">
-              {user.partnerProfile?.businessName}
-            </h2>
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="h-14 w-14 shrink-0 overflow-hidden rounded-full border border-[#B9DBA0] bg-[#DDF2C5] flex items-center justify-center">
+              {user.profilePhotoUrl ? (
+                <img
+                  src={user.profilePhotoUrl}
+                  alt={user.fullName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="font-display text-xl font-bold text-[#28643B]">
+                  {user.fullName.charAt(0).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#28643B]">
+                {user.fullName} · <span className="font-mono font-bold">{user.memberId}</span>
+                {user.partnerProfile?.partnerCode ? ` · ${user.partnerProfile.partnerCode}` : ''}
+              </p>
+              <h2 className="truncate font-display text-xl font-bold text-[#17211B]">
+                {user.partnerProfile?.businessName}
+              </h2>
+              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#5A695E]">
+                <span>
+                  {bi('Paket:', 'Package:')} <strong className="text-[#17211B]">{activeOwnedPackageName}</strong>
+                </span>
+                <span>
+                  {bi('Terdaftar:', 'Registered:')}{' '}
+                  <strong className="font-mono">{String(activeRegistrationDate).slice(0, 10)}</strong>
+                </span>
+                <span>
+                  {bi('Masa Berlaku:', 'Validity:')}{' '}
+                  <strong>
+                    {activeValidityDate
+                      ? String(activeValidityDate).slice(0, 10)
+                      : bi('Tanpa masa berlaku wajib', 'No mandatory expiry')}
+                  </strong>
+                </span>
+              </div>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone="success" label={bi('Reseller Aktif', 'Active Reseller')} />
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <StatusBadge
+              tone="success"
+              label={formatPartnershipLifecycleLabel(
+                pkgOverview?.verificationStatus === 'approved' ? 'ACTIVE' : 'APPROVED'
+              )}
+            />
+            {activePkgPaymentStatus ? (
+              <StatusBadge
+                tone={activePkgPaymentStatus === 'PAID' ? 'success' : 'warning'}
+                label={`${bi('Paket:', 'Pkg:')} ${formatPackagePaymentStatusLabel(activePkgPaymentStatus)}`}
+              />
+            ) : null}
             {dashboard?.resellerWarehouse ? (
               <span className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 py-1 text-[11px] font-medium text-[#5A695E]">
                 {dashboard.resellerWarehouse.name}
@@ -703,10 +853,32 @@ export function ResellerHybridWorkspace({
           </div>
         </div>
 
-        {/* 7-Menu Navigation */}
+        {/* Mobile Quick Select for 18 Menus */}
+        <div className="mt-4 lg:hidden">
+          <label htmlFor="reseller-mobile-menu" className="block text-[11px] font-semibold text-[#5A695E]">
+            {bi('Menu Workspace Reseller (18 Fitur)', 'Reseller Workspace Menu (18 Modules)')}
+          </label>
+          <select
+            id="reseller-mobile-menu"
+            value={menu}
+            onChange={(e) => {
+              setMenu(e.target.value as ResellerMenuTab);
+              setFeedback(null);
+            }}
+            className="mt-1 h-10 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 text-xs font-semibold text-[#17211B]"
+          >
+            {navMenus.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Desktop 18-Menu Navigation Grid */}
         <nav
           aria-label={bi('Menu Dashboard Reseller', 'Reseller Dashboard Navigation')}
-          className="mt-4 flex flex-wrap gap-1 rounded-[12px] bg-[#F1F3F2] p-1"
+          className="mt-4 hidden lg:flex flex-wrap gap-1.5 rounded-[12px] bg-[#F1F3F2] p-1.5"
         >
           {navMenus.map(({ id, label, Icon }) => {
             const active = menu === id;
@@ -748,28 +920,17 @@ export function ResellerHybridWorkspace({
       {loading ? <LoadingState rows={4} /> : null}
 
       {/* ===================================================================== */}
-      {/* 1. DASHBOARD                                                          */}
+      {/* 1. DASHBOARD (8 REAL-DB KPIs)                                         */}
       {/* ===================================================================== */}
       {!loading && menu === 'dashboard' && dashboard ? (
         <div className="space-y-5">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card padding="sm">
               <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('TOTAL PENJUALAN', 'TOTAL SALES')}
+                {bi('1. TOTAL PESANAN', '1. TOTAL ORDERS')}
               </p>
               <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#17211B]">
-                {formatCurrencyAmount(dashboard.metrics.totalSalesAmount, 'IDR')}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#5A695E] tabular-nums">
-                {dashboard.metrics.totalOrdersCount} {bi('pesanan tercatat', 'recorded orders')}
-              </p>
-            </Card>
-            <Card padding="sm">
-              <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('PESANAN BERJALAN', 'ACTIVE ORDERS')}
-              </p>
-              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#2D5AB8]">
-                {dashboard.metrics.activeOrdersCount}
+                {dashboard.metrics.totalOrdersCount}
               </p>
               <p className="mt-0.5 text-[11px] text-[#5A695E] tabular-nums">
                 {dashboard.metrics.pendingStockPoCount} {bi('PO stok aktif', 'active stock POs')}
@@ -777,7 +938,25 @@ export function ResellerHybridWorkspace({
             </Card>
             <Card padding="sm">
               <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('STOK MILIK RESELLER', 'RESELLER OWN STOCK')}
+                {bi('2. TOTAL PENJUALAN', '2. TOTAL SALES')}
+              </p>
+              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#17211B]">
+                {formatCurrencyAmount(dashboard.metrics.totalSalesAmount, 'IDR')}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#5A695E]">{bi('Omzet tercatat di DB', 'Real DB turnover')}</p>
+            </Card>
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">
+                {bi('3. PESANAN BELUM SELESAI', '3. INCOMPLETE ORDERS')}
+              </p>
+              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#2D5AB8]">
+                {dashboard.metrics.activeOrdersCount}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#5A695E]">{bi('Menunggu proses / kirim', 'Awaiting completion')}</p>
+            </Card>
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">
+                {bi('4. STOK MILIK RESELLER', '4. RESELLER OWN STOCK')}
               </p>
               <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#28643B]">
                 {dashboard.metrics.ownStockUnitsAvailable}
@@ -789,21 +968,7 @@ export function ResellerHybridWorkspace({
             </Card>
             <Card padding="sm">
               <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('ESTIMASI KEUNTUNGAN KOTOR', 'ESTIMATED GROSS PROFIT')}
-              </p>
-              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#28643B]">
-                {formatCurrencyAmount(dashboard.metrics.estimatedGrossProfit, 'IDR')}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#5A695E]">
-                {bi('Selisih harga jual vs harga reseller', 'Retail vs partner price spread')}
-              </p>
-            </Card>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Card padding="sm">
-              <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('PENJUALAN OWN STOCK', 'OWN STOCK SALES')}
+                {bi('5. PENJUALAN OWN STOCK', '5. OWN STOCK SALES')}
               </p>
               <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#17211B]">
                 {formatCurrencyAmount(dashboard.metrics.ownStockSalesAmount, 'IDR')}
@@ -811,7 +976,7 @@ export function ResellerHybridWorkspace({
             </Card>
             <Card padding="sm">
               <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('PENJUALAN DROPSHIP', 'DROPSHIP SALES')}
+                {bi('6. PENJUALAN DROPSHIP', '6. DROPSHIP SALES')}
               </p>
               <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#17211B]">
                 {formatCurrencyAmount(dashboard.metrics.dropshipSalesAmount, 'IDR')}
@@ -819,7 +984,15 @@ export function ResellerHybridWorkspace({
             </Card>
             <Card padding="sm">
               <p className="text-[11px] font-medium text-[#5A695E]">
-                {bi('PELANGGAN TERDAFTAR', 'CUSTOMERS')}
+                {bi('7. ESTIMASI KEUNTUNGAN KOTOR', '7. ESTIMATED GROSS PROFIT')}
+              </p>
+              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#28643B]">
+                {formatCurrencyAmount(dashboard.metrics.estimatedGrossProfit, 'IDR')}
+              </p>
+            </Card>
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">
+                {bi('8. JUMLAH PELANGGAN', '8. CUSTOMER COUNT')}
               </p>
               <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#17211B]">
                 {dashboard.metrics.customerCount}
@@ -833,15 +1006,18 @@ export function ResellerHybridWorkspace({
                 {bi('Aksi Cepat & Pesanan Terbaru', 'Quick Actions & Recent Orders')}
               </h3>
               <div className="flex flex-wrap gap-2">
-                <Button variant="primary" size="sm" onClick={() => setMenu('penjualan')}>
+                <Button variant="primary" size="sm" onClick={() => setMenu('pos_order')}>
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{bi('Buat Pesanan Hybrid / POS', 'Create Hybrid / POS Order')}</span>
+                  <span>{bi('POS / Buat Pesanan Hybrid', 'Create Hybrid / POS Order')}</span>
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => setMenu('pengadaan')}>
-                  <span>{bi('Beli Own Stock', 'Buy Own Stock')}</span>
+                <Button variant="outline" size="sm" onClick={() => setMenu('paket_saya')}>
+                  <span>{bi('Paket Kemitraan Saya', 'My Package')}</span>
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => setMenu('dropship')}>
-                  <span>{bi('Buat Dropship', 'Create Dropship')}</span>
+                <Button variant="outline" size="sm" onClick={() => setMenu('beli_stok')}>
+                  <span>{bi('Beli Stok', 'Buy Own Stock')}</span>
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setMenu('laporan_penjualan')}>
+                  <span>{bi('Laporan Penjualan', 'Sales Report')}</span>
                 </Button>
               </div>
             </div>
@@ -851,8 +1027,8 @@ export function ResellerHybridWorkspace({
                 <EmptyState
                   title={bi('Belum Ada Transaksi Penjualan Reseller', 'No Reseller Sales Yet')}
                   description={bi(
-                    'Mulai transaksi Own Stock, Dropship, atau gabungan Hybrid melalui menu Penjualan.',
-                    'Start an Own Stock, Dropship, or Hybrid order from the Sales & POS tab.'
+                    'Mulai transaksi Own Stock, Dropship, atau gabungan Hybrid melalui menu POS / Buat Pesanan.',
+                    'Start an Own Stock, Dropship, or Hybrid order from POS / Order.'
                   )}
                 />
               </div>
@@ -900,96 +1076,300 @@ export function ResellerHybridWorkspace({
       ) : null}
 
       {/* ===================================================================== */}
-      {/* 2. PROFIL DAN KEMITRAAN                                               */}
+      {/* 2. PROFIL RESELLER                                                    */}
       {/* ===================================================================== */}
-      {!loading && menu === 'profil' ? (
-        <div className="space-y-5">
-          <DigitalMemberCard user={user} onNavigate={onNavigate} />
+      {!loading && menu === 'profil_reseller' ? (
+        <Card padding="lg">
+          <h3 className="font-display text-base font-bold text-[#17211B]">
+            {bi('Profil Reseller & Data Rekening', 'Reseller Profile & Bank Account')}
+          </h3>
+          <p className="mt-0.5 text-xs text-[#5A695E]">
+            {bi(
+              'Status kemitraan hanya dapat diubah oleh administrator. Data rekening hanya digunakan apabila penyelesaian pembayaran atau komisi diaktifkan oleh perusahaan.',
+              'Partnership status is managed solely by administrators. Bank details are used only when settlements or ratified commissions are enabled.'
+            )}
+          </p>
+          <form onSubmit={handleSaveProfile} className="mt-4 grid gap-3 sm:grid-cols-2">
+            <TextField
+              id="rsl-bank-name"
+              label={bi('Nama Bank / E-Wallet Resmi', 'Bank Name')}
+              placeholder="BCA / Mandiri / BRI"
+              value={bankName}
+              onChange={(e) => setBankName(e.target.value)}
+            />
+            <TextField
+              id="rsl-bank-no"
+              label={bi('Nomor Rekening', 'Account Number')}
+              placeholder="1234567890"
+              value={bankAccountNumber}
+              onChange={(e) => setBankAccountNumber(e.target.value)}
+            />
+            <TextField
+              id="rsl-bank-holder"
+              label={bi('Nama Pemilik Rekening', 'Account Holder Name')}
+              value={bankAccountHolder}
+              onChange={(e) => setBankAccountHolder(e.target.value)}
+            />
+            <TextField
+              id="rsl-hours"
+              label={bi('Jam Operasional Toko', 'Store Operating Hours')}
+              placeholder="Senin–Sabtu 09:00–17:00"
+              value={operatingHours}
+              onChange={(e) => setOperatingHours(e.target.value)}
+            />
+            <div className="sm:col-span-2">
+              <TextField
+                id="rsl-address"
+                label={bi('Alamat Operasional Reseller', 'Reseller Operational Address')}
+                value={publicAddress}
+                onChange={(e) => setPublicAddress(e.target.value)}
+              />
+            </div>
+            <div className="sm:col-span-2 flex justify-end">
+              <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
+                {savingProfile ? bi('Menyimpan...', 'Saving...') : bi('Simpan Profil & Rekening', 'Save Profile & Bank Details')}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      ) : null}
 
+      {/* ===================================================================== */}
+      {/* 3. KARTU ANGGOTA DIGITAL                                              */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'kartu_anggota' ? (
+        <DigitalMemberCard user={user} onNavigate={onNavigate} />
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* 4. PAKET KEMITRAAN SAYA                                              */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'paket_saya' ? (
+        <div className="space-y-5">
           <Card padding="lg">
             <h3 className="font-display text-base font-bold text-[#17211B]">
-              {bi('Profil Kemitraan & Data Rekening Reseller', 'Partnership Profile & Bank Account')}
+              {bi('Paket Kemitraan Saya & Konfirmasi Penerimaan Paket', 'My Partnership Package & Delivery Confirmation')}
             </h3>
             <p className="mt-0.5 text-xs text-[#5A695E]">
               {bi(
-                'Status kemitraan hanya dapat diubah oleh administrator. Data rekening hanya digunakan apabila penyelesaian pembayaran atau komisi diaktifkan oleh perusahaan.',
-                'Partnership status is managed solely by administrators. Bank details are used only when settlements or ratified commissions are enabled.'
+                'Produk fisik dalam paket hanya masuk ke inventaris Own Stock Anda setelah pembayaran terverifikasi (PAID), paket dikirim (DISPATCHED), dan Anda mengonfirmasi penerimaan paket.',
+                'Package physical items enter your Own Stock only after PAID payment, admin dispatch, and your receipt confirmation.'
               )}
             </p>
-            <form onSubmit={handleSaveProfile} className="mt-4 grid gap-3 sm:grid-cols-2">
-              <TextField
-                id="rsl-bank-name"
-                label={bi('Nama Bank / E-Wallet Resmi', 'Bank Name')}
-                placeholder="BCA / Mandiri / BRI"
-                value={bankName}
-                onChange={(e) => setBankName(e.target.value)}
-              />
-              <TextField
-                id="rsl-bank-no"
-                label={bi('Nomor Rekening', 'Account Number')}
-                placeholder="1234567890"
-                value={bankAccountNumber}
-                onChange={(e) => setBankAccountNumber(e.target.value)}
-              />
-              <TextField
-                id="rsl-bank-holder"
-                label={bi('Nama Pemilik Rekening', 'Account Holder Name')}
-                value={bankAccountHolder}
-                onChange={(e) => setBankAccountHolder(e.target.value)}
-              />
-              <TextField
-                id="rsl-hours"
-                label={bi('Jam Operasional Toko', 'Store Operating Hours')}
-                placeholder="Senin–Sabtu 09:00–17:00"
-                value={operatingHours}
-                onChange={(e) => setOperatingHours(e.target.value)}
-              />
-              <div className="sm:col-span-2">
-                <TextField
-                  id="rsl-address"
-                  label={bi('Alamat Operasional Reseller', 'Reseller Operational Address')}
-                  value={publicAddress}
-                  onChange={(e) => setPublicAddress(e.target.value)}
+
+            {!myPackageData || myPackageData.orders.length === 0 ? (
+              <div className="mt-4">
+                <EmptyState
+                  title={bi('Belum Ada Pembelian Paket Kemitraan', 'No Package Orders Recorded')}
+                  description={bi(
+                    'Pembelian paket kemitraan resmi akan tampil beserta rincian komponen biaya dan pengiriman.',
+                    'Your partnership package purchases will appear here with full cost and shipping tracking.'
+                  )}
                 />
               </div>
-              <div className="sm:col-span-2 flex justify-end">
-                <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
-                  {savingProfile ? bi('Menyimpan...', 'Saving...') : bi('Simpan Profil & Rekening', 'Save Profile & Bank Details')}
-                </Button>
+            ) : (
+              <div className="mt-4 space-y-4">
+                {myPackageData.orders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 text-xs space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono text-sm font-bold text-[#17211B]">{ord.orderNumber}</span>
+                        <span className="ml-2 font-bold text-[#28643B]">{ord.packageNameSnapshot}</span>
+                        <p className="text-[#5A695E]">
+                          {bi('Gudang Asal:', 'Source Warehouse:')} {ord.sourceWarehouseName} ·{' '}
+                          {String(ord.createdAt).slice(0, 16).replace('T', ' ')}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge
+                          tone={ord.paymentStatus === 'PAID' ? 'success' : 'warning'}
+                          label={formatPackagePaymentStatusLabel(ord.paymentStatus)}
+                        />
+                        <StatusBadge
+                          tone={
+                            ord.fulfillmentStatus === 'RECEIVED'
+                              ? 'success'
+                              : ord.fulfillmentStatus === 'DISPATCHED'
+                                ? 'info'
+                                : 'neutral'
+                          }
+                          label={ord.fulfillmentStatus}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-5 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 tabular-nums">
+                      <div>
+                        <span className="text-[#5A695E]">{bi('Biaya Paket:', 'Pkg Fee:')}</span>
+                        <p className="font-semibold">{formatCurrencyAmount(ord.packageFeeSnapshot, ord.currency)}</p>
+                      </div>
+                      <div>
+                        <span className="text-[#5A695E]">{bi('Nilai Produk:', 'Products:')}</span>
+                        <p className="font-semibold">{formatCurrencyAmount(ord.productValueSnapshot, ord.currency)}</p>
+                      </div>
+                      <div>
+                        <span className="text-[#5A695E]">{bi('Ongkos Kirim:', 'Shipping:')}</span>
+                        <p className="font-semibold">{formatCurrencyAmount(ord.shippingCostSnapshot, ord.currency)}</p>
+                      </div>
+                      <div>
+                        <span className="text-[#5A695E]">{bi('Biaya Lainnya:', 'Other Fees:')}</span>
+                        <p className="font-semibold">{formatCurrencyAmount(ord.otherFeesSnapshot, ord.currency)}</p>
+                      </div>
+                      <div>
+                        <span className="text-[#5A695E]">{bi('Total Paket:', 'Total:')}</span>
+                        <p className="font-bold text-[#28643B]">{formatCurrencyAmount(ord.totalAmountSnapshot, ord.currency)}</p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <p className="font-semibold text-[#17211B]">{bi('Isi Produk Fisik Paket:', 'Package SKUs:')}</p>
+                      <div className="flex flex-wrap gap-2">
+                        {(ord.items ?? []).map((it: any, idx: number) => (
+                          <span
+                            key={idx}
+                            className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 py-1 font-medium"
+                          >
+                            {it.quantity}× {it.productNameSnapshot || it.productId}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {ord.courierName ? (
+                      <p className="text-[#28643B] font-medium">
+                        {bi('Pengiriman:', 'Shipping:')} {ord.courierName} · {bi('Resi:', 'Tracking:')}{' '}
+                        <span className="font-mono font-bold">{ord.trackingNumber}</span>
+                      </p>
+                    ) : null}
+
+                    {ord.paymentStatus === 'PAID' && ord.fulfillmentStatus === 'DISPATCHED' ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#B9DBA0] bg-[#DDF2C5] p-3">
+                        <span className="font-medium text-[#28643B]">
+                          {bi(
+                            'Paket sedang/sudah dikirim. Klik untuk memverifikasi barang tiba ke Own Stock Anda.',
+                            'Package dispatched. Confirm receipt to credit SKUs into your Own Stock.'
+                          )}
+                        </span>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={confirmingPackageOrderId === ord.id}
+                          onClick={() => handleConfirmPackageReceipt(ord.id)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {confirmingPackageOrderId === ord.id
+                              ? bi('Memproses...', 'Confirming...')
+                              : bi('Konfirmasi Terima Paket', 'Confirm Package Receipt')}
+                          </span>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
               </div>
-            </form>
+            )}
           </Card>
         </div>
       ) : null}
 
       {/* ===================================================================== */}
-      {/* 3. PENJUALAN (POS / HYBRID / PELANGGAN / RIWAYAT)                    */}
+      {/* 5. KATALOG PRODUK RESELLER                                            */}
       {/* ===================================================================== */}
-      {!loading && menu === 'penjualan' ? (
-        <div className="space-y-5">
-          <div className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
-            {(
-              [
-                ['pos', bi('POS / Buat Pesanan Hybrid', 'POS / Hybrid Order Builder')],
-                ['customers', bi(`Daftar Pelanggan (${customers.length})`, `Customers (${customers.length})`)],
-                ['history', bi(`Riwayat Penjualan (${salesOrders.length})`, `Sales History (${salesOrders.length})`)],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setSalesSubTab(k)}
-                className={`whitespace-nowrap rounded-[8px] px-3 py-1.5 font-semibold cursor-pointer ${
-                  salesSubTab === k ? 'bg-[#DDF2C5] text-[#28643B]' : 'text-[#5A695E]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+      {!loading && menu === 'katalog_produk' ? (
+        <Card padding="lg">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Katalog Produk & Harga Khusus Reseller', 'Reseller Product Catalog')}
+              </h3>
+              <p className="text-xs text-[#5A695E]">
+                {bi(
+                  'Lihat ketersediaan Own Stock maupun stok Dropship Hub/Pusat lalu tambahkan ke POS atau PO Beli Stok.',
+                  'View Own Stock and Dropship Hub/Central availability and add directly to POS or PO.'
+                )}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setMenu('pos_order')}>
+                {bi('Buka Keranjang POS', 'Open POS Cart')} ({cartLines.length})
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setMenu('beli_stok')}>
+                {bi('Buka PO Beli Stok', 'Open Stock PO')} ({poLines.length})
+              </Button>
+            </div>
           </div>
 
-          {salesSubTab === 'pos' ? (
-            <div className="grid gap-5 lg:grid-cols-12">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {catalog.map((sku) => {
+              const rule = sku.pricingRule;
+              const isPriced =
+                rule?.isActive &&
+                rule.resellerSpecialPrice != null &&
+                rule.minSellingPrice != null &&
+                rule.maxSellingPrice != null;
+              return (
+                <div
+                  key={`${sku.productId}::${sku.variantKey}`}
+                  className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 text-xs flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <p className="font-semibold text-[#17211B]">
+                      {sku.name} {sku.variantName ? `(${sku.variantName})` : ''}
+                    </p>
+                    <p className="font-mono text-[11px] text-[#5A695E]">{sku.sku ?? '-'}</p>
+                    {isPriced ? (
+                      <p className="text-[#28643B] font-semibold tabular-nums">
+                        {bi('Harga Reseller:', 'Partner:')}{' '}
+                        {formatCurrencyAmount(rule!.resellerSpecialPrice!, sku.currency)}
+                      </p>
+                    ) : (
+                      <p className="text-[#8F5810]">{bi('Harga reseller belum diatur admin', 'Pricing pending admin')}</p>
+                    )}
+                    <p className="text-[11px] text-[#5A695E] tabular-nums">
+                      Own Stock: <strong>{sku.ownStock.availableQty}</strong> · Dropship:{' '}
+                      {sku.dropshipSources.reduce((s, d) => s + d.availableQty, 0)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!isPriced}
+                      onClick={() => {
+                        addSkuToCart(sku, false);
+                        setMenu('pos_order');
+                      }}
+                    >
+                      <span>{bi('+ Ke POS', '+ POS')}</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!rule?.isActive || !rule.resellerSpecialPrice}
+                      onClick={() => {
+                        addSkuToPo(sku);
+                        setMenu('beli_stok');
+                      }}
+                    >
+                      <span>{bi('+ PO Stok', '+ Stock PO')}</span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* 6. POS / BUAT PESANAN (HYBRID 1 KERANJANG)                            */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'pos_order' ? (
+        <div className="grid gap-5 lg:grid-cols-12">
               {/* Product picker */}
               <div className="lg:col-span-6 space-y-3">
                 <Card padding="md">
@@ -1345,11 +1725,14 @@ export function ResellerHybridWorkspace({
                   </div>
                 </Card>
               </div>
-            </div>
-          ) : null}
+        </div>
+      ) : null}
 
-          {salesSubTab === 'customers' ? (
-            <Card padding="lg">
+      {/* ===================================================================== */}
+      {/* 7. PELANGGAN SAYA                                                     */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'pelanggan_saya' ? (
+        <Card padding="lg">
               <h3 className="font-display text-base font-bold text-[#17211B]">
                 {bi('Tambah & Kelola Pelanggan Reseller', 'Reseller Customers Directory')}
               </h3>
@@ -1433,14 +1816,19 @@ export function ResellerHybridWorkspace({
                   </tbody>
                 </table>
               </div>
-            </Card>
-          ) : null}
+        </Card>
+      ) : null}
 
-          {salesSubTab === 'history' ? (
-            <Card padding="lg">
-              <h3 className="font-display text-base font-bold text-[#17211B]">
-                {bi('Riwayat Penjualan & Detail Pesanan', 'Sales History & Order Detail')}
-              </h3>
+      {/* ===================================================================== */}
+      {/* 11 & 12. PESANAN DAN PENGIRIMAN / RIWAYAT PENJUALAN                   */}
+      {/* ===================================================================== */}
+      {!loading && (menu === 'pesanan_pengiriman' || menu === 'riwayat_penjualan') ? (
+        <Card padding="lg">
+          <h3 className="font-display text-base font-bold text-[#17211B]">
+            {menu === 'pesanan_pengiriman'
+              ? bi('Pesanan & Pelacakan Pengiriman Reseller', 'Reseller Orders & Fulfillment Tracking')
+              : bi('Riwayat Penjualan & Detail Pesanan', 'Sales History & Order Detail')}
+          </h3>
               {salesOrders.length === 0 ? (
                 <div className="mt-4">
                   <EmptyState
@@ -1541,40 +1929,14 @@ export function ResellerHybridWorkspace({
                   ) : null}
                 </div>
               ) : null}
-            </Card>
-          ) : null}
-        </div>
+        </Card>
       ) : null}
 
       {/* ===================================================================== */}
-      {/* 4. PENGADAAN DAN INVENTARIS                                           */}
+      {/* 8. BELI STOK (OWN STOCK PO)                                           */}
       {/* ===================================================================== */}
-      {!loading && menu === 'pengadaan' ? (
-        <div className="space-y-5">
-          <div className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
-            {(
-              [
-                ['buy', bi('Katalog & Beli Stok (Own Stock)', 'Catalog & Buy Stock')],
-                ['po_history', bi(`Riwayat Pembelian Stok (${stockOrders.length})`, `Stock PO History (${stockOrders.length})`)],
-                ['my_stock', bi(`Stok Saya (${inventoryRows.length})`, `My Stock (${inventoryRows.length})`)],
-                ['mutations', bi('Mutasi Stok', 'Stock Mutations')],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setProcSubTab(k)}
-                className={`whitespace-nowrap rounded-[8px] px-3 py-1.5 font-semibold cursor-pointer ${
-                  procSubTab === k ? 'bg-[#DDF2C5] text-[#28643B]' : 'text-[#5A695E]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {procSubTab === 'buy' ? (
-            <div className="grid gap-5 lg:grid-cols-12">
+      {!loading && menu === 'beli_stok' ? (
+        <div className="grid gap-5 lg:grid-cols-12">
               <div className="lg:col-span-7">
                 <Card padding="md">
                   <h3 className="font-display text-sm font-bold text-[#17211B]">
@@ -1685,11 +2047,14 @@ export function ResellerHybridWorkspace({
                   </form>
                 </Card>
               </div>
-            </div>
-          ) : null}
+        </div>
+      ) : null}
 
-          {procSubTab === 'po_history' ? (
-            <Card padding="lg">
+      {/* ===================================================================== */}
+      {/* 13. RIWAYAT PEMBELIAN STOK (PO OWN STOCK)                             */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'riwayat_beli_stok' ? (
+        <Card padding="lg">
               <h3 className="font-display text-base font-bold text-[#17211B]">
                 {bi('Riwayat Pembelian Stok & Konfirmasi Terima', 'Stock Purchase History & Receipt Confirmation')}
               </h3>
@@ -1763,82 +2128,83 @@ export function ResellerHybridWorkspace({
                   ))
                 )}
               </div>
-            </Card>
-          ) : null}
+        </Card>
+      ) : null}
 
-          {procSubTab === 'my_stock' ? (
-            <Card padding="lg">
-              <h3 className="font-display text-base font-bold text-[#17211B]">
-                {bi('Stok Milik Reseller (Own Stock)', 'Reseller Owned Inventory')}
-              </h3>
-              <div className="mt-4 overflow-x-auto rounded-[12px] border border-[#DCE8D0]">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#FAFFF4] text-[#5A695E]">
-                    <tr>
-                      <th className="px-3 py-2">{bi('Produk & Varian', 'Product & Variant')}</th>
-                      <th className="px-3 py-2 text-right">{bi('Tersedia', 'Available')}</th>
-                      <th className="px-3 py-2 text-right">{bi('Direservasi', 'Reserved')}</th>
-                      <th className="px-3 py-2 text-right">{bi('Menunggu Tiba', 'Incoming PO')}</th>
+      {/* ===================================================================== */}
+      {/* 9. STOK SAYA (OWN STOCK & MUTASI)                                     */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'stok_saya' ? (
+        <div className="space-y-5">
+          <Card padding="lg">
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Stok Milik Reseller (Own Stock)', 'Reseller Owned Inventory')}
+            </h3>
+            <div className="mt-4 overflow-x-auto rounded-[12px] border border-[#DCE8D0]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FAFFF4] text-[#5A695E]">
+                  <tr>
+                    <th className="px-3 py-2">{bi('Produk & Varian', 'Product & Variant')}</th>
+                    <th className="px-3 py-2 text-right">{bi('Tersedia', 'Available')}</th>
+                    <th className="px-3 py-2 text-right">{bi('Direservasi', 'Reserved')}</th>
+                    <th className="px-3 py-2 text-right">{bi('Menunggu Tiba', 'Incoming PO')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#DCE8D0] tabular-nums">
+                  {inventoryRows.map((row) => (
+                    <tr key={row.id}>
+                      <td className="px-3 py-2.5 font-medium">
+                        {row.productName} {row.variantName ? `(${row.variantName})` : ''}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-[#28643B]">
+                        {row.quantityAvailable}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">{row.quantityReserved}</td>
+                      <td className="px-3 py-2.5 text-right text-[#2D5AB8]">{row.quantityIncoming}</td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#DCE8D0] tabular-nums">
-                    {inventoryRows.map((row) => (
-                      <tr key={row.id}>
-                        <td className="px-3 py-2.5 font-medium">
-                          {row.productName} {row.variantName ? `(${row.variantName})` : ''}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-bold text-[#28643B]">
-                          {row.quantityAvailable}
-                        </td>
-                        <td className="px-3 py-2.5 text-right">{row.quantityReserved}</td>
-                        <td className="px-3 py-2.5 text-right text-[#2D5AB8]">{row.quantityIncoming}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-          ) : null}
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
 
-          {procSubTab === 'mutations' ? (
-            <Card padding="lg">
-              <h3 className="font-display text-base font-bold text-[#17211B]">
-                {bi('Mutasi Stok Gudang Reseller', 'Reseller Stock Movements Ledger')}
-              </h3>
-              <div className="mt-4 overflow-x-auto rounded-[12px] border border-[#DCE8D0]">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#FAFFF4] text-[#5A695E]">
-                    <tr>
-                      <th className="px-3 py-2">{bi('Waktu', 'Time')}</th>
-                      <th className="px-3 py-2">{bi('Produk', 'Product')}</th>
-                      <th className="px-3 py-2">{bi('Pemilik & Lokasi', 'Owner & Location')}</th>
-                      <th className="px-3 py-2 text-right">{bi('Delta', 'Delta')}</th>
-                      <th className="px-3 py-2">{bi('Alasan / Referensi', 'Reason / Ref')}</th>
+          <Card padding="lg">
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Mutasi Stok Gudang Reseller', 'Reseller Stock Movements Ledger')}
+            </h3>
+            <div className="mt-4 overflow-x-auto rounded-[12px] border border-[#DCE8D0]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FAFFF4] text-[#5A695E]">
+                  <tr>
+                    <th className="px-3 py-2">{bi('Waktu', 'Time')}</th>
+                    <th className="px-3 py-2">{bi('Produk', 'Product')}</th>
+                    <th className="px-3 py-2">{bi('Pemilik & Lokasi', 'Owner & Location')}</th>
+                    <th className="px-3 py-2 text-right">{bi('Delta', 'Delta')}</th>
+                    <th className="px-3 py-2">{bi('Alasan / Referensi', 'Reason / Ref')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#DCE8D0]">
+                  {movementRows.map((m) => (
+                    <tr key={m.id}>
+                      <td className="px-3 py-2.5 tabular-nums whitespace-nowrap text-[#5A695E]">
+                        {m.createdAt.slice(0, 16).replace('T', ' ')}
+                      </td>
+                      <td className="px-3 py-2.5 font-medium">
+                        {m.productName} {m.variantName ? `(${m.variantName})` : ''}
+                      </td>
+                      <td className="px-3 py-2.5 text-[#5A695E]">
+                        {formatStockOwnerTypeLabel(m.stockOwnerType, language)} · {m.warehouseName}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold tabular-nums">
+                        {m.quantityDelta > 0 ? `+${m.quantityDelta}` : m.quantityDelta}
+                      </td>
+                      <td className="px-3 py-2.5 text-[#5A695E]">{m.reason}</td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#DCE8D0]">
-                    {movementRows.map((m) => (
-                      <tr key={m.id}>
-                        <td className="px-3 py-2.5 tabular-nums whitespace-nowrap text-[#5A695E]">
-                          {m.createdAt.slice(0, 16).replace('T', ' ')}
-                        </td>
-                        <td className="px-3 py-2.5 font-medium">
-                          {m.productName} {m.variantName ? `(${m.variantName})` : ''}
-                        </td>
-                        <td className="px-3 py-2.5 text-[#5A695E]">
-                          {formatStockOwnerTypeLabel(m.stockOwnerType, language)} · {m.warehouseName}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-bold tabular-nums">
-                          {m.quantityDelta > 0 ? `+${m.quantityDelta}` : m.quantityDelta}
-                        </td>
-                        <td className="px-3 py-2.5 text-[#5A695E]">{m.reason}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-          ) : null}
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         </div>
       ) : null}
 
@@ -1903,8 +2269,7 @@ export function ResellerHybridWorkspace({
                       disabled={!sku.pricingRule?.isActive}
                       onClick={() => {
                         addSkuToCart(sku, true);
-                        setMenu('penjualan');
-                        setSalesSubTab('pos');
+                        setMenu('pos_order');
                       }}
                     >
                       {bi('Order Dropship', 'Dropship')}
@@ -1979,9 +2344,9 @@ export function ResellerHybridWorkspace({
       ) : null}
 
       {/* ===================================================================== */}
-      {/* 6. KEUANGAN                                                           */}
+      {/* 14. RINGKASAN KEUANGAN                                                */}
       {/* ===================================================================== */}
-      {!loading && menu === 'keuangan' && financeData ? (
+      {!loading && menu === 'ringkasan_keuangan' && financeData ? (
         <div className="space-y-5">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card padding="sm">
@@ -2075,67 +2440,194 @@ export function ResellerHybridWorkspace({
       ) : null}
 
       {/* ===================================================================== */}
-      {/* 7. LAYANAN (REFERRAL LEVEL 1, NOTIFIKASI, PUSAT BANTUAN)              */}
+      {/* 15. LAPORAN PENJUALAN RESELLER                                        */}
       {/* ===================================================================== */}
-      {!loading && menu === 'layanan' && servicesData ? (
+      {!loading && menu === 'laporan_penjualan' && salesReportData ? (
         <div className="space-y-5">
-          <Card padding="lg">
-            <h3 className="font-display text-base font-bold text-[#17211B]">
-              {bi('Referral Langsung Level 1 (Tanpa MLM)', 'Direct Level-1 Referral (No MLM)')}
-            </h3>
-            <p className="mt-1 text-xs text-[#5A695E]">
-              {bi('ID Member rujukan Anda:', 'Your referral Member ID:')}{' '}
-              <span className="font-mono font-bold text-[#28643B]">{servicesData.referral.memberId}</span>.{' '}
-              {bi(
-                'Sistem DGOINKS hanya mencatat atribusi referral langsung Level 1 dan tidak menerapkan skema berjenjang (MLM).',
-                'DGOINKS strictly records Level-1 direct referral attribution only and prohibits multi-level downline schemes.'
-              )}
-            </p>
-            <div className="mt-3 space-y-2 text-xs">
-              {(servicesData.referral.directReferrals ?? []).length === 0 ? (
-                <p className="text-[#5A695E]">{bi('Belum ada referral langsung Level 1.', 'No direct Level-1 referrals yet.')}</p>
-              ) : (
-                servicesData.referral.directReferrals.map((r: any) => (
-                  <div key={r.id} className="flex justify-between rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-2.5">
-                    <span className="font-semibold">{r.referredFullName ?? r.referredMemberId}</span>
-                    <span className="font-mono text-[#28643B]">{r.referredMemberId}</span>
-                  </div>
-                ))
-              )}
+          <Card padding="md">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Laporan Penjualan Reseller (Real DB)', 'Reseller Sales Report (Real DB)')}
+                </h3>
+                <p className="text-xs text-[#5A695E]">
+                  {bi(
+                    'Ringkasan penjualan Own Stock, Dropship, dan Hybrid terverifikasi.',
+                    'Verified Own Stock, Dropship, and Hybrid order performance.'
+                  )}
+                </p>
+              </div>
+              <select
+                value={salesReportMode}
+                onChange={(e) =>
+                  setSalesReportMode(e.target.value as 'all' | 'own_stock' | 'dropship' | 'hybrid')
+                }
+                aria-label={bi('Filter metode pemenuhan laporan', 'Filter report mode')}
+                className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs font-semibold"
+              >
+                <option value="all">{bi('Semua Metode (All)', 'All Modes')}</option>
+                <option value="own_stock">Own Stock</option>
+                <option value="dropship">Dropship</option>
+                <option value="hybrid">Hybrid</option>
+              </select>
             </div>
           </Card>
 
-          <Card padding="lg">
-            <div className="flex items-center gap-2">
-              <Bell className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
-              <h3 className="font-display text-base font-bold text-[#17211B]">
-                {bi('Notifikasi Kemitraan', 'Partner Notifications')}
-              </h3>
-            </div>
-            <div className="mt-3 space-y-2 text-xs">
-              {(servicesData.notifications ?? []).map((n: any) => (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">{bi('TOTAL TRANSAKSI', 'ORDERS')}</p>
+              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#17211B]">
+                {salesReportData.summary.ordersCount ?? 0}
+              </p>
+            </Card>
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">{bi('TOTAL OMZET', 'TOTAL REVENUE')}</p>
+              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#28643B]">
+                {formatCurrencyAmount(salesReportData.summary.totalRevenue ?? 0, 'IDR')}
+              </p>
+            </Card>
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">{bi('UNIT OWN STOCK / DROPSHIP', 'UNITS OWN / DROPSHIP')}</p>
+              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#17211B]">
+                {salesReportData.summary.ownStockUnits ?? 0} / {salesReportData.summary.dropshipUnits ?? 0}
+              </p>
+            </Card>
+            <Card padding="sm">
+              <p className="text-[11px] font-medium text-[#5A695E]">{bi('EST. LABA KOTOR', 'EST. GROSS PROFIT')}</p>
+              <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#28643B]">
+                {formatCurrencyAmount(salesReportData.summary.estimatedGrossProfit ?? 0, 'IDR')}
+              </p>
+            </Card>
+          </div>
+
+          <Card padding="none" className="overflow-hidden">
+            {salesReportData.orders.length === 0 ? (
+              <div className="p-8">
+                <EmptyState
+                  title={bi('Belum Ada Data Penjualan pada Filter Ini', 'No Sales Data for Selected Mode')}
+                  description={bi(
+                    'Buat pesanan penjualan reseller melalui menu POS / Buat Pesanan untuk melihat rincian laporan.',
+                    'Submit POS or Dropship orders to populate this sales report.'
+                  )}
+                />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#28643B] text-[#FFFFFF]">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">{bi('No. Pesanan', 'Order #')}</th>
+                      <th className="px-4 py-3 font-semibold">{bi('Pelanggan', 'Customer')}</th>
+                      <th className="px-4 py-3 font-semibold">{bi('Metode', 'Mode')}</th>
+                      <th className="px-4 py-3 text-right font-semibold">{bi('Total', 'Total')}</th>
+                      <th className="px-4 py-3 text-right font-semibold">{bi('Est. Laba Kotor', 'Est. Profit')}</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE8D0] bg-[#FFFFFF] tabular-nums">
+                    {salesReportData.orders.map((o) => (
+                      <tr key={o.id} className="hover:bg-[#FAFFF4]">
+                        <td className="px-4 py-2.5 font-mono font-semibold">{o.orderNumber}</td>
+                        <td className="px-4 py-2.5">{o.guestName ?? '-'}</td>
+                        <td className="px-4 py-2.5 uppercase font-semibold text-[#28643B]">
+                          {o.fulfillmentMode ?? 'own_stock'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-semibold">
+                          {formatCurrencyAmount(o.totalAmount, o.currency)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-[#28643B]">
+                          {formatCurrencyAmount(o.estimatedGrossProfit ?? 0, o.currency)}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <StatusBadge
+                            tone={orderStatusTone(o.orderStatus)}
+                            label={formatOrderStatusLabel(o.orderStatus, language)}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* 16. REFERRAL LANGSUNG LEVEL 1                                         */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'referral_langsung' && servicesData ? (
+        <Card padding="lg">
+          <h3 className="font-display text-base font-bold text-[#17211B]">
+            {bi('Referral Langsung Level 1 (Tanpa MLM)', 'Direct Level-1 Referral (No MLM)')}
+          </h3>
+          <p className="mt-1 text-xs text-[#5A695E]">
+            {bi('ID Member rujukan Anda:', 'Your referral Member ID:')}{' '}
+            <span className="font-mono font-bold text-[#28643B]">{servicesData.referral.memberId}</span>.{' '}
+            {bi(
+              'Sistem DGOINKS hanya mencatat atribusi referral langsung Level 1 dan tidak menerapkan skema berjenjang (MLM).',
+              'DGOINKS strictly records Level-1 direct referral attribution only and prohibits multi-level downline schemes.'
+            )}
+          </p>
+          <div className="mt-3 space-y-2 text-xs">
+            {(servicesData.referral.directReferrals ?? []).length === 0 ? (
+              <p className="text-[#5A695E]">{bi('Belum ada referral langsung Level 1.', 'No direct Level-1 referrals yet.')}</p>
+            ) : (
+              servicesData.referral.directReferrals.map((r: any) => (
+                <div key={r.id} className="flex justify-between rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-2.5">
+                  <span className="font-semibold">{r.referredFullName ?? r.referredMemberId}</span>
+                  <span className="font-mono text-[#28643B]">{r.referredMemberId}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* 17. NOTIFIKASI RESELLER                                               */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'notifikasi' && servicesData ? (
+        <Card padding="lg">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Notifikasi Kemitraan & Transaksi', 'Partnership & Order Notifications')}
+            </h3>
+          </div>
+          <div className="mt-3 space-y-2 text-xs">
+            {(servicesData.notifications ?? []).length === 0 ? (
+              <p className="text-[#5A695E]">{bi('Belum ada notifikasi baru.', 'No notifications yet.')}</p>
+            ) : (
+              servicesData.notifications.map((n: any) => (
                 <div key={n.recipientId} className="rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-3">
                   <p className="font-semibold text-[#17211B]">{n.title}</p>
                   <p className="mt-0.5 text-[#5A695E]">{n.message}</p>
                 </div>
-              ))}
-            </div>
-          </Card>
+              ))
+            )}
+          </div>
+        </Card>
+      ) : null}
 
-          <Card padding="lg">
-            <h3 className="font-display text-base font-bold text-[#17211B]">
-              {bi('Pusat Bantuan Reseller', 'Reseller Help Center')}
-            </h3>
-            <div className="mt-3 space-y-2 text-xs">
-              {(servicesData.faqs ?? []).map((faq: any) => (
-                <div key={faq.id} className="rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-3">
-                  <p className="font-semibold text-[#17211B]">{faq.question}</p>
-                  <p className="mt-1 text-[#5A695E]">{faq.answer}</p>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </div>
+      {/* ===================================================================== */}
+      {/* 18. PUSAT BANTUAN RESELLER                                            */}
+      {/* ===================================================================== */}
+      {!loading && menu === 'pusat_bantuan' && servicesData ? (
+        <Card padding="lg">
+          <h3 className="font-display text-base font-bold text-[#17211B]">
+            {bi('Pusat Bantuan Reseller', 'Reseller Help Center')}
+          </h3>
+          <div className="mt-3 space-y-2 text-xs">
+            {(servicesData.faqs ?? []).map((faq: any) => (
+              <div key={faq.id} className="rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-3">
+                <p className="font-semibold text-[#17211B]">{faq.question}</p>
+                <p className="mt-1 text-[#5A695E]">{faq.answer}</p>
+              </div>
+            ))}
+          </div>
+        </Card>
       ) : null}
     </div>
   );

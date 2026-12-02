@@ -864,6 +864,12 @@ export default function App() {
             dbConfigured={catalogLoading ? true : dbConfigured}
             dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
             dbMessage={dbMessage}
+            onNavigate={(nextRoute) => {
+              if (nextRoute === 'login' || nextRoute === 'register') {
+                setPostAuthRedirect('partnership');
+              }
+              navigateTo(nextRoute);
+            }}
           />
         ) : null}
 

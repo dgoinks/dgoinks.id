@@ -49,6 +49,7 @@ import { registerPrompt6FinanceRoutes } from './prompt6FinanceRoutes';
 import { registerPrompt7BiRoutes } from './prompt7BiRoutes';
 import { registerPrompt8CommRoutes, type Prompt8CommRouteOptions } from './prompt8CommRoutes';
 import { registerResellerHybridRoutes } from './resellerHybridRoutes';
+import { registerResellerPackageRoutes } from './resellerPackageRoutes';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -722,4 +723,7 @@ export function registerApiRoutes(
 
   // 17. Hybrid Reseller Pricing, Own-Stock Procurement, Dropship & Hybrid Cart Orders
   registerResellerHybridRoutes(app);
+
+  // 18. Reseller Partnership Packages, Payments, Stock Reservations & Single-Account Activation
+  registerResellerPackageRoutes(app);
 }

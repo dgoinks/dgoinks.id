@@ -23,6 +23,7 @@ import {
   productVariants,
   referralRelationships,
   resellerCustomers,
+  resellerPackageOrders,
   resellerPricingRules,
   resellerStockOrderItems,
   resellerStockOrders,
@@ -460,6 +461,14 @@ export function registerResellerHybridRoutes(app: Express) {
           0
         );
 
+        const pkgOrders = await db
+          .select()
+          .from(resellerPackageOrders)
+          .where(eq(resellerPackageOrders.userId, ctx.userId))
+          .orderBy(desc(resellerPackageOrders.createdAt))
+          .limit(1);
+        const latestPkgOrder = pkgOrders[0] ?? null;
+
         return res.json({
           metrics: {
             totalSalesAmount,
@@ -479,6 +488,18 @@ export function registerResellerHybridRoutes(app: Express) {
               )
             ).length,
           },
+          packageOverview: {
+            packageName:
+              req.authUser?.partnerProfile?.packageNameSnapshot ??
+              latestPkgOrder?.packageNameSnapshot ??
+              null,
+            packageOrderNumber: latestPkgOrder?.orderNumber ?? null,
+            packagePaymentStatus: latestPkgOrder?.paymentStatus ?? null,
+            packageFulfillmentStatus: latestPkgOrder?.fulfillmentStatus ?? null,
+            registeredAt: req.authUser?.partnerProfile?.approvedAt ?? req.authUser?.createdAt ?? null,
+            packageExpiresAt: req.authUser?.partnerProfile?.packageExpiresAt ?? null,
+            verificationStatus: req.authUser?.partnerProfile?.verificationStatus ?? 'approved',
+          },
           commissionPolicyActive: activePolicies.length > 0,
           resellerWarehouse: {
             id: ctx.resellerWarehouseId,
@@ -489,6 +510,72 @@ export function registerResellerHybridRoutes(app: Express) {
       } catch (err) {
         return res.status(500).json({
           message: err instanceof Error ? err.message : 'Unable to load reseller dashboard.',
+        });
+      }
+    }
+  );
+
+  // 2a-bis. Reseller Sales Report Endpoint (Real DB Aggregation by Mode & Period)
+  app.get(
+    '/api/reseller/sales-report',
+    requireApprovedReseller,
+    async (req: ResellerAuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const ctx = req.resellerCtx!;
+      const modeFilter = String(req.query.mode ?? 'all').trim();
+
+      try {
+        const allOrders = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.resellerPartnerId, ctx.partnerId))
+          .orderBy(desc(orders.createdAt));
+
+        const validOrders = allOrders.filter(
+          (o) =>
+            o.orderStatus !== 'cancelled' &&
+            (modeFilter === 'all' ? true : o.fulfillmentMode === modeFilter)
+        );
+        const orderIds = validOrders.map((o) => o.id);
+        const itemRows =
+          orderIds.length > 0
+            ? await db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds))
+            : [];
+
+        let ownStockRevenue = 0;
+        let ownStockUnits = 0;
+        let dropshipRevenue = 0;
+        let dropshipUnits = 0;
+        let grossProfitTotal = 0;
+
+        for (const it of itemRows) {
+          if (it.fulfillmentSourceType === 'reseller_own_stock') {
+            ownStockRevenue += it.lineTotalAmount;
+            ownStockUnits += it.quantity;
+          } else {
+            dropshipRevenue += it.lineTotalAmount;
+            dropshipUnits += it.quantity;
+          }
+          grossProfitTotal += it.estimatedGrossProfit ?? 0;
+        }
+
+        return res.json({
+          ok: true,
+          summary: {
+            ordersCount: validOrders.length,
+            totalRevenue: validOrders.reduce((s, o) => s + o.totalAmount, 0),
+            ownStockRevenue,
+            ownStockUnits,
+            dropshipRevenue,
+            dropshipUnits,
+            estimatedGrossProfit: grossProfitTotal,
+          },
+          orders: validOrders.slice(0, 50),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat laporan penjualan reseller.',
         });
       }
     }

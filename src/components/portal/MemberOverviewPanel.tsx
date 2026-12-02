@@ -731,9 +731,16 @@ export function MemberOverviewPanel({
               )}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('partnership')}>
-            {bi('Ajukan Kemitraan Baru', 'Submit New Application')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {user.roleCode === 'customer_member' ? (
+              <Button variant="primary" size="sm" onClick={() => onNavigate('partnership')}>
+                {bi('Daftar Menjadi Reseller', 'Register as Reseller')}
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={() => onNavigate('partnership')}>
+              {bi('Ajukan Kemitraan Baru', 'Submit New Application')}
+            </Button>
+          </div>
         </div>
 
         <div className="mt-4">

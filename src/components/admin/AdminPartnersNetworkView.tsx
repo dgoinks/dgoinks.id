@@ -9,6 +9,8 @@ import { Card } from '../ui/Card';
 import { EmptyState, ErrorState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
 
+import { formatPackagePaymentStatusLabel } from '../../shared/resellerPackages';
+
 type NetworkMode = 'partners' | 'distributors' | 'hubs' | 'resellers';
 
 interface AdminPartnersNetworkViewProps {
@@ -25,10 +27,20 @@ export function AdminPartnersNetworkView({
   const { language, bi } = useLocalizedCopy();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [memberIdFilter, setMemberIdFilter] = useState('');
+  const [phoneFilter, setPhoneFilter] = useState('');
+  const [packageNameFilter, setPackageNameFilter] = useState('');
+  const [applicationStatusFilter, setApplicationStatusFilter] = useState('all');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState('all');
+  const [dateFromFilter, setDateFromFilter] = useState('');
+  const [dateToFilter, setDateToFilter] = useState('');
+  const [resellerViewTab, setResellerViewTab] = useState<'all' | 'suspended' | 'history'>('all');
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [partners, setPartners] = useState<any[]>([]);
   const [applications, setApplications] = useState<any[]>([]);
+  const [statusHistory, setStatusHistory] = useState<any[]>([]);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
@@ -37,6 +49,7 @@ export function AdminPartnersNetworkView({
   // Edit Drawer
   const [editingPartner, setEditingPartner] = useState<any | null>(null);
   const [editStatus, setEditStatus] = useState('approved');
+  const [editStatusReason, setEditStatusReason] = useState('');
   const [editParentId, setEditParentId] = useState('');
   const [editListed, setEditListed] = useState(false);
   const [editAddress, setEditAddress] = useState('');
@@ -60,6 +73,20 @@ export function AdminPartnersNetworkView({
       const params = new URLSearchParams();
       if (query.trim()) params.set('q', query.trim());
       if (mode === 'partners' && statusFilter !== 'all') params.set('status', statusFilter);
+      if (mode === 'resellers') {
+        if (memberIdFilter.trim()) params.set('memberId', memberIdFilter.trim());
+        if (phoneFilter.trim()) params.set('phone', phoneFilter.trim());
+        if (packageNameFilter.trim()) params.set('packageName', packageNameFilter.trim());
+        if (applicationStatusFilter !== 'all') params.set('applicationStatus', applicationStatusFilter);
+        if (paymentStatusFilter !== 'all') params.set('paymentStatus', paymentStatusFilter);
+        if (resellerViewTab === 'suspended') {
+          params.set('verificationStatus', 'suspended');
+        } else if (statusFilter !== 'all') {
+          params.set('verificationStatus', statusFilter);
+        }
+        if (dateFromFilter) params.set('dateFrom', dateFromFilter);
+        if (dateToFilter) params.set('dateTo', dateToFilter);
+      }
 
       const res = await apiFetch(`${endpoint}?${params.toString()}`, {
         credentials: 'same-origin',
@@ -73,16 +100,31 @@ export function AdminPartnersNetworkView({
       if (mode === 'partners') {
         setPartners(Array.isArray(json.partners) ? json.partners : []);
         setApplications(Array.isArray(json.applications) ? json.applications : []);
+        setStatusHistory([]);
       } else {
         setPartners(Array.isArray(json.items) ? json.items : []);
         setApplications([]);
+        setStatusHistory(Array.isArray(json.statusHistory) ? json.statusHistory : []);
       }
     } catch {
       setError(bi('Tidak dapat terhubung ke layanan administrasi mitra.', 'Unable to reach partner administration endpoint.'));
     } finally {
       setLoading(false);
     }
-  }, [mode, query, statusFilter, language]);
+  }, [
+    mode,
+    query,
+    statusFilter,
+    memberIdFilter,
+    phoneFilter,
+    packageNameFilter,
+    applicationStatusFilter,
+    paymentStatusFilter,
+    dateFromFilter,
+    dateToFilter,
+    resellerViewTab,
+    language,
+  ]);
 
   useEffect(() => {
     loadData();
@@ -120,6 +162,7 @@ export function AdminPartnersNetworkView({
   const openEditDrawer = (p: any) => {
     setEditingPartner(p);
     setEditStatus(p.verificationStatus ?? 'approved');
+    setEditStatusReason('');
     setEditParentId(p.parentPartnerId ?? '');
     setEditListed(Boolean(p.isPublicListed));
     setEditAddress(p.publicAddress ?? '');
@@ -140,6 +183,7 @@ export function AdminPartnersNetworkView({
           credentials: 'same-origin',
           body: JSON.stringify({
             verificationStatus: editStatus,
+            reason: editStatusReason.trim() || undefined,
             parentPartnerId: editParentId || null,
             isPublicListed: editListed,
             publicAddress: editAddress,
@@ -199,7 +243,8 @@ export function AdminPartnersNetworkView({
   };
 
   const formatVerificationStatus = (st: string) => {
-    if (st === 'suspended') return bi('Dinonaktifkan', 'Suspended');
+    if (st === 'suspended') return bi('Ditangguhkan', 'Suspended');
+    if (st === 'terminated') return bi('Dihentikan', 'Terminated');
     return formatReviewStatusLabel(st, language);
   };
 
@@ -216,37 +261,131 @@ export function AdminPartnersNetworkView({
         </span>
       </div>
 
-      <Card padding="sm">
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <div className="relative flex-1">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5A695E]"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={bi(
-                'Cari nama usaha, kode mitra, kontak, atau kota...',
-                'Search business name, partner code, contact, or city...'
-              )}
-              className="w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] py-2 pl-9 pr-3 text-sm text-[#17211B] focus:border-[#28643B] focus:bg-[#FFFFFF] focus:outline-none"
-            />
-          </div>
-          {mode === 'partners' ? (
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label={bi('Filter status verifikasi', 'Filter verification status')}
-              className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+      {mode === 'resellers' ? (
+        <div className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
+          {(
+            [
+              ['all', bi('Daftar Reseller (Aktif & Semua)', 'Reseller Directory')],
+              ['suspended', bi('Reseller Ditangguhkan', 'Suspended Resellers')],
+              ['history', bi(`Riwayat Perubahan Status (${statusHistory.length})`, `Status History (${statusHistory.length})`)],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setResellerViewTab(k)}
+              className={`whitespace-nowrap rounded-[8px] px-3 py-1.5 font-semibold cursor-pointer ${
+                resellerViewTab === k ? 'bg-[#DDF2C5] text-[#28643B]' : 'text-[#5A695E]'
+              }`}
             >
-              <option value="all">{bi('Semua Status Verifikasi', 'All Verification Statuses')}</option>
-              <option value="approved">{bi('Disetujui', 'Approved')}</option>
-              <option value="pending_review">{bi('Menunggu Tinjauan', 'Pending Review')}</option>
-              <option value="suspended">{bi('Dinonaktifkan', 'Suspended')}</option>
-              <option value="rejected">{bi('Ditolak', 'Rejected')}</option>
-            </select>
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <Card padding="sm">
+        <div className="space-y-3">
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5A695E]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={bi(
+                  'Cari nama usaha, kode mitra, kontak, atau kota...',
+                  'Search business name, partner code, contact, or city...'
+                )}
+                className="w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] py-2 pl-9 pr-3 text-sm text-[#17211B] focus:border-[#28643B] focus:bg-[#FFFFFF] focus:outline-none"
+              />
+            </div>
+            {(mode === 'partners' || (mode === 'resellers' && resellerViewTab === 'all')) ? (
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label={bi('Filter status verifikasi', 'Filter verification status')}
+                className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+              >
+                <option value="all">{bi('Semua Status Reseller', 'All Statuses')}</option>
+                <option value="approved">{bi('Aktif / Disetujui', 'Active / Approved')}</option>
+                <option value="pending_review">{bi('Menunggu Tinjauan', 'Pending Review')}</option>
+                <option value="suspended">{bi('Ditangguhkan', 'Suspended')}</option>
+                <option value="terminated">{bi('Dihentikan', 'Terminated')}</option>
+                <option value="rejected">{bi('Ditolak', 'Rejected')}</option>
+              </select>
+            ) : null}
+          </div>
+
+          {mode === 'resellers' ? (
+            <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+              <input
+                type="text"
+                value={memberIdFilter}
+                onChange={(e) => setMemberIdFilter(e.target.value)}
+                placeholder={bi('ID Member (mis. ID00001)', 'Member ID')}
+                className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 py-2"
+              />
+              <input
+                type="text"
+                value={phoneFilter}
+                onChange={(e) => setPhoneFilter(e.target.value)}
+                placeholder={bi('Nomor HP / WhatsApp', 'Phone / WhatsApp')}
+                className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 py-2"
+              />
+              <input
+                type="text"
+                value={packageNameFilter}
+                onChange={(e) => setPackageNameFilter(e.target.value)}
+                placeholder={bi('Nama Paket (Starter / Growth)', 'Package Name')}
+                className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 py-2"
+              />
+              <select
+                value={applicationStatusFilter}
+                onChange={(e) => setApplicationStatusFilter(e.target.value)}
+                aria-label={bi('Status pengajuan', 'Application status')}
+                className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 py-2"
+              >
+                <option value="all">{bi('Semua Status Pengajuan', 'All App Statuses')}</option>
+                <option value="pending_review">{bi('Menunggu Review', 'Pending Review')}</option>
+                <option value="under_review">{bi('Sedang Ditinjau', 'Under Review')}</option>
+                <option value="approved">{bi('Disetujui', 'Approved')}</option>
+                <option value="rejected">{bi('Ditolak', 'Rejected')}</option>
+              </select>
+              <select
+                value={paymentStatusFilter}
+                onChange={(e) => setPaymentStatusFilter(e.target.value)}
+                aria-label={bi('Status pembayaran paket', 'Payment status')}
+                className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 py-2"
+              >
+                <option value="all">{bi('Semua Status Pembayaran', 'All Payment Statuses')}</option>
+                <option value="UNPAID">UNPAID</option>
+                <option value="PENDING">PENDING</option>
+                <option value="PAID">PAID</option>
+                <option value="FAILED">FAILED</option>
+                <option value="EXPIRED">EXPIRED</option>
+                <option value="REFUNDED">REFUNDED</option>
+              </select>
+              <div className="flex gap-1.5">
+                <input
+                  type="date"
+                  value={dateFromFilter}
+                  onChange={(e) => setDateFromFilter(e.target.value)}
+                  aria-label={bi('Tanggal mulai', 'Date from')}
+                  className="w-1/2 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2 py-2"
+                />
+                <input
+                  type="date"
+                  value={dateToFilter}
+                  onChange={(e) => setDateToFilter(e.target.value)}
+                  aria-label={bi('Tanggal akhir', 'Date to')}
+                  className="w-1/2 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2 py-2"
+                />
+              </div>
+            </div>
           ) : null}
         </div>
       </Card>
@@ -269,108 +408,168 @@ export function AdminPartnersNetworkView({
         <ErrorState message={error} onRetry={loadData} />
       ) : (
         <>
-          <Card padding="none" className="overflow-hidden">
-            {partners.length === 0 ? (
-              <div className="p-8">
-                <EmptyState
-                  title={bi('Belum ada profil mitra di kategori ini', 'No partner profiles in this category yet')}
-                  description={bi(
-                    'Profil mitra terverifikasi muncul otomatis setelah pengajuan kemitraan disetujui admin.',
-                    'Approved partners appear automatically after administrative application approval.'
-                  )}
-                />
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-[#28643B] text-[#FFFFFF]">
-                    <tr>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide whitespace-nowrap">
-                        {bi('Kode', 'Code')}
-                      </th>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
-                        {bi('Usaha & Kota', 'Business & City')}
-                      </th>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
-                        {bi('Kategori & Induk', 'Tier & Parent')}
-                      </th>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
-                        {bi('Status', 'Status')}
-                      </th>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
-                        {mode === 'partners'
-                          ? bi('Direktori Publik', 'Directory')
-                          : bi('Gudang / Stok / Pesanan', 'Warehouses / Stock / Orders')}
-                      </th>
-                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide">
-                        {bi('Kelola', 'Manage')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#DCE8D0] bg-[#FFFFFF]">
-                    {partners.map((p) => (
-                      <tr key={p.id} className="hover:bg-[#FAFFF4]">
-                        <td className="px-4 py-3 font-mono text-xs font-bold text-[#28643B] whitespace-nowrap">
-                          {p.partnerCode}
-                        </td>
-                        <td className="px-4 py-3">
-                          <p className="font-semibold text-[#17211B]">{p.businessName}</p>
-                          <p className="text-xs text-[#5A695E]">
-                            {p.contactPerson} · {p.cityProvince}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 text-xs">
-                          <p className="font-semibold text-[#28643B]">
-                            {formatPartnerTierLabel(p.partnerTier, language)}
-                          </p>
-                          <p className="text-[#5A695E]">
-                            {bi('Induk:', 'Parent:')} {p.parentBusinessName ?? bi('Langsung Pusat', 'Direct HQ')}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <StatusBadge
-                            tone={
-                              p.verificationStatus === 'approved'
-                                ? 'success'
-                                : p.verificationStatus === 'suspended' ||
-                                    p.verificationStatus === 'rejected'
-                                  ? 'error'
-                                  : 'warning'
-                            }
-                            label={formatVerificationStatus(p.verificationStatus)}
-                          />
-                        </td>
-                        <td className="px-4 py-3 text-xs text-[#5A695E]">
-                          {mode === 'partners' ? (
-                            <span>
-                              {p.isPublicListed
-                                ? bi('Tampil di Peta Lokasi', 'Public Locator Listed')
-                                : bi('Privat / Internal', 'Private')}
-                            </span>
-                          ) : (
-                            <div className="tabular-nums">
-                              <span className="font-semibold text-[#17211B]">
-                                {p.linkedWarehousesCount ?? 0} {bi('Gudang', 'WH')} · {p.totalStockUnits ?? 0} unit
-                              </span>
-                              <p>
-                                {p.ordersCount ?? 0} {bi('pesanan', 'order(s)')} · {p.linkedChildrenCount ?? 0}{' '}
-                                {bi('terhubung', 'linked')}
-                              </p>
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <Button variant="outline" size="sm" onClick={() => openEditDrawer(p)}>
-                            {bi('Atur', 'Configure')}
-                          </Button>
-                        </td>
+          {mode === 'resellers' && resellerViewTab === 'history' ? (
+            <Card padding="lg">
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Riwayat Perubahan Status & Penangguhan Reseller', 'Reseller Status & Lifecycle Audit History')}
+              </h3>
+              {statusHistory.length === 0 ? (
+                <div className="mt-4">
+                  <EmptyState
+                    title={bi('Belum Ada Riwayat Perubahan Status', 'No Status History Recorded')}
+                    description={bi(
+                      'Riwayat perubahan status pengajuan, penangguhan, penghentian, dan aktivasi reseller tercatat di sini.',
+                      'Reseller approvals, suspensions, and terminations appear here.'
+                    )}
+                  />
+                </div>
+              ) : (
+                <div className="mt-4 divide-y divide-[#DCE8D0] rounded-[12px] border border-[#DCE8D0]">
+                  {statusHistory.map((h) => (
+                    <div key={h.id} className="p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-[#17211B]">
+                          <span className="font-mono text-[#28643B]">{h.memberId ?? '-'}</span> ·{' '}
+                          {h.companyOrStoreName ?? '-'}
+                        </p>
+                        <p className="text-[#5A695E]">
+                          {h.fromStatus ? `${h.fromStatus} → ` : ''}
+                          <strong className="text-[#17211B]">{h.toStatus}</strong>
+                          {h.decisionReason ? ` — ${h.decisionReason}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#5A695E] tabular-nums">
+                        {String(h.createdAt ?? '').slice(0, 16).replace('T', ' ')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ) : (
+            <Card padding="none" className="overflow-hidden">
+              {partners.length === 0 ? (
+                <div className="p-8">
+                  <EmptyState
+                    title={bi('Belum ada profil mitra di kategori ini', 'No partner profiles in this category yet')}
+                    description={bi(
+                      'Profil mitra terverifikasi muncul otomatis setelah pengajuan kemitraan disetujui admin.',
+                      'Approved partners appear automatically after administrative application approval.'
+                    )}
+                  />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-[#28643B] text-[#FFFFFF]">
+                      <tr>
+                        <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide whitespace-nowrap">
+                          {mode === 'resellers' ? bi('Kode & Member ID', 'Code & Member ID') : bi('Kode', 'Code')}
+                        </th>
+                        <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
+                          {bi('Usaha & Kota', 'Business & City')}
+                        </th>
+                        <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
+                          {mode === 'resellers'
+                            ? bi('Paket & Pembayaran', 'Package & Payment')
+                            : bi('Kategori & Induk', 'Tier & Parent')}
+                        </th>
+                        <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
+                          {bi('Status', 'Status')}
+                        </th>
+                        <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">
+                          {mode === 'partners'
+                            ? bi('Direktori Publik', 'Directory')
+                            : bi('Gudang / Stok / Pesanan', 'Warehouses / Stock / Orders')}
+                        </th>
+                        <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide">
+                          {bi('Kelola', 'Manage')}
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+                    </thead>
+                    <tbody className="divide-y divide-[#DCE8D0] bg-[#FFFFFF]">
+                      {partners.map((p) => (
+                        <tr key={p.id} className="hover:bg-[#FAFFF4]">
+                          <td className="px-4 py-3 font-mono text-xs whitespace-nowrap">
+                            <p className="font-bold text-[#28643B]">{p.partnerCode}</p>
+                            {p.memberId ? <p className="text-[#5A695E]">{p.memberId}</p> : null}
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-semibold text-[#17211B]">{p.businessName}</p>
+                            <p className="text-xs text-[#5A695E]">
+                              {p.contactPerson} · {p.phoneWhatsapp} · {p.cityProvince}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            {mode === 'resellers' ? (
+                              <div>
+                                <p className="font-semibold text-[#28643B]">
+                                  {p.packageName ?? bi('Tanpa Paket', 'No Package')}
+                                </p>
+                                <p className="text-[#5A695E]">
+                                  {p.packagePaymentStatus
+                                    ? formatPackagePaymentStatusLabel(p.packagePaymentStatus)
+                                    : '-'}
+                                  {p.packageOrderNumber ? ` (${p.packageOrderNumber})` : ''}
+                                </p>
+                              </div>
+                            ) : (
+                              <>
+                                <p className="font-semibold text-[#28643B]">
+                                  {formatPartnerTierLabel(p.partnerTier, language)}
+                                </p>
+                                <p className="text-[#5A695E]">
+                                  {bi('Induk:', 'Parent:')} {p.parentBusinessName ?? bi('Langsung Pusat', 'Direct HQ')}
+                                </p>
+                              </>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <StatusBadge
+                              tone={
+                                p.verificationStatus === 'approved'
+                                  ? 'success'
+                                  : p.verificationStatus === 'suspended' ||
+                                      p.verificationStatus === 'terminated' ||
+                                      p.verificationStatus === 'rejected'
+                                    ? 'error'
+                                    : 'warning'
+                              }
+                              label={formatVerificationStatus(p.verificationStatus)}
+                            />
+                          </td>
+                          <td className="px-4 py-3 text-xs text-[#5A695E]">
+                            {mode === 'partners' ? (
+                              <span>
+                                {p.isPublicListed
+                                  ? bi('Tampil di Peta Lokasi', 'Public Locator Listed')
+                                  : bi('Privat / Internal', 'Private')}
+                              </span>
+                            ) : (
+                              <div className="tabular-nums">
+                                <span className="font-semibold text-[#17211B]">
+                                  {p.linkedWarehousesCount ?? 0} {bi('Gudang', 'WH')} · {p.totalStockUnits ?? 0} unit
+                                </span>
+                                <p>
+                                  {p.ordersCount ?? 0} {bi('pesanan', 'order(s)')} · {p.linkedChildrenCount ?? 0}{' '}
+                                  {bi('terhubung', 'linked')}
+                                </p>
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <Button variant="outline" size="sm" onClick={() => openEditDrawer(p)}>
+                              {bi('Atur', 'Configure')}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          )}
 
           {/* Applications Review Queue */}
           {mode === 'partners' && applications.length > 0 ? (
@@ -495,10 +694,26 @@ export function AdminPartnersNetworkView({
                 >
                   <option value="approved">{bi('Disetujui (Aktif)', 'Approved (Active)')}</option>
                   <option value="pending_review">{bi('Menunggu Tinjauan', 'Pending Review')}</option>
-                  <option value="suspended">{bi('Dinonaktifkan', 'Suspended')}</option>
+                  <option value="suspended">{bi('Ditangguhkan (Suspend)', 'Suspended')}</option>
+                  <option value="terminated">{bi('Dihentikan Permanen (Terminate)', 'Terminated')}</option>
                   <option value="rejected">{bi('Ditolak', 'Rejected')}</option>
                 </select>
               </div>
+
+              {(editStatus === 'suspended' || editStatus === 'terminated' || editStatus === 'rejected') ? (
+                <div>
+                  <label className="block text-xs font-semibold text-[#9F303F]">
+                    {bi('Alasan Perubahan Status *', 'Reason for Status Change *')}
+                  </label>
+                  <input
+                    type="text"
+                    value={editStatusReason}
+                    onChange={(e) => setEditStatusReason(e.target.value)}
+                    placeholder={bi('Tuliskan alasan resmi audit...', 'Enter official audit reason...')}
+                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-2 text-sm"
+                  />
+                </div>
+              ) : null}
 
               <div>
                 <label className="block text-xs font-semibold text-[#17211B]">

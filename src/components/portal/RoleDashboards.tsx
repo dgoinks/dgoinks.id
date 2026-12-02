@@ -386,16 +386,16 @@ export function RoleDashboardView({
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
-          <Button variant="primary" size="sm" onClick={() => onNavigate('products')}>
+          <Button variant="primary" size="sm" onClick={() => onNavigate('partnership')}>
+            <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+            <span>{bi('Daftar Menjadi Reseller', 'Register as Reseller')}</span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => onNavigate('products')}>
             <Store className="h-4 w-4" aria-hidden="true" />
             <span>{bi('Belanja Produk Alami', 'Shop Natural Products')}</span>
           </Button>
           <Button variant="outline" size="sm" onClick={() => onSwitchPortalTab('orders')}>
             <span>{bi('Lacak Pesanan Saya', 'Track My Orders')}</span>
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('partnership')}>
-            <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Ajukan Kemitraan', 'Apply for Partnership')}</span>
           </Button>
           <Button variant="outline" size="sm" onClick={() => onSwitchPortalTab('overview')}>
             <Users className="h-4 w-4" aria-hidden="true" />

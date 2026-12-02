@@ -40,6 +40,7 @@ import { AdminPartnersNetworkView } from '../components/admin/AdminPartnersNetwo
 import { AdminPrompt6FinanceConsole } from '../components/admin/AdminPrompt6FinanceConsole';
 import { AdminReconciliationView } from '../components/admin/AdminReconciliationView';
 import { AdminReportsView } from '../components/admin/AdminReportsView';
+import { AdminResellerPackagesView } from '../components/admin/AdminResellerPackagesView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
 import { BrandMark } from '../components/BrandMark';
@@ -85,6 +86,7 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   distributors: Building2,
   hubs: Store,
   resellers: ClipboardCheck,
+  reseller_packages: Package,
   suppliers: Building2,
   products: Package,
   categories: FolderTree,
@@ -759,6 +761,16 @@ export function EnterpriseAdminPage({
             <AdminPartnersNetworkView
               mode={currentId as 'partners' | 'distributors' | 'hubs' | 'resellers'}
               canApprovePartners={canDo('partners', 'approve')}
+              onPublicDataChanged={onPublicDataChanged}
+            />
+          ) : null}
+
+          {currentId === 'reseller_packages' ? (
+            <AdminResellerPackagesView
+              canCreate={canDo('reseller_packages', 'create')}
+              canUpdate={canDo('reseller_packages', 'update')}
+              canApprove={canDo('reseller_packages', 'approve')}
+              canDelete={canDo('reseller_packages', 'delete')}
               onPublicDataChanged={onPublicDataChanged}
             />
           ) : null}
