@@ -99,6 +99,20 @@
       "when": 1796000000000,
       "tag": "0013_reseller_hybrid",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796226212953,
+      "tag": "0014_quiet_stryfe",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1796600000000,
+      "tag": "0015_unified_partnership_system",
+      "breakpoints": true
     }
   ]
 }

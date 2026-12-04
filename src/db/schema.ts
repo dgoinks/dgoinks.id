@@ -212,6 +212,17 @@ export const partnerApplications = sqliteTable('partner_applications', {
   reviewedAt: text('reviewed_at'),
   packageId: text('package_id'),
   packageOrderId: text('package_order_id'),
+  applicationNumber: text('application_number'),
+  organizationId: text('organization_id'),
+  partnerTierMembershipId: text('partner_tier_membership_id'),
+  applicationStatus: text('application_status').notNull().default('SUBMITTED'), // DRAFT | SUBMITTED | UNDER_REVIEW | REVISION_REQUIRED | APPROVED | REJECTED | CANCELLED
+  paymentStatus: text('payment_status').notNull().default('NOT_REQUIRED'), // NOT_REQUIRED | UNPAID | PENDING | PAID | FAILED | REFUNDED
+  activationStatus: text('activation_status').notNull().default('INACTIVE'), // INACTIVE | PENDING_ACTIVATION | ACTIVE | SUSPENDED | REVOKED
+  currentStep: integer('current_step').notNull().default(1),
+  submittedAt: text('submitted_at'),
+  approvedAt: text('approved_at'),
+  activatedAt: text('activated_at'),
+  cancelledAt: text('cancelled_at'),
   suspendedAt: text('suspended_at'),
   terminatedAt: text('terminated_at'),
   statusReason: text('status_reason'),
@@ -364,6 +375,11 @@ export const suppliers = sqliteTable('suppliers', {
   address: text('address'),
   cityProvince: text('city_province').notNull(),
   notes: text('notes'),
+  userId: text('user_id'),
+  organizationId: text('organization_id'),
+  verificationStatus: text('verification_status').notNull().default('approved'), // pending_review | revision_required | approved | rejected | suspended
+  approvedByUserId: text('approved_by_user_id'),
+  approvedAt: text('approved_at'),
   status: text('status').notNull().default('active'), // active | inactive
   createdAt: text('created_at')
     .notNull()
@@ -666,6 +682,9 @@ export const orders = sqliteTable('orders', {
   fulfillmentMode: text('fulfillment_mode'), // standard | own_stock | dropship | hybrid
   estimatedGrossProfit: integer('estimated_gross_profit'),
   sourceConfirmationNote: text('source_confirmation_note'),
+  affiliateCode: text('affiliate_code'),
+  affiliateUserId: text('affiliate_user_id'),
+  affiliateLinkId: text('affiliate_link_id'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -2068,4 +2087,855 @@ export const resellerPackageStockReservations = sqliteTable(
     index('reseller_pkg_res_wh_idx').on(table.warehouseId, table.status),
   ]
 );
+
+// ---------------------------------------------------------------------------
+// DGOINKS Hub Operations, Mini Warehouse, Procurement, Pickup, POS & Training
+// ---------------------------------------------------------------------------
+
+export const hubProfiles = sqliteTable(
+  'hub_profiles',
+  {
+    id: text('id').primaryKey(),
+    partnerProfileId: text('partner_profile_id')
+      .notNull()
+      .unique()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    operationalStatus: text('operational_status').notNull().default('APPROVED'), // CUSTOMER | APPLICATION_SUBMITTED | UNDER_REVIEW | REVISION_REQUIRED | APPROVED | ACTIVE | SUSPENDED | TERMINATED
+    serviceArea: text('service_area'),
+    streetAddress: text('street_address'),
+    district: text('district'),
+    postalCode: text('postal_code'),
+    operationalPhone: text('operational_phone'),
+    storageCapacityNote: text('storage_capacity_note'),
+    documentsJson: text('documents_json'),
+    operatingHoursJson: text('operating_hours_json'),
+    pickupEnabled: integer('pickup_enabled', { mode: 'boolean' }).notNull().default(true),
+    dropshipEnabled: integer('dropship_enabled', { mode: 'boolean' }).notNull().default(true),
+    posEnabled: integer('pos_enabled', { mode: 'boolean' }).notNull().default(true),
+    resellerStockSaleEnabled: integer('reseller_stock_sale_enabled', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    cashPaymentEnabled: integer('cash_payment_enabled', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    trainingCenterEnabled: integer('training_center_enabled', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    permissionsJson: text('permissions_json'),
+    setupCompletedAt: text('setup_completed_at'),
+    activatedByUserId: text('activated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    activatedAt: text('activated_at'),
+    suspendedAt: text('suspended_at'),
+    terminatedAt: text('terminated_at'),
+    statusReason: text('status_reason'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('hub_profiles_user_idx').on(table.userId),
+    index('hub_profiles_op_status_idx').on(table.operationalStatus),
+  ]
+);
+
+export const hubStockExtensions = sqliteTable(
+  'hub_stock_extensions',
+  {
+    id: text('id').primaryKey(),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'cascade' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    quantityUnsellable: integer('quantity_unsellable').notNull().default(0),
+    minStockThreshold: integer('min_stock_threshold').notNull().default(5),
+    updatedByUserId: text('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    uniqueIndex('hub_stock_ext_uidx').on(table.warehouseId, table.productId, table.variantKey),
+  ]
+);
+
+export const hubStockOpnames = sqliteTable(
+  'hub_stock_opnames',
+  {
+    id: text('id').primaryKey(),
+    opnameNumber: text('opname_number').notNull().unique(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    systemAvailableQty: integer('system_available_qty').notNull(),
+    physicalCountedQty: integer('physical_counted_qty').notNull(),
+    varianceQty: integer('variance_qty').notNull(),
+    notes: text('notes'),
+    status: text('status').notNull().default('recorded'), // recorded | correction_requested | applied
+    recordedByUserId: text('recorded_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('hub_opnames_partner_idx').on(table.hubPartnerId, table.createdAt)]
+);
+
+export const hubStockCorrections = sqliteTable(
+  'hub_stock_corrections',
+  {
+    id: text('id').primaryKey(),
+    correctionNumber: text('correction_number').notNull().unique(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id, { onDelete: 'cascade' }),
+    opnameId: text('opname_id').references(() => hubStockOpnames.id, { onDelete: 'set null' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    deltaQty: integer('delta_qty').notNull(),
+    targetBucket: text('target_bucket').notNull().default('available'), // available | unsellable
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('pending_admin'), // pending_admin | approved_applied | rejected
+    requestedByUserId: text('requested_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedByUserId: text('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewNotes: text('review_notes'),
+    reviewedAt: text('reviewed_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('hub_corrections_partner_idx').on(table.hubPartnerId, table.status)]
+);
+
+export const hubProcurementOrders = sqliteTable(
+  'hub_procurement_orders',
+  {
+    id: text('id').primaryKey(),
+    poNumber: text('po_number').notNull().unique(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    hubUserId: text('hub_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    hubWarehouseId: text('hub_warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    sourceType: text('source_type').notNull().default('hq'), // hq | distributor | supplier
+    sourceWarehouseId: text('source_warehouse_id').references(() => warehouses.id, {
+      onDelete: 'set null',
+    }),
+    sourcePartnerId: text('source_partner_id').references(() => partnerProfiles.id, {
+      onDelete: 'set null',
+    }),
+    sourceSupplierId: text('source_supplier_id').references(() => suppliers.id, {
+      onDelete: 'set null',
+    }),
+    sourceLabelSnapshot: text('source_label_snapshot').notNull(),
+    status: text('status').notNull().default('submitted'), // draft | submitted | approved | payment_verified | dispatched | partially_received | received | cancelled | rejected
+    adminApprovalRequired: integer('admin_approval_required', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedAt: text('approved_at'),
+    paymentMethod: text('payment_method').notNull().default('bank_transfer'),
+    paymentTerms: text('payment_terms').notNull().default('prepaid'),
+    paymentStatus: text('payment_status').notNull().default('UNPAID'), // UNPAID | PENDING | PAID | TERMS_APPROVED
+    paymentReference: text('payment_reference'),
+    paidAt: text('paid_at'),
+    courierName: text('courier_name'),
+    trackingNumber: text('tracking_number'),
+    dispatchedAt: text('dispatched_at'),
+    subtotalAmount: integer('subtotal_amount').notNull().default(0),
+    shippingCostAmount: integer('shipping_cost_amount').notNull().default(0),
+    totalAmount: integer('total_amount').notNull().default(0),
+    currency: text('currency').notNull().default('IDR'),
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('hub_proc_orders_hub_idx').on(table.hubPartnerId, table.createdAt),
+    index('hub_proc_orders_status_idx').on(table.status, table.paymentStatus),
+  ]
+);
+
+export const hubProcurementItems = sqliteTable(
+  'hub_procurement_items',
+  {
+    id: text('id').primaryKey(),
+    procurementOrderId: text('procurement_order_id')
+      .notNull()
+      .references(() => hubProcurementOrders.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    productNameSnapshot: text('product_name_snapshot').notNull(),
+    variantNameSnapshot: text('variant_name_snapshot'),
+    skuSnapshot: text('sku_snapshot'),
+    unitPriceSnapshot: integer('unit_price_snapshot').notNull(),
+    quantityOrdered: integer('quantity_ordered').notNull(),
+    quantityReceived: integer('quantity_received').notNull().default(0),
+    lineTotalAmount: integer('line_total_amount').notNull(),
+  },
+  (table) => [index('hub_proc_items_po_idx').on(table.procurementOrderId)]
+);
+
+export const hubGoodsReceipts = sqliteTable(
+  'hub_goods_receipts',
+  {
+    id: text('id').primaryKey(),
+    receiptNumber: text('receipt_number').notNull().unique(),
+    idempotencyKey: text('idempotency_key').unique(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    hubWarehouseId: text('hub_warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    procurementOrderId: text('procurement_order_id').references(() => hubProcurementOrders.id, {
+      onDelete: 'set null',
+    }),
+    stockTransferId: text('stock_transfer_id').references(() => stockTransfers.id, {
+      onDelete: 'set null',
+    }),
+    sourceLabel: text('source_label').notNull(),
+    status: text('status').notNull().default('confirmed'), // confirmed | confirmed_with_discrepancy
+    hasDiscrepancy: integer('has_discrepancy', { mode: 'boolean' }).notNull().default(false),
+    discrepancyStatus: text('discrepancy_status').notNull().default('none'), // none | pending_review | resolved
+    resolutionNotes: text('resolution_notes'),
+    receivedByUserId: text('received_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    notes: text('notes'),
+    receivedAt: text('received_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('hub_grn_hub_idx').on(table.hubPartnerId, table.createdAt)]
+);
+
+export const hubGoodsReceiptItems = sqliteTable(
+  'hub_goods_receipt_items',
+  {
+    id: text('id').primaryKey(),
+    goodsReceiptId: text('goods_receipt_id')
+      .notNull()
+      .references(() => hubGoodsReceipts.id, { onDelete: 'cascade' }),
+    procurementItemId: text('procurement_item_id').references(() => hubProcurementItems.id, {
+      onDelete: 'set null',
+    }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    productNameSnapshot: text('product_name_snapshot').notNull(),
+    quantityExpected: integer('quantity_expected').notNull(),
+    quantityReceivedGood: integer('quantity_received_good').notNull(),
+    quantityDamaged: integer('quantity_damaged').notNull().default(0),
+    discrepancyQty: integer('discrepancy_qty').notNull().default(0),
+    conditionNotes: text('condition_notes'),
+  },
+  (table) => [index('hub_grn_items_grn_idx').on(table.goodsReceiptId)]
+);
+
+export const hubPickupRecords = sqliteTable(
+  'hub_pickup_records',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id')
+      .notNull()
+      .unique()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    pickupCode: text('pickup_code').notNull().unique(),
+    qrPayload: text('qr_payload').notNull(),
+    status: text('status').notNull().default('ALLOCATED'), // ALLOCATED | PREPARING | READY_FOR_PICKUP | PICKED_UP | CANCELLED
+    readyAt: text('ready_at'),
+    pickedUpAt: text('picked_up_at'),
+    handedOverByUserId: text('handed_over_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    recipientVerificationNote: text('recipient_verification_note'),
+    proofImageUrl: text('proof_image_url'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('hub_pickup_hub_status_idx').on(table.hubPartnerId, table.status),
+    index('hub_pickup_code_idx').on(table.pickupCode),
+  ]
+);
+
+export const hubPosTransactions = sqliteTable(
+  'hub_pos_transactions',
+  {
+    id: text('id').primaryKey(),
+    receiptNumber: text('receipt_number').notNull().unique(),
+    orderId: text('order_id')
+      .notNull()
+      .unique()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    cashierUserId: text('cashier_user_id')
+      .notNull()
+      .references(() => users.id),
+    buyerType: text('buyer_type').notNull(), // guest_customer | registered_customer | reseller | partner_hub
+    fulfillmentKind: text('fulfillment_kind').notNull().default('direct_sale'), // direct_sale | reseller_stock | pickup | shipping
+    buyerUserId: text('buyer_user_id').references(() => users.id, { onDelete: 'set null' }),
+    buyerMemberIdSnapshot: text('buyer_member_id_snapshot'),
+    buyerName: text('buyer_name').notNull(),
+    buyerPhone: text('buyer_phone'),
+    buyerPartnerId: text('buyer_partner_id').references(() => partnerProfiles.id, {
+      onDelete: 'set null',
+    }),
+    paymentMethod: text('payment_method').notNull().default('qris_manual'), // cash | qris_manual | bank_transfer
+    paymentStatus: text('payment_status').notNull().default('PAID'), // PAID | PENDING | UNPAID
+    cashReceivedByUserId: text('cash_received_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    cashAmountReceived: integer('cash_amount_received'),
+    changeAmount: integer('change_amount').notNull().default(0),
+    authorizedPromoCode: text('authorized_promo_code'),
+    subtotalAmount: integer('subtotal_amount').notNull().default(0),
+    discountAmount: integer('discount_amount').notNull().default(0),
+    totalAmount: integer('total_amount').notNull().default(0),
+    currency: text('currency').notNull().default('IDR'),
+    status: text('status').notNull().default('completed'), // completed | pending_payment | cancelled
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('hub_pos_hub_created_idx').on(table.hubPartnerId, table.createdAt),
+    index('hub_pos_buyer_type_idx').on(table.hubPartnerId, table.buyerType),
+  ]
+);
+
+export const hubPosItems = sqliteTable(
+  'hub_pos_items',
+  {
+    id: text('id').primaryKey(),
+    posTransactionId: text('pos_transaction_id')
+      .notNull()
+      .references(() => hubPosTransactions.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    skuSnapshot: text('sku_snapshot'),
+    productNameSnapshot: text('product_name_snapshot').notNull(),
+    variantNameSnapshot: text('variant_name_snapshot'),
+    unitPriceSnapshot: integer('unit_price_snapshot').notNull(),
+    quantity: integer('quantity').notNull(),
+    lineTotalAmount: integer('line_total_amount').notNull(),
+  },
+  (table) => [index('hub_pos_items_tx_idx').on(table.posTransactionId)]
+);
+
+export const hubOperationalCosts = sqliteTable(
+  'hub_operational_costs',
+  {
+    id: text('id').primaryKey(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    costCategory: text('cost_category').notNull().default('logistics'), // logistics | packaging | utilities | staffing | other
+    description: text('description').notNull(),
+    amount: integer('amount').notNull(),
+    currency: text('currency').notNull().default('IDR'),
+    incurredDate: text('incurred_date').notNull(),
+    referenceNumber: text('reference_number'),
+    recordedByUserId: text('recorded_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('hub_op_costs_hub_date_idx').on(table.hubPartnerId, table.incurredDate)]
+);
+
+export const hubTrainingEvents = sqliteTable(
+  'hub_training_events',
+  {
+    id: text('id').primaryKey(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    topic: text('topic').notNull(),
+    description: text('description'),
+    trainerName: text('trainer_name'),
+    locationDetail: text('location_detail'),
+    scheduledStartAt: text('scheduled_start_at').notNull(),
+    scheduledEndAt: text('scheduled_end_at'),
+    maxParticipants: integer('max_participants'),
+    status: text('status').notNull().default('scheduled'), // scheduled | ongoing | completed | cancelled
+    createdByUserId: text('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('hub_training_events_hub_idx').on(table.hubPartnerId, table.scheduledStartAt)]
+);
+
+export const hubTrainingRegistrations = sqliteTable(
+  'hub_training_registrations',
+  {
+    id: text('id').primaryKey(),
+    eventId: text('event_id')
+      .notNull()
+      .references(() => hubTrainingEvents.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    participantUserId: text('participant_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    participantMemberId: text('participant_member_id'),
+    participantName: text('participant_name').notNull(),
+    participantPhone: text('participant_phone'),
+    attendanceStatus: text('attendance_status').notNull().default('registered'), // registered | attended | absent | cancelled
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('hub_training_regs_event_idx').on(table.eventId, table.attendanceStatus)]
+);
+
+// ============================================================
+// UNIFIED ACCOUNT, PARTNERSHIP, AFFILIATE RESELLER & SUPPLIER
+// ============================================================
+
+export const userProfiles = sqliteTable('user_profiles', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  nationalIdNumber: text('national_id_number'),
+  city: text('city'),
+  province: text('province'),
+  bio: text('bio'),
+  avatarUrl: text('avatar_url'),
+  preferredLanguage: text('preferred_language').notNull().default('id'),
+  bankName: text('bank_name'),
+  bankAccountNumber: text('bank_account_number'),
+  bankAccountHolder: text('bank_account_holder'),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const organizations = sqliteTable(
+  'organizations',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    entityType: text('entity_type').notNull().default('individual'), // individual | cv | pt | koperasi | umkm
+    nibNumber: text('nib_number'),
+    npwpNumber: text('npwp_number'),
+    address: text('address'),
+    district: text('district'),
+    cityProvince: text('city_province'),
+    postalCode: text('postal_code'),
+    phone: text('phone'),
+    email: text('email'),
+    status: text('status').notNull().default('active'), // active | inactive | archived
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('organizations_owner_idx').on(table.ownerUserId)]
+);
+
+export const organizationMembers = sqliteTable(
+  'organization_members',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    memberRole: text('member_role').notNull().default('owner'), // owner | manager | operator
+    isPrimary: integer('is_primary', { mode: 'boolean' }).notNull().default(true),
+    status: text('status').notNull().default('active'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [uniqueIndex('org_members_unique').on(table.organizationId, table.userId)]
+);
+
+export const partnerTierMemberships = sqliteTable(
+  'partner_tier_memberships',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    organizationId: text('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    applicationId: text('application_id').references(() => partnerApplications.id, {
+      onDelete: 'set null',
+    }),
+    partnerTier: text('partner_tier').notNull(), // reseller | dgoinks_hub | distributor | supplier
+    partnerCode: text('partner_code').notNull().unique(),
+    businessName: text('business_name').notNull(),
+    cityProvince: text('city_province').notNull(),
+    activationStatus: text('activation_status').notNull().default('INACTIVE'), // INACTIVE | PENDING_ACTIVATION | ACTIVE | SUSPENDED | REVOKED
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedAt: text('approved_at'),
+    activatedByUserId: text('activated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    activatedAt: text('activated_at'),
+    suspendedAt: text('suspended_at'),
+    revokedAt: text('revoked_at'),
+    statusReason: text('status_reason'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    uniqueIndex('partner_tier_memberships_user_tier_uniq').on(table.userId, table.partnerTier),
+    index('partner_tier_memberships_status_idx').on(table.partnerTier, table.activationStatus),
+  ]
+);
+
+export const partnerApplicationDocuments = sqliteTable(
+  'partner_application_documents',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('application_id')
+      .notNull()
+      .references(() => partnerApplications.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    docType: text('doc_type').notNull(), // identity_ktp | nib_siup | store_photo | halal_certificate | quality_certificate | tax_npwp | other
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    fileSizeBytes: integer('file_size_bytes').notNull().default(0),
+    storagePath: text('storage_path').notNull(),
+    verificationStatus: text('verification_status').notNull().default('pending'), // pending | verified | revision_required | rejected
+    reviewNotes: text('review_notes'),
+    uploadedAt: text('uploaded_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('partner_app_docs_app_idx').on(table.applicationId)]
+);
+
+export const partnerAgreements = sqliteTable(
+  'partner_agreements',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('application_id')
+      .notNull()
+      .references(() => partnerApplications.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    partnershipTier: text('partnership_tier').notNull(),
+    agreementVersion: text('agreement_version').notNull().default('2026.1'),
+    acceptedIpHash: text('accepted_ip_hash'),
+    acceptedUserAgent: text('accepted_user_agent'),
+    signatureText: text('signature_text').notNull(),
+    acceptedAt: text('accepted_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('partner_agreements_app_idx').on(table.applicationId)]
+);
+
+export const partnerPayments = sqliteTable(
+  'partner_payments',
+  {
+    id: text('id').primaryKey(),
+    paymentNumber: text('payment_number').notNull().unique(),
+    applicationId: text('application_id')
+      .notNull()
+      .references(() => partnerApplications.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    partnershipTier: text('partnership_tier').notNull(),
+    amount: integer('amount').notNull().default(50000),
+    currency: text('currency').notNull().default('IDR'),
+    paymentMethod: text('payment_method').notNull().default('bank_transfer'),
+    paymentChannel: text('payment_channel').notNull().default('manual_transfer'),
+    paymentStatus: text('payment_status').notNull().default('UNPAID'), // UNPAID | PENDING | PAID | FAILED | REFUNDED
+    gatewayReference: text('gateway_reference'),
+    proofImageUrl: text('proof_image_url'),
+    proofNotes: text('proof_notes'),
+    verifiedByUserId: text('verified_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    verifiedAt: text('verified_at'),
+    paidAt: text('paid_at'),
+    expiresAt: text('expires_at'),
+    rejectionReason: text('rejection_reason'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('partner_payments_app_idx').on(table.applicationId, table.paymentStatus),
+    index('partner_payments_user_idx').on(table.userId),
+  ]
+);
+
+export const affiliateProfiles = sqliteTable(
+  'affiliate_profiles',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    partnerTierMembershipId: text('partner_tier_membership_id').references(
+      () => partnerTierMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    affiliateCode: text('affiliate_code').notNull().unique(),
+    activationStatus: text('activation_status').notNull().default('ACTIVE'), // INACTIVE | PENDING_ACTIVATION | ACTIVE | SUSPENDED | REVOKED
+    totalClicks: integer('total_clicks').notNull().default(0),
+    totalOrders: integer('total_orders').notNull().default(0),
+    totalAttributedSales: integer('total_attributed_sales').notNull().default(0),
+    totalCommissionEarned: integer('total_commission_earned').notNull().default(0),
+    totalCommissionPaid: integer('total_commission_paid').notNull().default(0),
+    bankName: text('bank_name'),
+    bankAccountNumber: text('bank_account_number'),
+    bankAccountHolder: text('bank_account_holder'),
+    activatedAt: text('activated_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('affiliate_profiles_code_idx').on(table.affiliateCode)]
+);
+
+export const affiliateLinks = sqliteTable(
+  'affiliate_links',
+  {
+    id: text('id').primaryKey(),
+    affiliateProfileId: text('affiliate_profile_id')
+      .notNull()
+      .references(() => affiliateProfiles.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    productId: text('product_id').references(() => products.id, { onDelete: 'set null' }),
+    linkCode: text('link_code').notNull().unique(),
+    linkType: text('link_type').notNull().default('storefront'), // storefront | product | campaign
+    title: text('title').notNull(),
+    targetPath: text('target_path').notNull(),
+    clicksCount: integer('clicks_count').notNull().default(0),
+    ordersCount: integer('orders_count').notNull().default(0),
+    attributedSalesAmount: integer('attributed_sales_amount').notNull().default(0),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('affiliate_links_profile_idx').on(table.affiliateProfileId),
+    index('affiliate_links_code_idx').on(table.linkCode),
+  ]
+);
+
+export const affiliateClickEvents = sqliteTable(
+  'affiliate_click_events',
+  {
+    id: text('id').primaryKey(),
+    affiliateLinkId: text('affiliate_link_id')
+      .notNull()
+      .references(() => affiliateLinks.id, { onDelete: 'cascade' }),
+    affiliateProfileId: text('affiliate_profile_id')
+      .notNull()
+      .references(() => affiliateProfiles.id, { onDelete: 'cascade' }),
+    linkCode: text('link_code').notNull(),
+    ipHash: text('ip_hash'),
+    userAgent: text('user_agent'),
+    refererUrl: text('referer_url'),
+    sessionFingerprint: text('session_fingerprint'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('affiliate_clicks_profile_idx').on(table.affiliateProfileId, table.createdAt)]
+);
+
+export const affiliatePayoutRequests = sqliteTable(
+  'affiliate_payout_requests',
+  {
+    id: text('id').primaryKey(),
+    payoutNumber: text('payout_number').notNull().unique(),
+    affiliateProfileId: text('affiliate_profile_id')
+      .notNull()
+      .references(() => affiliateProfiles.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    requestedAmount: integer('requested_amount').notNull(),
+    currency: text('currency').notNull().default('IDR'),
+    bankName: text('bank_name').notNull(),
+    bankAccountNumber: text('bank_account_number').notNull(),
+    bankAccountHolder: text('bank_account_holder').notNull(),
+    status: text('status').notNull().default('requested'), // requested | approved | paid | rejected
+    notes: text('notes'),
+    processedByUserId: text('processed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    processedAt: text('processed_at'),
+    paymentReference: text('payment_reference'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('affiliate_payouts_profile_idx').on(table.affiliateProfileId, table.status)]
+);
+
+export const supplierProductProposals = sqliteTable(
+  'supplier_product_proposals',
+  {
+    id: text('id').primaryKey(),
+    proposalNumber: text('proposal_number').notNull().unique(),
+    supplierId: text('supplier_id')
+      .notNull()
+      .references(() => suppliers.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    organizationId: text('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    categoryId: text('category_id').references(() => productCategories.id, {
+      onDelete: 'set null',
+    }),
+    productName: text('product_name').notNull(),
+    proposedSku: text('proposed_sku'),
+    unitLabel: text('unit_label').notNull(),
+    naturalIngredients: text('natural_ingredients').notNull(),
+    halalReference: text('halal_reference'),
+    originInfo: text('origin_info'),
+    proposedHppAmount: integer('proposed_hpp_amount').notNull(),
+    proposedRetailPriceAmount: integer('proposed_retail_price_amount').notNull(),
+    description: text('description').notNull(),
+    imageUrl: text('image_url'),
+    documentsJson: text('documents_json'),
+    status: text('status').notNull().default('pending_review'), // pending_review | revision_required | approved | rejected
+    publishedProductId: text('published_product_id').references(() => products.id, {
+      onDelete: 'set null',
+    }),
+    reviewNotes: text('review_notes'),
+    reviewedByUserId: text('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedAt: text('reviewed_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('supplier_proposals_supplier_idx').on(table.supplierId, table.status)]
+);
+
+
 

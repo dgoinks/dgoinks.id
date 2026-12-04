@@ -4,26 +4,39 @@ import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
   addresses,
+  affiliateProfiles,
   auditLogs,
   contactInquiries,
   customerProfiles,
   faqs,
+  hubProfiles,
   inventoryStocks,
   memberVerificationTokens,
   orders,
+  organizations,
   partnerApplications,
   partnerApprovalHistory,
+  partnerPayments,
   partnerProfiles,
+  partnerTierMemberships,
   passwordResetTokens,
   productCategories,
   products,
   resellerPackageOrders,
   resellerPackages,
   roles,
+  suppliers,
   userRoles,
   userSessions,
   users,
 } from '../db/schema';
+import {
+  ensureAffiliateProfileAndDefaultLink,
+  ensurePartnerTierMembership,
+  ensureSupplierRecordFromApplication,
+  syncUserRoleGrant,
+} from './unifiedPartnershipRoutes';
+import { isActivePartnershipTier, normalizeLegacyReviewToUnified } from '../shared/unifiedPartnership';
 import {
   PARTNERSHIP_TIERS,
   ROLE_ARCHITECTURE,
@@ -78,7 +91,8 @@ import {
 import { recordDirectReferralRelationshipInTx } from './prompt6FinanceRoutes';
 import { sanitizeActivityMetadata } from '../shared/communications';
 import { recordTursoConnectionDiagnostic } from './dbDiagnosticsService';
-import { ensureResellerWarehouse } from './inventoryHelpers';
+import { ensureHubWarehouse, ensureResellerWarehouse } from './inventoryHelpers';
+import { buildDefaultHubPermissions } from '../shared/dgoinksHub';
 
 export type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -254,41 +268,70 @@ export async function loadAuthenticatedUserById(
   const u = userRows[0];
   if (u.accountStatus === 'suspended') return null;
 
-  const [custRows, partnerRows, secondaryRoleRows, tokenRows, referrerRows, refCountRows] =
-    await Promise.all([
-      db.select().from(customerProfiles).where(eq(customerProfiles.userId, u.id)).limit(1),
-      db.select().from(partnerProfiles).where(eq(partnerProfiles.userId, u.id)).limit(1),
-      db
-        .select({ code: roles.code })
-        .from(userRoles)
-        .innerJoin(roles, eq(userRoles.roleId, roles.id))
-        .where(eq(userRoles.userId, u.id)),
-      db
-        .select({
-          verificationToken: memberVerificationTokens.verificationToken,
-          isActive: memberVerificationTokens.isActive,
-        })
-        .from(memberVerificationTokens)
-        .where(eq(memberVerificationTokens.userId, u.id))
-        .limit(1),
-      u.referredByMemberId
-        ? db
-            .select({ fullName: users.fullName })
-            .from(users)
-            .where(eq(users.memberId, u.referredByMemberId))
-            .limit(1)
-        : Promise.resolve([]),
-      u.memberId
-        ? db
-            .select({ total: sql<number>`COUNT(*)` })
-            .from(users)
-            .where(eq(users.referredByMemberId, u.memberId))
-        : Promise.resolve([{ total: 0 }]),
-    ]);
+  const [
+    custRows,
+    partnerRows,
+    secondaryRoleRows,
+    tokenRows,
+    referrerRows,
+    refCountRows,
+    memRows,
+    affRows,
+    supRows,
+    orgRows,
+  ] = await Promise.all([
+    db.select().from(customerProfiles).where(eq(customerProfiles.userId, u.id)).limit(1),
+    db.select().from(partnerProfiles).where(eq(partnerProfiles.userId, u.id)).limit(1),
+    db
+      .select({ code: roles.code })
+      .from(userRoles)
+      .innerJoin(roles, eq(userRoles.roleId, roles.id))
+      .where(eq(userRoles.userId, u.id)),
+    db
+      .select({
+        verificationToken: memberVerificationTokens.verificationToken,
+        isActive: memberVerificationTokens.isActive,
+      })
+      .from(memberVerificationTokens)
+      .where(eq(memberVerificationTokens.userId, u.id))
+      .limit(1),
+    u.referredByMemberId
+      ? db
+          .select({ fullName: users.fullName })
+          .from(users)
+          .where(eq(users.memberId, u.referredByMemberId))
+          .limit(1)
+      : Promise.resolve([]),
+    u.memberId
+      ? db
+          .select({ total: sql<number>`COUNT(*)` })
+          .from(users)
+          .where(eq(users.referredByMemberId, u.memberId))
+      : Promise.resolve([{ total: 0 }]),
+    db.select().from(partnerTierMemberships).where(eq(partnerTierMemberships.userId, u.id)),
+    db.select().from(affiliateProfiles).where(eq(affiliateProfiles.userId, u.id)).limit(1),
+    db.select().from(suppliers).where(eq(suppliers.userId, u.id)).limit(1),
+    db.select().from(organizations).where(eq(organizations.ownerUserId, u.id)),
+  ]);
 
   const cp = custRows[0];
   const pp = partnerRows[0];
   const tokenRow = tokenRows[0];
+  const secCodes = secondaryRoleRows.map((r) => r.code as RoleCode);
+  const activePartnerSet = new Set<RoleCode>();
+  for (const m of memRows) {
+    if (m.activationStatus === 'ACTIVE' && isActivePartnershipTier(m.partnerTier)) {
+      activePartnerSet.add(m.partnerTier as RoleCode);
+    }
+  }
+  if (pp && pp.verificationStatus === 'approved') {
+    activePartnerSet.add(pp.partnerTier as RoleCode);
+  }
+  for (const sc of secCodes) {
+    if (isActivePartnershipTier(sc)) {
+      activePartnerSet.add(sc);
+    }
+  }
 
   return {
     id: u.id,
@@ -298,7 +341,8 @@ export async function loadAuthenticatedUserById(
     phoneWhatsapp: u.phoneWhatsapp,
     roleCode: u.roleCode as RoleCode,
     roleLabel: u.roleLabel,
-    secondaryRoles: secondaryRoleRows.map((r) => r.code as RoleCode),
+    secondaryRoles: secCodes,
+    activePartnerRoles: Array.from(activePartnerSet),
     referredByMemberId: u.referredByMemberId ?? null,
     referredByName: referrerRows[0]?.fullName ?? null,
     directReferralCount: Number(refCountRows[0]?.total ?? 0),
@@ -343,6 +387,45 @@ export async function loadAuthenticatedUserById(
           approvedAt: pp.approvedAt,
         }
       : null,
+    partnerTierMemberships: memRows.map((m) => ({
+      id: m.id,
+      partnerTier: m.partnerTier as PartnershipTierCode,
+      partnerCode: m.partnerCode,
+      businessName: m.businessName,
+      cityProvince: m.cityProvince,
+      activationStatus: m.activationStatus,
+      approvedAt: m.approvedAt,
+      activatedAt: m.activatedAt,
+    })),
+    affiliateProfile: affRows[0]
+      ? {
+          id: affRows[0].id,
+          affiliateCode: affRows[0].affiliateCode,
+          activationStatus: affRows[0].activationStatus,
+          totalClicks: affRows[0].totalClicks,
+          totalOrders: affRows[0].totalOrders,
+          totalAttributedSales: affRows[0].totalAttributedSales,
+          totalCommissionEarned: affRows[0].totalCommissionEarned,
+          totalCommissionPaid: affRows[0].totalCommissionPaid,
+        }
+      : null,
+    supplierProfile: supRows[0]
+      ? {
+          id: supRows[0].id,
+          code: supRows[0].code,
+          name: supRows[0].name,
+          verificationStatus: supRows[0].verificationStatus,
+          status: supRows[0].status,
+        }
+      : null,
+    organizations: orgRows.map((o) => ({
+      id: o.id,
+      name: o.name,
+      entityType: o.entityType,
+      nibNumber: o.nibNumber,
+      npwpNumber: o.npwpNumber,
+      cityProvince: o.cityProvince,
+    })),
   };
 }
 
@@ -2084,17 +2167,54 @@ export function registerStage2Routes(app: Express) {
           }
         }
 
+        // Strict Payment Verification Gate when partner_payments row is attached
+        const regPayRows = await db
+          .select()
+          .from(partnerPayments)
+          .where(eq(partnerPayments.applicationId, appId))
+          .orderBy(desc(partnerPayments.createdAt))
+          .limit(1);
+        if (
+          reviewStatus === 'approved' &&
+          regPayRows.length > 0 &&
+          regPayRows[0].paymentStatus !== 'PAID'
+        ) {
+          return res.status(400).json({
+            ok: false,
+            message: `Pembayaran biaya pendaftaran Affiliate Reseller (${regPayRows[0].paymentNumber}) masih berstatus ${regPayRows[0].paymentStatus}. Verifikasi ke PAID terlebih dahulu.`,
+          });
+        }
+
         const nowIso = new Date().toISOString();
         let provisionedUserAccount = false;
 
         await db.transaction(async (tx) => {
+          const unifiedAppStatus =
+            reviewStatus === 'suspended' || reviewStatus === 'terminated'
+              ? application.applicationStatus
+              : normalizeLegacyReviewToUnified(reviewStatus);
+          const unifiedActStatus =
+            reviewStatus === 'approved'
+              ? 'ACTIVE'
+              : reviewStatus === 'suspended'
+                ? 'SUSPENDED'
+                : reviewStatus === 'terminated'
+                  ? 'REVOKED'
+                  : application.activationStatus;
+
           const appUpdates: Record<string, unknown> = {
             reviewStatus,
+            applicationStatus: unifiedAppStatus,
+            activationStatus: unifiedActStatus,
             reviewNotes,
             reviewedByUserId: actor.id,
             reviewedAt: nowIso,
             statusReason: reviewNotes,
           };
+          if (reviewStatus === 'approved') {
+            appUpdates.approvedAt = application.approvedAt ?? nowIso;
+            appUpdates.activatedAt = application.activatedAt ?? nowIso;
+          }
           if (reviewStatus === 'suspended') appUpdates.suspendedAt = nowIso;
           if (reviewStatus === 'terminated') appUpdates.terminatedAt = nowIso;
 
@@ -2155,24 +2275,59 @@ export function registerStage2Routes(app: Express) {
               const targetUser = matchedUsers[0];
               provisionedUserAccount = true;
 
-              if (PARTNERSHIP_TIERS.some((t) => t.code === tierCode)) {
-                await tx
-                  .insert(userRoles)
-                  .values({
-                    id: crypto.randomUUID(),
-                    userId: targetUser.id,
-                    roleId: `role_${tierCode}`,
-                    assignedByUserId: actor.id,
-                  })
-                  .onConflictDoNothing();
+              const targetUserDetail = await tx
+                .select({ memberId: users.memberId })
+                .from(users)
+                .where(eq(users.id, targetUser.id))
+                .limit(1);
 
-                // Activate partner role on same user primary role (preserving same account & memberId)
-                if (!isAdminRole(targetUser.roleCode)) {
-                  await tx
-                    .update(users)
-                    .set({ roleId: `role_${tierCode}`, updatedAt: nowIso })
-                    .where(eq(users.id, targetUser.id));
-                }
+              const tierMembership = await ensurePartnerTierMembership(tx, {
+                userId: targetUser.id,
+                organizationId: application.organizationId ?? null,
+                applicationId: appId,
+                tier: tierCode,
+                businessName: application.companyOrStoreName,
+                cityProvince: application.cityProvince,
+                activationStatus: 'ACTIVE',
+                actorUserId: actor.id,
+                nowIso,
+              });
+
+              await tx
+                .update(partnerApplications)
+                .set({ partnerTierMembershipId: tierMembership.id })
+                .where(eq(partnerApplications.id, appId));
+
+              if (PARTNERSHIP_TIERS.some((t) => t.code === tierCode)) {
+                await syncUserRoleGrant(tx, {
+                  userId: targetUser.id,
+                  roleCode: tierCode,
+                  actorUserId: actor.id,
+                  nowIso,
+                });
+              }
+
+              if (tierCode === 'reseller') {
+                await ensureAffiliateProfileAndDefaultLink(tx, {
+                  userId: targetUser.id,
+                  memberId: targetUserDetail[0]?.memberId || 'MEMBER',
+                  partnerTierMembershipId: tierMembership.id,
+                  businessName: application.companyOrStoreName,
+                  activationStatus: 'ACTIVE',
+                  nowIso,
+                });
+              }
+
+              if (tierCode === 'supplier') {
+                await ensureSupplierRecordFromApplication(tx, {
+                  application,
+                  userId: targetUser.id,
+                  organizationId: application.organizationId ?? null,
+                  actorUserId: actor.id,
+                  nowIso,
+                  verificationStatus: 'approved',
+                  status: 'active',
+                });
               }
 
               const existingPartner = await tx
@@ -2259,6 +2414,100 @@ export function registerStage2Routes(app: Express) {
                     .update(resellerPackageOrders)
                     .set({ targetResellerWarehouseId: wh.id, updatedAt: nowIso })
                     .where(eq(resellerPackageOrders.id, linkedPkgOrder.id));
+                }
+              }
+
+              if (tierCode === 'dgoinks_hub') {
+                let detailsObj: Record<string, unknown> = {};
+                try {
+                  detailsObj = application.businessDetailsJson
+                    ? (JSON.parse(application.businessDetailsJson) as Record<string, unknown>)
+                    : {};
+                } catch {
+                  detailsObj = {};
+                }
+                const streetAddress =
+                  typeof detailsObj.streetAddress === 'string' && detailsObj.streetAddress.trim()
+                    ? detailsObj.streetAddress.trim()
+                    : provisionedPublicAddress || application.cityProvince;
+                const operationalPhone =
+                  typeof detailsObj.operationalPhone === 'string' && detailsObj.operationalPhone.trim()
+                    ? detailsObj.operationalPhone.trim()
+                    : application.phoneWhatsapp;
+                const serviceArea =
+                  typeof detailsObj.serviceArea === 'string' && detailsObj.serviceArea.trim()
+                    ? detailsObj.serviceArea.trim()
+                    : `${application.district || ''}, ${application.cityProvince}`.replace(/^,\s*/, '');
+                const operatingSchedule =
+                  typeof detailsObj.operatingSchedule === 'string'
+                    ? detailsObj.operatingSchedule.trim()
+                    : null;
+                const storageCap =
+                  typeof detailsObj.storageCapacityDesc === 'string'
+                    ? detailsObj.storageCapacityDesc.trim()
+                    : null;
+
+                await tx
+                  .update(partnerProfiles)
+                  .set({
+                    publicAddress: streetAddress,
+                    publicContact: operationalPhone,
+                    operatingHours: operatingSchedule,
+                    updatedAt: nowIso,
+                  })
+                  .where(eq(partnerProfiles.id, provisionedPartnerId));
+
+                await ensureHubWarehouse(tx, {
+                  id: provisionedPartnerId,
+                  partnerCode: provisionedPartnerCode,
+                  businessName: application.companyOrStoreName,
+                  contactPerson: application.applicantName,
+                  phoneWhatsapp: operationalPhone,
+                  cityProvince: application.cityProvince,
+                  publicAddress: streetAddress,
+                });
+
+                const existingHubProfile = await tx
+                  .select({ id: hubProfiles.id })
+                  .from(hubProfiles)
+                  .where(eq(hubProfiles.partnerProfileId, provisionedPartnerId))
+                  .limit(1);
+
+                if (existingHubProfile.length === 0) {
+                  await tx.insert(hubProfiles).values({
+                    id: crypto.randomUUID(),
+                    partnerProfileId: provisionedPartnerId,
+                    userId: targetUser.id,
+                    operationalStatus: 'APPROVED',
+                    serviceArea,
+                    streetAddress,
+                    district: application.district ?? null,
+                    postalCode:
+                      typeof detailsObj.postalCode === 'string' ? detailsObj.postalCode : null,
+                    operationalPhone,
+                    storageCapacityNote: storageCap,
+                    documentsJson: Array.isArray(detailsObj.documentReferences)
+                      ? JSON.stringify(detailsObj.documentReferences)
+                      : null,
+                    operatingHoursJson: operatingSchedule
+                      ? JSON.stringify({ schedule: operatingSchedule })
+                      : null,
+                    pickupEnabled: true,
+                    dropshipEnabled: true,
+                    posEnabled: true,
+                    resellerStockSaleEnabled: true,
+                    cashPaymentEnabled: false,
+                    trainingCenterEnabled: false,
+                    permissionsJson: JSON.stringify(buildDefaultHubPermissions()),
+                  });
+                } else {
+                  await tx
+                    .update(hubProfiles)
+                    .set({
+                      operationalStatus: 'APPROVED',
+                      updatedAt: nowIso,
+                    })
+                    .where(eq(hubProfiles.id, existingHubProfile[0].id));
                 }
               }
             }

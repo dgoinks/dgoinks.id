@@ -32,7 +32,6 @@ import { ProductCard } from '../components/ProductCard';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import {
-  DatabaseStatusBanner,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -70,8 +69,8 @@ export function ProductsPage({
   error,
   dbConfigured,
   dbConnected,
-  dbTableReady,
-  dbMessage,
+  dbTableReady: _dbTableReady,
+  dbMessage: _dbMessage,
   authUser,
   selectedProduct,
   onSelectProduct,
@@ -233,8 +232,8 @@ export function ProductsPage({
                     {selectedProduct.description ??
                       selectedProduct.shortDescription ??
                       bi(
-                        'Deskripsi lengkap produk dikelola langsung melalui basis data resmi PT AINK JAYA SEJAHTERA.',
-                        'Detailed product description is maintained directly in Turso by PT AINK JAYA SEJAHTERA.'
+                        'Deskripsi lengkap produk dikelola langsung oleh PT AINK JAYA SEJAHTERA.',
+                        'Detailed product description is maintained officially by PT AINK JAYA SEJAHTERA.'
                       )}
                   </p>
 
@@ -376,7 +375,7 @@ export function ProductsPage({
                   <p className="mt-3 text-xs text-[#5A695E]">
                     {bi(
                       'Ketersediaan stok tersinkronisasi langsung dengan Gudang Pusat PT AINK JAYA SEJAHTERA dan DGOINKS Hub resmi.',
-                      'Available stock syncs directly with PT AINK JAYA SEJAHTERA Central Warehouse and approved DGOINKS Partner Hubs in Turso.'
+                      'Available stock syncs directly with PT AINK JAYA SEJAHTERA Central Warehouse and approved DGOINKS Partner Hubs.'
                     )}
                   </p>
                 </div>
@@ -496,8 +495,8 @@ export function ProductsPage({
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5A695E]">
               {bi(
-                'Jelajahi produk resmi, rincian bahan alami, dan ketersediaan stok aktual langsung dari database Turso.',
-                'Browse official products, ingredient details, and real stock availability loaded directly from Turso.'
+                'Jelajahi produk resmi, rincian bahan alami, dan ketersediaan stok aktual PT AINK JAYA SEJAHTERA.',
+                'Browse official products, ingredient details, and live stock availability from PT AINK JAYA SEJAHTERA.'
               )}
             </p>
           </div>
@@ -505,14 +504,12 @@ export function ProductsPage({
             <Button variant="outline" size="sm" onClick={() => onNavigate('ingredients')}>
               <span>{bi('Panduan Bahan', 'Ingredients Guide')}</span>
             </Button>
-            <StatusBadge
-              tone={dbConfigured && dbConnected ? 'success' : 'warning'}
-              label={
-                dbConfigured && dbConnected
-                  ? bi(`${products.length} Produk Terbit`, `${products.length} Published Records`)
-                  : bi('Sinkronisasi Turso Tertunda', 'Turso Sync Pending')
-              }
-            />
+            {dbConfigured && dbConnected ? (
+              <StatusBadge
+                tone="success"
+                label={bi(`${products.length} Produk Resmi`, `${products.length} Official Products`)}
+              />
+            ) : null}
           </div>
         </div>
 
@@ -606,15 +603,6 @@ export function ProductsPage({
           </div>
         </Card>
 
-        <div className="mt-5">
-          <DatabaseStatusBanner
-            configured={dbConfigured}
-            connected={dbConnected}
-            tableReady={dbTableReady}
-            message={dbMessage}
-          />
-        </div>
-
         {/* Catalog Grid / States */}
         <div className="mt-6">
           {loading ? (
@@ -664,26 +652,14 @@ export function ProductsPage({
           ) : (
             <EmptyState
               title={bi('Belum Ada Produk Dipublikasikan', 'No Product Records Published Yet')}
-              description={
-                !dbConfigured
-                  ? bi(
-                      'Produk katalog akan dimuat langsung dari Turso setelah TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN dikonfigurasi.',
-                      'Product catalog items will load directly from Turso once TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are configured. No sample or invented products are displayed.'
-                    )
-                  : !dbTableReady
-                    ? bi(
-                        'Turso terhubung dan tabel produk siap untuk migrasi skema. Setelah diisi oleh admin, produk akan tampil otomatis di sini.',
-                        'Turso is connected, and Stage-1 product tables are ready for Drizzle migration. Once migrated and populated, products will appear here.'
-                      )
-                    : bi(
-                        'Tabel produk di Turso sudah terhubung dan saat ini belum memiliki produk terbit.',
-                        'Your Turso products table is connected and currently contains 0 published product records. Verified products will appear here automatically once added.'
-                      )
-              }
+              description={bi(
+                'Belum ada produk resmi yang diterbitkan oleh PT AINK JAYA SEJAHTERA saat ini. Produk terverifikasi akan tampil otomatis di sini segera setelah dipublikasikan.',
+                'No official PT AINK JAYA SEJAHTERA products are published yet. Verified products will appear here automatically once published.'
+              )}
               action={
                 <div className="flex flex-wrap justify-center gap-3">
-                  <Button variant="primary" onClick={() => onNavigate('partnership')}>
-                    <span>{bi('Info Kemitraan', 'Partnership Inquiries')}</span>
+                  <Button variant="primary" onClick={() => onNavigate('register')}>
+                    <span>{bi('Buat Akun Member', 'Create Member Account')}</span>
                   </Button>
                   <Button variant="outline" onClick={() => onNavigate('contact')}>
                     <span>{bi('Hubungi PT AINK JAYA SEJAHTERA', 'Contact PT AINK JAYA SEJAHTERA')}</span>

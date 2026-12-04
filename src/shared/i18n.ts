@@ -181,9 +181,9 @@ const EN_TRANSLATIONS: SiteTranslations = {
     exploreCatalog: 'Explore Full Catalog',
     emptyProductsTitle: 'Product Catalog Awaiting Published Records',
     emptyProductsDescConnected:
-      'Connected directly to Turso. Verified DGOINKS products published by PT AINK JAYA SEJAHTERA will appear here automatically without fabricated prices or stock.',
+      'Verified DGOINKS products published by PT AINK JAYA SEJAHTERA will appear here automatically without fabricated prices or stock.',
     emptyProductsDescPending:
-      'Products load directly from Turso once database records are published. DGOINKS never displays fabricated product names, prices, or stock quantities.',
+      'Official products appear here automatically once published. DGOINKS never displays fabricated product names, prices, or stock quantities.',
     openCatalogButton: 'Open Product Catalog',
     qualityEyebrow: 'Product Quality & Ingredients',
     qualityTitle: 'Structured Information for Every Product',
@@ -220,21 +220,21 @@ const EN_TRANSLATIONS: SiteTranslations = {
     ecosystemTitle: 'From Natural Sourcing to Everyday Households',
     ecosystemDescription:
       'Every tier in the DGOINKS network holds a clear, distinct operational responsibility—from upstream supply and regional distribution to local DGOINKS Hubs and retail service.',
-    ctaEyebrow: 'PT AINK JAYA SEJAHTERA Partnership',
-    ctaTitle: 'Grow Together with DGOINKS.',
+    ctaEyebrow: 'PT AINK JAYA SEJAHTERA Member Ecosystem',
+    ctaTitle: 'One Verified Account for Every Goodness.',
     ctaDescription:
-      'Build lasting collaboration with DGOINKS through structured partnership opportunities focused on shared, sustainable growth.',
-    ctaButton: 'Explore Partnership',
+      'Create one DGOINKS customer account to shop verified natural products, track orders, and apply for official Affiliate Reseller, DGOINKS Hub, Distributor, or Supplier roles inside your account.',
+    ctaButton: 'Create Member Account',
     locationsEyebrow: 'Verified Network Directory',
     locationsTitle: 'Hub & Partner Locations',
     locationsDescription:
-      'Search approved DGOINKS Hubs, Distributors, and publicly listed partner locations across our verified database directory.',
+      'Search approved DGOINKS Hubs, Distributors, and publicly listed partner locations across our verified network directory.',
     openLocationsButton: 'Open Location Directory',
     emptyLocationsTitle: 'Public Location Directory Ready',
     emptyLocationsDescConnected:
       'Only verified partners approved for public display appear in the directory. No public hub or distributor addresses are published yet.',
     emptyLocationsDescPending:
-      'Connect Turso and approve public partner locations to display verified DGOINKS Hubs and Distributors here.',
+      'Verified DGOINKS Hubs and Distributors approved for public display will appear here.',
     viewLocatorButton: 'View Partner Locator Map',
     supportEyebrow: 'Customer Service',
     supportTitle: 'Clear Support & Frequently Asked Questions',
@@ -280,10 +280,10 @@ const EN_TRANSLATIONS: SiteTranslations = {
         detail: 'Discovers transparent product information, verified locations, and natural daily goodness.',
       },
     ],
-    strategicTitle: 'Strategic & Institutional Partners',
+    strategicTitle: 'Halal, Thoyyib & Official Governance',
     strategicDescription:
-      'Alongside the core distribution chain, PT AINK JAYA SEJAHTERA collaborates with institutional buyers, sustainability organizations, and raw material partners. Every tier carries a distinct operational role—never structured as an MLM recruitment scheme.',
-    compareRolesButton: 'Compare Roles',
+      'PT AINK JAYA SEJAHTERA connects Suppliers, Distributors, DGOINKS Hubs, Affiliate Resellers, and Customers under one transparent physical-product ecosystem—never structured as an MLM recruitment scheme.',
+    compareRolesButton: 'View Catalog',
   },
   footer: {
     tagline: 'Natural Goodness · PT AINK JAYA SEJAHTERA',
@@ -379,9 +379,9 @@ const ID_TRANSLATIONS: SiteTranslations = {
     exploreCatalog: 'Lihat Semua Produk',
     emptyProductsTitle: 'Katalog Produk Menunggu Publikasi',
     emptyProductsDescConnected:
-      'Terhubung langsung ke Turso. Produk resmi DGOINKS yang diterbitkan PT AINK JAYA SEJAHTERA akan tampil otomatis tanpa harga atau stok rekayasa.',
+      'Produk resmi DGOINKS yang diterbitkan PT AINK JAYA SEJAHTERA akan tampil otomatis tanpa harga atau stok rekayasa.',
     emptyProductsDescPending:
-      'Produk dimuat langsung dari Turso setelah data diterbitkan. DGOINKS tidak menampilkan nama, harga, atau stok fiktif.',
+      'Produk resmi akan tampil otomatis setelah diterbitkan. DGOINKS tidak menampilkan nama, harga, atau stok fiktif.',
     openCatalogButton: 'Buka Katalog Produk',
     qualityEyebrow: 'Kualitas & Kandungan Produk',
     qualityTitle: 'Informasi Terstruktur untuk Setiap Produk',
@@ -418,11 +418,11 @@ const ID_TRANSLATIONS: SiteTranslations = {
     ecosystemTitle: 'Dari Sumber Alami ke Rumah Tangga Setiap Hari',
     ecosystemDescription:
       'Setiap peran dalam jaringan DGOINKS memiliki tanggung jawab operasional yang jelas—mulai dari pemasok hulu, distributor wilayah, DGOINKS Hub lokal, hingga layanan ritel.',
-    ctaEyebrow: 'Kemitraan PT AINK JAYA SEJAHTERA',
-    ctaTitle: 'Tumbuh Bersama DGOINKS.',
+    ctaEyebrow: 'Ekosistem Member PT AINK JAYA SEJAHTERA',
+    ctaTitle: 'Satu Akun Resmi untuk Setiap Kebaikan.',
     ctaDescription:
-      'Bangun kolaborasi bersama DGOINKS melalui peluang kemitraan yang terstruktur dan berorientasi pada pertumbuhan berkelanjutan.',
-    ctaButton: 'Pelajari Kemitraan',
+      'Daftar satu akun pelanggan DGOINKS untuk berbelanja produk alami resmi, melacak pesanan, dan mengajukan kemitraan Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier di dalam portal akun.',
+    ctaButton: 'Buat Akun Member',
     locationsEyebrow: 'Direktori Jaringan Terverifikasi',
     locationsTitle: 'Lokasi Hub & Mitra',
     locationsDescription:
@@ -432,7 +432,7 @@ const ID_TRANSLATIONS: SiteTranslations = {
     emptyLocationsDescConnected:
       'Hanya mitra terverifikasi yang menyetujui tampilan publik yang muncul di direktori. Belum ada alamat hub atau distributor publik yang diterbitkan.',
     emptyLocationsDescPending:
-      'Hubungkan Turso dan setujui lokasi mitra publik untuk menampilkan jaringan DGOINKS Hub dan Distributor.',
+      'Lokasi DGOINKS Hub dan Distributor yang disetujui untuk publik akan tampil di sini.',
     viewLocatorButton: 'Lihat Peta Lokasi Mitra',
     supportEyebrow: 'Layanan Pelanggan',
     supportTitle: 'Dukungan Jelas & Pertanyaan Umum',
@@ -478,10 +478,10 @@ const ID_TRANSLATIONS: SiteTranslations = {
         detail: 'Mengakses informasi produk transparan, lokasi resmi, serta kebaikan alami setiap hari.',
       },
     ],
-    strategicTitle: 'Mitra Strategis & Institusional',
+    strategicTitle: 'Tata Kelola Halal, Thoyyib & Kemitraan Resmi',
     strategicDescription:
-      'Di samping rantai distribusi inti, PT AINK JAYA SEJAHTERA bekerja sama dengan pembeli institusional, organisasi keberlanjutan, dan pemasok bahan baku. Setiap jenjang memiliki peran operasional nyata—bukan skema perekrutan MLM.',
-    compareRolesButton: 'Bandingkan Peran',
+      'PT AINK JAYA SEJAHTERA menghubungkan Supplier, Distributor, DGOINKS Hub, Affiliate Reseller, dan Pelanggan dalam ekosistem perdagangan produk fisik yang transparan—bukan skema perekrutan MLM.',
+    compareRolesButton: 'Lihat Katalog',
   },
   footer: {
     tagline: 'Natural Goodness · PT AINK JAYA SEJAHTERA',

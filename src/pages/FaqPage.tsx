@@ -58,7 +58,7 @@ export function FaqPage({ dbFaqs, onNavigate }: FaqPageProps) {
             tone={usingDatabaseFaqs ? 'success' : 'info'}
             label={
               usingDatabaseFaqs
-                ? bi('Diterbitkan dari Turso', 'Published from Turso')
+                ? bi('Pembaruan Resmi DGOINKS', 'Official DGOINKS Updates')
                 : bi('Standar Kebijakan Platform', 'Platform Policy Baseline')
             }
           />

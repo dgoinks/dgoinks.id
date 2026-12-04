@@ -42,7 +42,6 @@ export function Header({
     { route: 'products', label: t.nav.products },
     { route: 'track', label: t.nav.trackOrder },
     { route: 'locations', label: t.nav.locations },
-    { route: 'partnership', label: t.nav.partnership },
     { route: 'contact', label: t.nav.contact },
   ];
 

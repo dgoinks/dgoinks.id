@@ -256,6 +256,12 @@ export function CheckoutPage({
 
     setSubmitting(true);
     try {
+      let affiliateCode: string | undefined;
+      try {
+        affiliateCode = window.localStorage.getItem('dgoinks_affiliate_ref') || undefined;
+      } catch {
+        affiliateCode = undefined;
+      }
       const res = await apiFetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -282,6 +288,7 @@ export function CheckoutPage({
               }
             : null,
           paymentMethod,
+          affiliateCode,
           notes,
           idempotencyKey,
         }),
@@ -658,17 +665,20 @@ export function CheckoutPage({
                           />
                         </>
                       ) : (
-                        <div className="sm:col-span-2 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 text-xs text-[#5A695E]">
-                          <div className="flex items-center gap-2 font-semibold text-[#17211B]">
-                            <MapPin className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                        <div className="sm:col-span-2 rounded-[10px] border border-[#B9DBA0] bg-[#EAF6E5]/70 p-3 text-xs text-[#174B3D] space-y-1">
+                          <div className="flex items-center gap-2 font-semibold">
+                            <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
                             <span>{selectedLocation?.locationLabel ?? bi('Hub Terpilih', 'Selected Hub')}</span>
                           </div>
-                          <p className="mt-1">
-                            {selectedLocation?.publicAddress ??
-                              bi(
-                                'Tunjukkan Nomor Pesanan Anda saat mengambil pesanan di gudang atau titik DGOINKS Hub terpilih.',
-                                'Bring your Order Number to the selected warehouse or hub pickup desk.'
-                              )}
+                          <p>
+                            {selectedLocation?.publicAddress || selectedLocation?.cityProvince || '-'}
+                            {selectedLocation?.operatingHours ? ` · Jam Operasional: ${selectedLocation.operatingHours}` : ''}
+                          </p>
+                          <p className="text-[11px] text-[#5A695E]">
+                            {bi(
+                              'Kode Pickup unik diterbitkan setelah pesanan dibuat. Tunjukkan kode & identitas saat mengambil pesanan di meja Pickup Hub.',
+                              'A unique Pickup Code is issued upon order confirmation. Present it at the Hub pickup desk.'
+                            )}
                           </p>
                         </div>
                       )}
@@ -807,17 +817,20 @@ export function CheckoutPage({
                     ) : null}
                   </div>
                 ) : (
-                  <div className="mt-4 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 text-xs text-[#5A695E]">
-                    <div className="flex items-center gap-2 font-semibold text-[#17211B]">
-                      <MapPin className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                  <div className="mt-4 rounded-[12px] border border-[#B9DBA0] bg-[#EAF6E5]/70 p-3.5 text-xs text-[#174B3D] space-y-1">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>{selectedLocation?.locationLabel ?? bi('Hub Terpilih', 'Selected Hub')}</span>
                     </div>
-                    <p className="mt-1">
-                      {selectedLocation?.publicAddress ??
-                        bi(
-                          'Koordinasikan jadwal pengambilan setelah pesanan dikonfirmasi di Portal Member.',
-                          'Coordinate pickup schedule after order confirmation inside Member Portal.'
-                        )}
+                    <p>
+                      {selectedLocation?.publicAddress || selectedLocation?.cityProvince || '-'}
+                      {selectedLocation?.operatingHours ? ` · Jam Operasional: ${selectedLocation.operatingHours}` : ''}
+                    </p>
+                    <p className="text-[11px] text-[#5A695E]">
+                      {bi(
+                        'Kode Pickup unik & QR verifikasi diterbitkan setelah checkout dan dapat dilihat di Invoice serta menu Lacak Pesanan.',
+                        'Your unique Pickup Code & verification QR will appear on the receipt and inside Order Tracking.'
+                      )}
                     </p>
                   </div>
                 )}
@@ -834,7 +847,7 @@ export function CheckoutPage({
                     <p className="mt-0.5 text-xs text-[#5A695E]">
                       {bi(
                         'Seluruh transaksi tercatat langsung secara aman di bawah PT AINK JAYA SEJAHTERA.',
-                        'All transactions are recorded directly in Turso under PT AINK JAYA SEJAHTERA.'
+                        'All transactions are recorded securely under PT AINK JAYA SEJAHTERA.'
                       )}
                     </p>
                   </div>

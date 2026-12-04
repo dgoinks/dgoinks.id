@@ -406,6 +406,15 @@ describe('DGOINKS Reseller Hybrid & Digital Removal Integration Tests', () => {
       .from(partnerProfiles)
       .where(eq(partnerProfiles.businessName, 'DGOINKS Hub Bandung'))
       .limit(1);
+    const hubActivate = await apiJson(
+      `/api/enterprise/hubs/${hubPartnerRow[0].id}/activate`,
+      {
+        method: 'POST',
+        cookie: superAdminCookie,
+        body: { reason: 'Aktivasi Hub Bandung untuk operasional resmi' },
+      }
+    );
+    assert.equal(hubActivate.status, 200);
     hubWarehouseId = 'wh-hub-bandung-test';
     await db.insert(warehouses).values({
       id: hubWarehouseId,
@@ -416,7 +425,7 @@ describe('DGOINKS Reseller Hybrid & Digital Removal Integration Tests', () => {
       address: 'Jl. Dago No. 12, Coblong',
       cityProvince: 'Bandung, Jawa Barat',
       status: 'active',
-    });
+    }).onConflictDoNothing();
 
     // Stock Central Warehouse & Hub Warehouse via Operations adjustment
     for (const [whId, pid, qty] of [

@@ -163,6 +163,15 @@ export interface OrderRecord {
   payment: PaymentRecord | null;
   statusHistory?: OrderStatusHistoryRecord[];
   fulfillments?: FulfillmentRecord[];
+  pickupRecord?: {
+    id: string;
+    pickupCode: string;
+    qrPayload: string;
+    status: string;
+    readyAt: string | null;
+    pickedUpAt: string | null;
+    recipientVerificationNote?: string | null;
+  } | null;
 }
 
 export const PAYMENT_METHOD_OPTIONS: {
@@ -333,7 +342,7 @@ export function getAllowedNextOrderStatuses(
   return map[current] ?? [];
 }
 
-export function isStockReservedStatus(status: OrderStatus): boolean {
+export function isStockReservedStatus(status: OrderStatus | string): boolean {
   return (
     status === 'draft' ||
     status === 'pending' ||
@@ -343,7 +352,8 @@ export function isStockReservedStatus(status: OrderStatus): boolean {
     status === 'paid' ||
     status === 'confirmed' ||
     status === 'processing' ||
-    status === 'ready_for_fulfillment'
+    status === 'ready_for_fulfillment' ||
+    status === 'packed'
   );
 }
 
@@ -456,6 +466,8 @@ export function formatOrderStatusLabel(status: string, lang: 'id' | 'en' = 'en')
         return 'Sedang Diproses';
       case 'ready_for_fulfillment':
         return 'Siap Dikirim';
+      case 'packed':
+        return 'Dikemas';
       case 'shipped':
         return 'Dikirim';
       case 'completed':
@@ -487,6 +499,8 @@ export function formatOrderStatusLabel(status: string, lang: 'id' | 'en' = 'en')
       return 'Processing';
     case 'ready_for_fulfillment':
       return 'Ready for Fulfillment';
+    case 'packed':
+      return 'Packed';
     case 'shipped':
       return 'Shipped';
     case 'completed':
@@ -615,6 +629,7 @@ export function orderStatusTone(
       return 'success';
     case 'processing':
     case 'ready_for_fulfillment':
+    case 'packed':
     case 'shipped':
     case 'payment_pending_verification':
       return 'info';

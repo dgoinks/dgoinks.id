@@ -4,7 +4,11 @@ import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
   addresses,
+  affiliateLinks,
+  affiliateProfiles,
   fulfillments,
+  hubPickupRecords,
+  hubProfiles,
   inventoryBalances,
   inventoryStocks,
   orderItems,
@@ -63,8 +67,28 @@ import {
   commitOrderStockReservationsTx,
   releaseOrderStockReservationsTx,
 } from './inventoryHelpers';
+import { buildHubPickupQrPayload, formatHubPickupCode } from '../shared/dgoinksHub';
+import { validateAffiliateAttribution } from '../shared/unifiedPartnership';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
+
+function readCookieParam(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return null;
+}
 
 function safeParseShippingSnapshot(raw: string | null): ShippingSnapshot | null {
   if (!raw) return null;
@@ -112,7 +136,7 @@ async function hydrateOrders(
   if (orderRows.length === 0) return [];
   const orderIds = orderRows.map((o) => o.id);
 
-  const [itemRows, paymentRows, historyRows, fulfillmentRows, warehouseRows] = await Promise.all([
+    const [itemRows, paymentRows, historyRows, fulfillmentRows, warehouseRows, pickupRows] = await Promise.all([
     db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
     db.select().from(payments).where(inArray(payments.orderId, orderIds)),
     db
@@ -126,7 +150,10 @@ async function hydrateOrders(
       .where(inArray(fulfillments.orderId, orderIds))
       .orderBy(desc(fulfillments.createdAt)),
     db.select({ id: warehouses.id, name: warehouses.name }).from(warehouses),
+    db.select().from(hubPickupRecords).where(inArray(hubPickupRecords.orderId, orderIds)),
   ]);
+
+  const pickupByOrder = new Map(pickupRows.map((p) => [p.orderId, p]));
 
   const warehouseNameMap = new Map(warehouseRows.map((w) => [w.id, w.name]));
 
@@ -198,6 +225,7 @@ async function hydrateOrders(
     payment: paymentByOrder.get(row.id) ?? null,
     statusHistory: historyByOrder.get(row.id) ?? [],
     fulfillments: fulfillmentsByOrder.get(row.id) ?? [],
+    pickupRecord: pickupByOrder.get(row.id) ?? null,
   }));
 }
 
@@ -213,7 +241,7 @@ export function registerStage3Routes(app: Express) {
     }
 
     try {
-      const [stockRows, approvedPartners] = await Promise.all([
+      const [stockRows, approvedPartners, hubProfileRows] = await Promise.all([
         db
           .select({
             productId: inventoryStocks.productId,
@@ -235,7 +263,10 @@ export function registerStage3Routes(app: Express) {
           .from(partnerProfiles)
           .where(eq(partnerProfiles.verificationStatus, 'approved'))
           .orderBy(asc(partnerProfiles.cityProvince), asc(partnerProfiles.businessName)),
+        db.select().from(hubProfiles),
       ]);
+
+      const hubProfileByPartner = new Map(hubProfileRows.map((hp) => [hp.partnerProfileId, hp]));
 
       const centralStockByProduct: Record<string, number> = {};
       const partnerStockMap = new Map<string, Record<string, number>>();
@@ -262,13 +293,22 @@ export function registerStage3Routes(app: Express) {
           stockByProductId: centralStockByProduct,
         },
         ...approvedPartners
-          .filter((p) => p.partnerTier !== 'reseller')
+          .filter((p) => {
+            if (p.partnerTier === 'reseller') return false;
+            if (p.partnerTier === 'dgoinks_hub') {
+              const hp = hubProfileByPartner.get(p.id);
+              if (!hp || hp.operationalStatus !== 'ACTIVE' || !hp.pickupEnabled) {
+                return false;
+              }
+            }
+            return true;
+          })
           .map((p) => ({
             partnerProfileId: p.id,
             locationLabel: `${p.businessName} (${p.partnerCode})`,
             cityProvince: p.cityProvince,
             partnerTier: p.partnerTier as PartnershipTierCode,
-            publicAddress: p.publicAddress,
+            publicAddress: hubProfileByPartner.get(p.id)?.streetAddress ?? p.publicAddress,
             operatingHours: p.operatingHours,
             stockByProductId: partnerStockMap.get(p.id) ?? {},
           })),
@@ -453,6 +493,7 @@ export function registerStage3Routes(app: Express) {
       let fulfillmentLocationLabel = 'Central Warehouse (PT AINK JAYA SEJAHTERA)';
       let partnerRecord: {
         id: string;
+        partnerTier: string;
         businessName: string;
         partnerCode: string;
         cityProvince: string;
@@ -464,6 +505,7 @@ export function registerStage3Routes(app: Express) {
         const partnerRows = await db
           .select({
             id: partnerProfiles.id,
+            partnerTier: partnerProfiles.partnerTier,
             businessName: partnerProfiles.businessName,
             partnerCode: partnerProfiles.partnerCode,
             cityProvince: partnerProfiles.cityProvince,
@@ -479,6 +521,25 @@ export function registerStage3Routes(app: Express) {
             ok: false,
             message: 'Selected DGOINKS Hub or fulfillment partner is not currently active.',
           });
+        }
+        if (partnerRows[0].partnerTier === 'dgoinks_hub') {
+          const hpRows = await db
+            .select()
+            .from(hubProfiles)
+            .where(eq(hubProfiles.partnerProfileId, partnerRows[0].id))
+            .limit(1);
+          if (hpRows.length === 0 || hpRows[0].operationalStatus !== 'ACTIVE') {
+            return res.status(400).json({
+              ok: false,
+              message: 'Selected DGOINKS Hub is not currently active.',
+            });
+          }
+          if (deliveryMode === 'pickup' && !hpRows[0].pickupEnabled) {
+            return res.status(400).json({
+              ok: false,
+              message: 'Pickup Point service is disabled for the selected DGOINKS Hub.',
+            });
+          }
         }
         partnerRecord = partnerRows[0];
         fulfillmentLocationLabel = `${partnerRecord.businessName} (${partnerRecord.partnerCode})`;
@@ -551,6 +612,60 @@ export function registerStage3Routes(app: Express) {
         };
       }
 
+      // Resolve Level-1 Affiliate Attribution (explicit body.affiliateCode or dgoinks_aff cookie)
+      const rawAffiliateCode =
+        typeof req.body?.affiliateCode === 'string' && req.body.affiliateCode.trim()
+          ? req.body.affiliateCode.trim()
+          : readCookieParam(req.headers.cookie, 'dgoinks_aff');
+
+      let resolvedAffiliateCode: string | null = null;
+      let resolvedAffiliateUserId: string | null = null;
+      let resolvedAffiliateLinkId: string | null = null;
+      let resolvedAffiliateProfileId: string | null = null;
+
+      if (rawAffiliateCode) {
+        const linkMatches = await db
+          .select()
+          .from(affiliateLinks)
+          .where(eq(affiliateLinks.linkCode, rawAffiliateCode))
+          .limit(1);
+
+        let matchedAffProfile: typeof affiliateProfiles.$inferSelect | null = null;
+        if (linkMatches.length > 0 && linkMatches[0].isActive) {
+          const affRows = await db
+            .select()
+            .from(affiliateProfiles)
+            .where(eq(affiliateProfiles.id, linkMatches[0].affiliateProfileId))
+            .limit(1);
+          matchedAffProfile = affRows[0] ?? null;
+          if (matchedAffProfile) {
+            resolvedAffiliateLinkId = linkMatches[0].id;
+          }
+        } else {
+          const affRows = await db
+            .select()
+            .from(affiliateProfiles)
+            .where(eq(affiliateProfiles.affiliateCode, rawAffiliateCode))
+            .limit(1);
+          matchedAffProfile = affRows[0] ?? null;
+        }
+
+        if (matchedAffProfile) {
+          const attrCheck = validateAffiliateAttribution({
+            affiliateUserId: matchedAffProfile.userId,
+            affiliateActivationStatus: matchedAffProfile.activationStatus,
+            buyerUserId: user?.id ?? null,
+          });
+          if (attrCheck.eligible) {
+            resolvedAffiliateCode = matchedAffProfile.affiliateCode;
+            resolvedAffiliateUserId = matchedAffProfile.userId;
+            resolvedAffiliateProfileId = matchedAffProfile.id;
+          } else {
+            resolvedAffiliateLinkId = null;
+          }
+        }
+      }
+
       const orderId = crypto.randomUUID();
       const orderNumber = generateOrderNumber(new Date(), crypto.randomBytes(3).toString('hex'));
       const initialOrderStatus: OrderStatus =
@@ -586,9 +701,34 @@ export function registerStage3Routes(app: Express) {
           discountAmount: totals.discountAmount,
           totalAmount: totals.totalAmount,
           currency: 'IDR',
+          affiliateCode: resolvedAffiliateCode,
+          affiliateUserId: resolvedAffiliateUserId,
+          affiliateLinkId: resolvedAffiliateLinkId,
           idempotencyKey,
           notes,
         });
+
+        if (resolvedAffiliateProfileId) {
+          await tx
+            .update(affiliateProfiles)
+            .set({
+              totalOrders: sql`${affiliateProfiles.totalOrders} + 1`,
+              totalAttributedSales: sql`${affiliateProfiles.totalAttributedSales} + ${totals.totalAmount}`,
+              updatedAt: new Date().toISOString(),
+            })
+            .where(eq(affiliateProfiles.id, resolvedAffiliateProfileId));
+
+          if (resolvedAffiliateLinkId) {
+            await tx
+              .update(affiliateLinks)
+              .set({
+                ordersCount: sql`${affiliateLinks.ordersCount} + 1`,
+                attributedSalesAmount: sql`${affiliateLinks.attributedSalesAmount} + ${totals.totalAmount}`,
+                updatedAt: new Date().toISOString(),
+              })
+              .where(eq(affiliateLinks.id, resolvedAffiliateLinkId));
+          }
+        }
 
         for (const line of pricedLines) {
           // Deduct from legacy inventoryStocks for full storefront backward compatibility
@@ -693,6 +833,23 @@ export function registerStage3Routes(app: Express) {
           paymentStatus: 'unpaid',
           paidAt: null,
         });
+
+        if (deliveryMode === 'pickup' && partnerRecord?.partnerTier === 'dgoinks_hub') {
+          const pickupCode = formatHubPickupCode(crypto.randomBytes(4).toString('hex'));
+          await tx.insert(hubPickupRecords).values({
+            id: crypto.randomUUID(),
+            orderId,
+            hubPartnerId: partnerRecord.id,
+            warehouseId: resolvedWarehouseId,
+            pickupCode,
+            qrPayload: buildHubPickupQrPayload({
+              pickupCode,
+              orderNumber,
+              hubCode: partnerRecord.partnerCode,
+            }),
+            status: 'ALLOCATED',
+          });
+        }
       });
 
       await writeAuditLog(db, user?.id ?? null, 'order_created', 'orders', orderId, {

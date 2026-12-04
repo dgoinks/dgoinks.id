@@ -1,4 +1,3 @@
-import { MapPin, Sprout } from 'lucide-react';
 import type { AppRoute } from '../../shared/ecosystem';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
 import { BrandMark } from '../BrandMark';
@@ -271,15 +270,6 @@ export function Footer({ language = 'id', onNavigate }: FooterProps) {
                   {f.locationsLink}
                 </a>
               </li>
-              <li>
-                <a
-                  href="#partnership"
-                  onClick={go('partnership')}
-                  className="inline-block transition-all duration-200 hover:translate-x-1 hover:text-[#28643B]"
-                >
-                  {f.partnershipLink}
-                </a>
-              </li>
             </ul>
           </div>
 
@@ -337,14 +327,6 @@ export function Footer({ language = 'id', onNavigate }: FooterProps) {
               © {new Date().getFullYear()} {f.rightsReserved}
             </p>
             <p>{f.bottomValues}</p>
-          </div>
-
-          <div className="inline-flex items-center gap-2 self-start md:self-auto rounded-[10px] border border-[#BEE09D] bg-[#FFFFFF]/80 backdrop-blur-xs px-3 py-1.5 text-xs text-[#28643B]">
-            <Sprout className="h-3.5 w-3.5 shrink-0 text-[#4F9D45]" aria-hidden="true" />
-            <span className="font-semibold">
-              {language === 'en' ? 'Indonesian Natural Ecosystem' : 'Ekosistem Alami Nusantara'}
-            </span>
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#4F9D45]" aria-hidden="true" />
           </div>
         </div>
       </div>

@@ -235,8 +235,8 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
                 </div>
 
                 <div className="mt-8 border-t border-[#DCE8D0] pt-6 flex flex-wrap gap-3">
-                  <Button variant="primary" onClick={() => onNavigate('partnership')}>
-                    <span>{bi('Pelajari Kemitraan', 'Explore Partnership')}</span>
+                  <Button variant="primary" onClick={() => onNavigate('products')}>
+                    <span>{bi('Jelajahi Katalog Produk', 'Explore Product Catalog')}</span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Button>
                   <Button variant="outline" onClick={() => onNavigate('contact')}>

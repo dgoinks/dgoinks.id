@@ -13,7 +13,6 @@ import { HomePage } from './pages/HomePage';
 import { IngredientsPage } from './pages/IngredientsPage';
 import { LocationsPage } from './pages/LocationsPage';
 import { MemberVerifyPage } from './pages/MemberVerifyPage';
-import { PartnershipPage } from './pages/PartnershipPage';
 import { PortalPage } from './pages/PortalPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
@@ -23,7 +22,6 @@ import type {
   AppRoute,
   AuthenticatedUser,
   FaqRecord,
-  PartnershipTierCode,
   ProductCategoryRecord,
   ProductRecord,
   ProductVariantSummary,
@@ -148,9 +146,6 @@ export default function App() {
   const [hasAdminAccount, setHasAdminAccount] = useState(true);
 
   const [selectedProduct, setSelectedProduct] = useState<ProductRecord | null>(null);
-  const [selectedPartnerTier, setSelectedPartnerTier] = useState<PartnershipTierCode | undefined>(
-    undefined
-  );
   const [cartItems, setCartItems] = useState<CartItem[]>(loadStoredCart);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [postAuthRedirect, setPostAuthRedirect] = useState<AppRoute>('portal');
@@ -354,15 +349,52 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const captureAffiliateRef = () => {
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        const hashRaw = window.location.hash || '';
+        const qIndex = hashRaw.indexOf('?');
+        const hashParams = qIndex >= 0 ? new URLSearchParams(hashRaw.slice(qIndex + 1)) : null;
+        const refCode = (searchParams.get('ref') || hashParams?.get('ref') || '').trim();
+        if (refCode) {
+          window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
+          const pingKey = `dgoinks_aff_ping:${refCode}`;
+          if (!window.sessionStorage.getItem(pingKey)) {
+            window.sessionStorage.setItem(pingKey, '1');
+            fetch('/api/affiliate/click', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({
+                code: refCode,
+                targetPath: window.location.hash || window.location.pathname,
+              }),
+            }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // Ignore URL parsing errors
+      }
+    };
+
+    captureAffiliateRef();
     const onHashChange = () => {
       const parsed = readRouteState();
       setActiveRoute(parsed.route);
       setVerifyToken(parsed.verifyToken);
       setMobileMenuOpen(false);
+      captureAffiliateRef();
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
+
+  useEffect(() => {
+    if (activeRoute === 'partnership' && authUser) {
+      setPortalInitialTab('kemitraan_saya');
+      navigateTo('portal');
+    }
+  }, [activeRoute, authUser, navigateTo]);
 
   const loadPlatformData = useCallback(async () => {
     setCatalogLoading(true);
@@ -857,18 +889,32 @@ export default function App() {
           />
         ) : null}
 
-        {activeRoute === 'partnership' ? (
-          <PartnershipPage
-            initialTier={selectedPartnerTier}
-            authUser={authUser}
+        {activeRoute === 'partnership' && !authUser ? (
+          <AuthPage
+            mode="login"
+            hasAdminAccount={hasAdminAccount}
             dbConfigured={catalogLoading ? true : dbConfigured}
-            dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
-            dbMessage={dbMessage}
+            dbDiagnostics={dbDiagnostics}
+            dbChecking={dbChecking}
+            onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
             onNavigate={(nextRoute) => {
-              if (nextRoute === 'login' || nextRoute === 'register') {
-                setPostAuthRedirect('partnership');
+              if (nextRoute === 'portal') {
+                setPostAuthRedirect('portal');
+                setPortalInitialTab('kemitraan_saya');
+                navigateTo('portal');
+              } else {
+                if (nextRoute === 'login' || nextRoute === 'register') {
+                  setPostAuthRedirect('partnership');
+                }
+                navigateTo(nextRoute);
               }
-              navigateTo(nextRoute);
+            }}
+            onAuthenticated={(user) => {
+              setAuthUser(user);
+              setPortalInitialTab('kemitraan_saya');
+              if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
+                setHasAdminAccount(true);
+              }
             }}
           />
         ) : null}
@@ -893,13 +939,21 @@ export default function App() {
             dbChecking={dbChecking}
             onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
             onNavigate={(nextRoute) => {
-              const target =
-                nextRoute === 'portal' ? postAuthRedirect : nextRoute;
-              if (nextRoute === 'portal') setPostAuthRedirect('portal');
-              navigateTo(target);
+              if (nextRoute === 'portal' && postAuthRedirect === 'partnership') {
+                setPortalInitialTab('kemitraan_saya');
+                setPostAuthRedirect('portal');
+                navigateTo('portal');
+              } else {
+                const target = nextRoute === 'portal' ? postAuthRedirect : nextRoute;
+                if (nextRoute === 'portal') setPostAuthRedirect('portal');
+                navigateTo(target);
+              }
             }}
             onAuthenticated={(user) => {
               setAuthUser(user);
+              if (postAuthRedirect === 'partnership') {
+                setPortalInitialTab('kemitraan_saya');
+              }
               if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
                 setHasAdminAccount(true);
               }

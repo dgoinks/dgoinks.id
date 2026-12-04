@@ -10,6 +10,8 @@ import { EmptyState, ErrorState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
 
 import { formatPackagePaymentStatusLabel } from '../../shared/resellerPackages';
+import { formatHubOperationalStatusLabel } from '../../shared/dgoinksHub';
+import { AdminHubGovernanceDrawer } from './AdminHubGovernanceDrawer';
 
 type NetworkMode = 'partners' | 'distributors' | 'hubs' | 'resellers';
 
@@ -35,12 +37,20 @@ export function AdminPartnersNetworkView({
   const [dateFromFilter, setDateFromFilter] = useState('');
   const [dateToFilter, setDateToFilter] = useState('');
   const [resellerViewTab, setResellerViewTab] = useState<'all' | 'suspended' | 'history'>('all');
+  const [hubViewTab, setHubViewTab] = useState<'list' | 'procurement' | 'corrections' | 'grn'>('list');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [partners, setPartners] = useState<any[]>([]);
   const [applications, setApplications] = useState<any[]>([]);
   const [statusHistory, setStatusHistory] = useState<any[]>([]);
+  const [hubProcurements, setHubProcurements] = useState<any[]>([]);
+  const [hubCorrections, setHubCorrections] = useState<any[]>([]);
+  const [hubGrns, setHubGrns] = useState<any[]>([]);
+  const [hubCourierDraft, setHubCourierDraft] = useState<Record<string, string>>({});
+  const [hubResiDraft, setHubResiDraft] = useState<Record<string, string>>({});
+  const [hubNoteDraft, setHubNoteDraft] = useState<Record<string, string>>({});
+  const [selectedHubPartnerId, setSelectedHubPartnerId] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
@@ -106,6 +116,22 @@ export function AdminPartnersNetworkView({
         setApplications([]);
         setStatusHistory(Array.isArray(json.statusHistory) ? json.statusHistory : []);
       }
+
+      if (mode === 'hubs') {
+        const [poRes, corrRes, grnRes] = await Promise.all([
+          apiFetch('/api/enterprise/hub-procurement', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/hub-corrections', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/hub-goods-receipts', { credentials: 'same-origin' }),
+        ]);
+        const [poJson, corrJson, grnJson] = await Promise.all([
+          poRes.json(),
+          corrRes.json(),
+          grnRes.json(),
+        ]);
+        setHubProcurements(Array.isArray(poJson.items) ? poJson.items : []);
+        setHubCorrections(Array.isArray(corrJson.items) ? corrJson.items : []);
+        setHubGrns(Array.isArray(grnJson.items) ? grnJson.items : []);
+      }
     } catch {
       setError(bi('Tidak dapat terhubung ke layanan administrasi mitra.', 'Unable to reach partner administration endpoint.'));
     } finally {
@@ -132,7 +158,7 @@ export function AdminPartnersNetworkView({
 
   const handleReviewApp = async (
     appId: string,
-    reviewStatus: 'under_review' | 'approved' | 'rejected'
+    reviewStatus: 'under_review' | 'revision_required' | 'approved' | 'rejected'
   ) => {
     setFeedback(null);
     const res = await apiFetch(`/api/admin/applications/${encodeURIComponent(appId)}`, {
@@ -159,7 +185,81 @@ export function AdminPartnersNetworkView({
     }
   };
 
+  const handleHubProcurementAction = async (
+    poId: string,
+    action: 'approve' | 'verify_payment' | 'dispatch' | 'reject'
+  ) => {
+    setFeedback(null);
+    const res = await apiFetch(
+      `/api/enterprise/hub-procurement/${encodeURIComponent(poId)}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          action,
+          courierName: hubCourierDraft[poId] || undefined,
+          trackingNumber: hubResiDraft[poId] || undefined,
+          notes: hubNoteDraft[poId] || undefined,
+        }),
+      }
+    );
+    const json = await res.json();
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'Pengadaan Hub diperbarui.',
+    });
+    if (res.ok) await loadData();
+  };
+
+  const handleHubCorrectionDecision = async (corrId: string, decision: 'approve' | 'reject') => {
+    setFeedback(null);
+    const res = await apiFetch(
+      `/api/enterprise/hub-corrections/${encodeURIComponent(corrId)}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          decision,
+          reviewNotes: hubNoteDraft[corrId] || undefined,
+        }),
+      }
+    );
+    const json = await res.json();
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'Koreksi stok Hub diproses.',
+    });
+    if (res.ok) await loadData();
+  };
+
+  const handleResolveGrnDiscrepancy = async (grnId: string) => {
+    setFeedback(null);
+    const res = await apiFetch(
+      `/api/enterprise/hub-goods-receipts/${encodeURIComponent(grnId)}/resolve-discrepancy`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          resolutionNotes: hubNoteDraft[grnId] || 'Selisih diverifikasi dan diselesaikan admin.',
+        }),
+      }
+    );
+    const json = await res.json();
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'Selisih penerimaan barang diselesaikan.',
+    });
+    if (res.ok) await loadData();
+  };
+
   const openEditDrawer = (p: any) => {
+    if (mode === 'hubs') {
+      setSelectedHubPartnerId(p.id);
+      return;
+    }
     setEditingPartner(p);
     setEditStatus(p.verificationStatus ?? 'approved');
     setEditStatusReason('');
@@ -260,6 +360,30 @@ export function AdminPartnersNetworkView({
           {bi('Total Mitra:', 'Records:')} <span className="font-mono tabular-nums">{partners.length}</span>
         </span>
       </div>
+
+      {mode === 'hubs' ? (
+        <div className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
+          {(
+            [
+              ['list', bi(`Daftar DGOINKS Hub (${partners.length})`, `Hub Directory (${partners.length})`)],
+              ['procurement', bi(`Pengadaan Stok Hub (${hubProcurements.length})`, `Hub Procurement (${hubProcurements.length})`)],
+              ['corrections', bi(`Koreksi Stok Hub (${hubCorrections.length})`, `Stock Corrections (${hubCorrections.length})`)],
+              ['grn', bi(`Selisih Penerimaan / GRN (${hubGrns.filter((g) => g.hasDiscrepancy).length})`, `GRN Discrepancies`)],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setHubViewTab(k)}
+              className={`whitespace-nowrap rounded-[8px] px-3 py-1.5 font-semibold cursor-pointer ${
+                hubViewTab === k ? 'bg-[#DDF2C5] text-[#28643B]' : 'text-[#5A695E]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {mode === 'resellers' ? (
         <div className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
@@ -408,7 +532,160 @@ export function AdminPartnersNetworkView({
         <ErrorState message={error} onRetry={loadData} />
       ) : (
         <>
-          {mode === 'resellers' && resellerViewTab === 'history' ? (
+          {mode === 'hubs' && hubViewTab === 'procurement' ? (
+            <Card padding="lg">
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Antrean Pengadaan Stok DGOINKS Hub', 'DGOINKS Hub Stock Procurement Queue')}
+              </h3>
+              {hubProcurements.length === 0 ? (
+                <p className="mt-3 text-xs text-[#5A695E]">Belum ada pesanan pengadaan stok Hub.</p>
+              ) : (
+                <div className="mt-4 space-y-3 text-xs">
+                  {hubProcurements.map((po) => (
+                    <div key={po.id} className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold text-[#17211B]">{po.poNumber}</span> ·{' '}
+                          <strong>{po.hubName}</strong> ({po.hubCode}) · Sumber: {po.sourceName}
+                        </div>
+                        <StatusBadge
+                          tone={po.status === 'received' || po.status === 'dispatched' ? 'success' : po.status === 'rejected' ? 'error' : 'warning'}
+                          label={`${po.status} · Bayar: ${po.paymentStatus}`}
+                        />
+                      </div>
+                      <p className="text-[#5A695E]">
+                        Total: Rp {Number(po.totalAmount ?? 0).toLocaleString('id-ID')} · Termin: {po.paymentTerms}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={hubCourierDraft[po.id] ?? po.courierName ?? ''}
+                          onChange={(e) => setHubCourierDraft((prev) => ({ ...prev, [po.id]: e.target.value }))}
+                          placeholder="Ekspedisi..."
+                          className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                        />
+                        <input
+                          type="text"
+                          value={hubResiDraft[po.id] ?? po.trackingNumber ?? ''}
+                          onChange={(e) => setHubResiDraft((prev) => ({ ...prev, [po.id]: e.target.value }))}
+                          placeholder="No. Resi..."
+                          className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                        />
+                        {canApprovePartners && po.status !== 'dispatched' && po.status !== 'received' ? (
+                          <>
+                            <Button variant="outline" size="sm" onClick={() => handleHubProcurementAction(po.id, 'approve')}>
+                              Setujui PO
+                            </Button>
+                            {po.paymentStatus !== 'PAID' ? (
+                              <Button variant="outline" size="sm" onClick={() => handleHubProcurementAction(po.id, 'verify_payment')}>
+                                Verifikasi PAID
+                              </Button>
+                            ) : null}
+                            <Button variant="primary" size="sm" onClick={() => handleHubProcurementAction(po.id, 'dispatch')}>
+                              Kirim ke Hub (Dispatch)
+                            </Button>
+                            <Button variant="outline" size="sm" onClick={() => handleHubProcurementAction(po.id, 'reject')}>
+                              Tolak
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ) : mode === 'hubs' && hubViewTab === 'corrections' ? (
+            <Card padding="lg">
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Persetujuan Koreksi Stok & Opname Hub', 'Hub Stock Corrections & Opname Approvals')}
+              </h3>
+              {hubCorrections.length === 0 ? (
+                <p className="mt-3 text-xs text-[#5A695E]">Belum ada pengajuan koreksi stok Hub.</p>
+              ) : (
+                <div className="mt-4 space-y-3 text-xs">
+                  {hubCorrections.map((c) => (
+                    <div key={c.id} className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold">{c.correctionNumber}</span> ·{' '}
+                          <strong>{c.hubName}</strong> · {c.productName} ({c.targetBucket})
+                        </div>
+                        <StatusBadge
+                          tone={c.status === 'approved_applied' ? 'success' : c.status === 'rejected' ? 'error' : 'warning'}
+                          label={`${c.status} (${c.deltaQty >= 0 ? `+${c.deltaQty}` : c.deltaQty})`}
+                        />
+                      </div>
+                      <p className="text-[#5A695E]">Alasan Hub: {c.reason}</p>
+                      {c.status === 'pending_admin' && canApprovePartners ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={hubNoteDraft[c.id] ?? ''}
+                            onChange={(e) => setHubNoteDraft((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                            placeholder="Catatan keputusan Admin..."
+                            className="h-8 flex-1 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                          />
+                          <Button variant="primary" size="sm" onClick={() => handleHubCorrectionDecision(c.id, 'approve')}>
+                            Setujui & Terapkan
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={() => handleHubCorrectionDecision(c.id, 'reject')}>
+                            Tolak
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ) : mode === 'hubs' && hubViewTab === 'grn' ? (
+            <Card padding="lg">
+              <h3 className="font-display text-base font-bold text-[#17211B]">
+                {bi('Penerimaan Barang (GRN) & Selisih Hub', 'Hub Goods Receipts & Discrepancy Resolution')}
+              </h3>
+              {hubGrns.length === 0 ? (
+                <p className="mt-3 text-xs text-[#5A695E]">Belum ada catatan penerimaan barang Hub.</p>
+              ) : (
+                <div className="mt-4 space-y-3 text-xs">
+                  {hubGrns.map((g) => (
+                    <div key={g.id} className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold">{g.receiptNumber}</span> ·{' '}
+                          <strong>{g.hubName}</strong> · Sumber: {g.sourceLabel}
+                        </div>
+                        <StatusBadge
+                          tone={!g.hasDiscrepancy || g.discrepancyStatus === 'resolved' ? 'success' : 'warning'}
+                          label={
+                            g.hasDiscrepancy
+                              ? `Selisih: ${g.discrepancyStatus || 'pending'}`
+                              : 'Sesuai (Tanpa Selisih)'
+                          }
+                        />
+                      </div>
+                      {g.hasDiscrepancy && g.discrepancyStatus !== 'resolved' && canApprovePartners ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={hubNoteDraft[g.id] ?? ''}
+                            onChange={(e) => setHubNoteDraft((prev) => ({ ...prev, [g.id]: e.target.value }))}
+                            placeholder="Catatan tindak lanjut selisih..."
+                            className="h-8 flex-1 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                          />
+                          <Button variant="primary" size="sm" onClick={() => handleResolveGrnDiscrepancy(g.id)}>
+                            Tandai Selisih Selesai
+                          </Button>
+                        </div>
+                      ) : g.resolutionNotes ? (
+                        <p className="text-[#28643B]">Resolusi Admin: {g.resolutionNotes}</p>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ) : mode === 'resellers' && resellerViewTab === 'history' ? (
             <Card padding="lg">
               <h3 className="font-display text-base font-bold text-[#17211B]">
                 {bi('Riwayat Perubahan Status & Penangguhan Reseller', 'Reseller Status & Lifecycle Audit History')}
@@ -525,18 +802,31 @@ export function AdminPartnersNetworkView({
                             )}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            <StatusBadge
-                              tone={
-                                p.verificationStatus === 'approved'
-                                  ? 'success'
-                                  : p.verificationStatus === 'suspended' ||
-                                      p.verificationStatus === 'terminated' ||
-                                      p.verificationStatus === 'rejected'
-                                    ? 'error'
-                                    : 'warning'
-                              }
-                              label={formatVerificationStatus(p.verificationStatus)}
-                            />
+                            {mode === 'hubs' && p.hubOperationalStatus ? (
+                              <StatusBadge
+                                tone={
+                                  p.hubOperationalStatus === 'ACTIVE'
+                                    ? 'success'
+                                    : ['SUSPENDED', 'TERMINATED'].includes(p.hubOperationalStatus)
+                                      ? 'error'
+                                      : 'warning'
+                                }
+                                label={formatHubOperationalStatusLabel(p.hubOperationalStatus, language)}
+                              />
+                            ) : (
+                              <StatusBadge
+                                tone={
+                                  p.verificationStatus === 'approved'
+                                    ? 'success'
+                                    : p.verificationStatus === 'suspended' ||
+                                        p.verificationStatus === 'terminated' ||
+                                        p.verificationStatus === 'rejected'
+                                      ? 'error'
+                                      : 'warning'
+                                }
+                                label={formatVerificationStatus(p.verificationStatus)}
+                              />
+                            )}
                           </td>
                           <td className="px-4 py-3 text-xs text-[#5A695E]">
                             {mode === 'partners' ? (
@@ -559,7 +849,7 @@ export function AdminPartnersNetworkView({
                           </td>
                           <td className="px-4 py-3 text-right">
                             <Button variant="outline" size="sm" onClick={() => openEditDrawer(p)}>
-                              {bi('Atur', 'Configure')}
+                              {mode === 'hubs' ? bi('Kelola Hub', 'Manage Hub') : bi('Atur', 'Configure')}
                             </Button>
                           </td>
                         </tr>
@@ -638,7 +928,7 @@ export function AdminPartnersNetworkView({
                             <Button
                               variant="outline"
                               size="sm"
-                              onClick={() => handleReviewApp(app.id, 'revision_required' as 'approved')}
+                              onClick={() => handleReviewApp(app.id, 'revision_required')}
                             >
                               {bi('Minta Revisi', 'Revision')}
                             </Button>
@@ -793,6 +1083,18 @@ export function AdminPartnersNetworkView({
             </div>
           </div>
         </div>
+      ) : null}
+
+      {selectedHubPartnerId ? (
+        <AdminHubGovernanceDrawer
+          partnerId={selectedHubPartnerId}
+          canManage={canApprovePartners}
+          onClose={() => setSelectedHubPartnerId(null)}
+          onChanged={async () => {
+            await loadData();
+            await onPublicDataChanged();
+          }}
+        />
       ) : null}
     </div>
   );

@@ -5,6 +5,7 @@ import {
   Building2,
   ClipboardCheck,
   Coins,
+  Handshake,
   Heart,
   LayoutDashboard,
   LogOut,
@@ -29,11 +30,13 @@ import {
 } from '../shared/ecosystem';
 import { hasOperationalCapability } from '../shared/operations';
 import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
+import { resolveUserAvailableWorkspaces } from '../shared/unifiedPartnership';
 import { NotificationCenterView } from '../components/notifications/NotificationCenterView';
 import { AdminApplicationsPanel } from '../components/portal/AdminApplicationsPanel';
 import { AdminGovernancePanel } from '../components/portal/AdminGovernancePanel';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
 import { FulfillmentOrdersPanel } from '../components/portal/FulfillmentOrdersPanel';
+import { KemitraanSayaPanel } from '../components/portal/KemitraanSayaPanel';
 import { MemberOrdersPanel } from '../components/portal/MemberOrdersPanel';
 import { MemberOverviewPanel } from '../components/portal/MemberOverviewPanel';
 import { MemberWishlistPanel } from '../components/portal/MemberWishlistPanel';
@@ -54,6 +57,7 @@ import { apiFetch, clearClientSessionToken } from '../utils/sessionClient';
 
 type PortalTab =
   | 'overview'
+  | 'kemitraan_saya'
   | 'notifications'
   | 'operations_dashboard'
   | 'role_workspace'
@@ -144,25 +148,54 @@ export function PortalPage({
     user?.partnerProfile?.partnerTier === 'reseller' &&
     user?.partnerProfile?.verificationStatus === 'approved';
 
+  const isHubPartnerAccount =
+    user?.partnerProfile?.partnerTier === 'dgoinks_hub' &&
+    ['approved', 'suspended', 'terminated'].includes(user?.partnerProfile?.verificationStatus ?? '');
+
+  const availableWorkspaces = user
+    ? resolveUserAvailableWorkspaces({
+        roleCode: user.roleCode,
+        secondaryRoles: user.secondaryRoles,
+        partnerTierMemberships: user.partnerTierMemberships,
+        legacyPartnerProfile: user.partnerProfile,
+      })
+    : [];
+  const defaultWorkspaceRole =
+    availableWorkspaces.find((w) => w.roleCode !== 'customer_member')?.roleCode ?? 'customer_member';
+  const [activeWorkspaceRole, setActiveWorkspaceRole] = useState<string>(defaultWorkspaceRole);
+
+  useEffect(() => {
+    if (availableWorkspaces.length > 0 && !availableWorkspaces.some((w) => w.roleCode === activeWorkspaceRole)) {
+      setActiveWorkspaceRole(defaultWorkspaceRole);
+    }
+  }, [availableWorkspaces.length, defaultWorkspaceRole, activeWorkspaceRole]);
+
   const [activeTab, setActiveTab] = useState<PortalTab>(
-    initialTab === 'notifications'
-      ? 'notifications'
-      : isStaffOps
-        ? 'operations_dashboard'
-        : isApprovedReseller
-          ? 'role_workspace'
-          : 'overview'
+    initialTab === 'kemitraan_saya'
+      ? 'kemitraan_saya'
+      : initialTab === 'notifications'
+        ? 'notifications'
+        : isStaffOps
+          ? 'operations_dashboard'
+          : isApprovedReseller || isHubPartnerAccount || defaultWorkspaceRole !== 'customer_member'
+            ? 'role_workspace'
+            : 'overview'
   );
 
   useEffect(() => {
-    if (initialTab === 'notifications') {
+    if (initialTab === 'kemitraan_saya') {
+      setActiveTab('kemitraan_saya');
+    } else if (initialTab === 'notifications') {
       setActiveTab('notifications');
     } else if (isStaffOps && activeTab === 'overview') {
       setActiveTab('operations_dashboard');
-    } else if (isApprovedReseller && activeTab === 'overview') {
+    } else if (
+      (isApprovedReseller || isHubPartnerAccount || defaultWorkspaceRole !== 'customer_member') &&
+      activeTab === 'overview'
+    ) {
       setActiveTab('role_workspace');
     }
-  }, [initialTab, isStaffOps, isApprovedReseller]);
+  }, [initialTab, isStaffOps, isApprovedReseller, isHubPartnerAccount, defaultWorkspaceRole]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addresses, setAddresses] = useState<AddressRecord[]>([]);
@@ -245,6 +278,12 @@ export function PortalPage({
         visible: true,
       },
       {
+        id: 'kemitraan_saya',
+        label: bi('Kemitraan Saya', 'My Partnerships'),
+        Icon: Handshake,
+        visible: !isStaffOps,
+      },
+      {
         id: 'notifications',
         label:
           unreadNotifCount > 0
@@ -285,9 +324,11 @@ export function PortalPage({
       },
       {
         id: 'role_workspace',
-        label: isVerifiedPartner
-          ? bi('Ruang Kerja Mitra', 'Partner Workspace')
-          : bi('Ruang Kerja Member', 'Member Workspace'),
+        label: isHubPartnerAccount
+          ? bi('Workspace DGOINKS Hub', 'DGOINKS Hub Workspace')
+          : isVerifiedPartner
+            ? bi('Ruang Kerja Mitra', 'Partner Workspace')
+            : bi('Ruang Kerja Member', 'Member Workspace'),
         Icon: Briefcase,
         visible: !isStaffOps,
       },
@@ -331,7 +372,8 @@ export function PortalPage({
         visible:
           !isStaffOps &&
           isVerifiedPartner &&
-          user.partnerProfile?.partnerTier !== 'reseller',
+          user.partnerProfile?.partnerTier !== 'reseller' &&
+          user.partnerProfile?.partnerTier !== 'dgoinks_hub',
       },
       {
         id: 'admin_applications',
@@ -439,6 +481,37 @@ export function PortalPage({
           </div>
         ) : null}
 
+        {/* Multi-Role Workspace Switcher when user holds multiple active roles on one account */}
+        {!isStaffOps && availableWorkspaces.length > 1 ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#DCE8D0] bg-[#FFFFFF] px-4 py-2.5 no-print">
+            <span className="text-xs font-semibold text-[#28643B]">
+              {bi('Ganti Ruang Kerja Peran (1 Akun):', 'Switch Active Role Workspace (Single Account):')}
+            </span>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={bi('Pilihan peran aktif', 'Active role workspaces')}>
+              {availableWorkspaces.map((ws) => {
+                const isSelected = activeWorkspaceRole === ws.roleCode && currentTab === 'role_workspace';
+                return (
+                  <button
+                    key={ws.roleCode}
+                    type="button"
+                    onClick={() => {
+                      setActiveWorkspaceRole(ws.roleCode);
+                      setActiveTab('role_workspace');
+                    }}
+                    className={`rounded-[9px] px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#28643B] text-[#FAFFF4]'
+                        : 'border border-[#DCE8D0] bg-[#FAFFF4] text-[#17211B] hover:bg-[#DDF2C5]'
+                    }`}
+                  >
+                    {language === 'id' ? ws.labelId : ws.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {/* Workspace Sidebar + Content Area */}
         <div className="mt-6 grid gap-6 lg:grid-cols-12">
           <aside className="min-w-0 lg:col-span-3 no-print">
@@ -484,6 +557,18 @@ export function PortalPage({
                     onUserUpdated={onUserUpdated}
                     onNavigate={onNavigate}
                     onVerifyNavigate={onVerifyNavigate}
+                    onSwitchToPartnership={() => setActiveTab('kemitraan_saya')}
+                  />
+                ) : null}
+
+                {currentTab === 'kemitraan_saya' ? (
+                  <KemitraanSayaPanel
+                    user={user}
+                    onRefreshAccount={handlePublicRefresh}
+                    onSwitchWorkspace={(rc) => {
+                      setActiveWorkspaceRole(rc);
+                      setActiveTab('role_workspace');
+                    }}
                   />
                 ) : null}
 
@@ -537,6 +622,7 @@ export function PortalPage({
                 {currentTab === 'role_workspace' ? (
                   <RoleDashboardView
                     user={user}
+                    activeWorkspaceRole={activeWorkspaceRole}
                     applications={myApplications}
                     partnerInventory={partnerInventory}
                     onNavigate={onNavigate}

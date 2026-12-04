@@ -14,7 +14,8 @@
     "db:inspect": "tsx src/db/inspect.ts",
     "db:sync": "tsx src/db/sync.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "db:reset-superadmin": "tsx src/db/resetSuperAdminPassword.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

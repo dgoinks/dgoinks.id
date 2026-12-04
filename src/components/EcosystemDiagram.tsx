@@ -1,7 +1,6 @@
 import { ArrowRight, Building2, Factory, Handshake, ShoppingBag, Store, Truck } from 'lucide-react';
 import type { AppRoute } from '../shared/ecosystem';
 import { getSiteTranslations, type LanguageCode } from '../shared/i18n';
-import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 
 interface EcosystemDiagramProps {
@@ -17,7 +16,7 @@ const STEP_STYLE = [
   { accentBg: 'bg-[#A8D92F]/45', accentText: 'text-[#17211B]', Icon: ShoppingBag },
 ];
 
-export function EcosystemDiagram({ language = 'en', onNavigate }: EcosystemDiagramProps) {
+export function EcosystemDiagram({ language = 'en' }: EcosystemDiagramProps) {
   const ed = getSiteTranslations(language).ecosystemDiagram;
 
   return (
@@ -75,16 +74,6 @@ export function EcosystemDiagram({ language = 'en', onNavigate }: EcosystemDiagr
               </p>
             </div>
           </div>
-          {onNavigate ? (
-            <Button
-              variant="deep"
-              size="sm"
-              className="shrink-0"
-              onClick={() => onNavigate('partnership')}
-            >
-              <span>{ed.compareRolesButton}</span>
-            </Button>
-          ) : null}
         </div>
       </Card>
     </div>

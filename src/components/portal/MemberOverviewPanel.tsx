@@ -28,6 +28,7 @@ interface MemberOverviewPanelProps {
   onUserUpdated: (user: AuthenticatedUser) => void;
   onNavigate: (route: AppRoute) => void;
   onVerifyNavigate?: (verificationToken: string) => void;
+  onSwitchToPartnership?: () => void;
 }
 
 export function MemberOverviewPanel({
@@ -38,6 +39,7 @@ export function MemberOverviewPanel({
   onUserUpdated,
   onNavigate,
   onVerifyNavigate,
+  onSwitchToPartnership,
 }: MemberOverviewPanelProps) {
   const { language, bi } = useLocalizedCopy();
   const [fullName, setFullName] = useState(user.fullName);
@@ -733,12 +735,20 @@ export function MemberOverviewPanel({
           </div>
           <div className="flex flex-wrap gap-2">
             {user.roleCode === 'customer_member' ? (
-              <Button variant="primary" size="sm" onClick={() => onNavigate('partnership')}>
-                {bi('Daftar Menjadi Reseller', 'Register as Reseller')}
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => (onSwitchToPartnership ? onSwitchToPartnership() : onNavigate('portal'))}
+              >
+                {bi('Daftar Menjadi Affiliate Reseller', 'Apply for Affiliate Reseller')}
               </Button>
             ) : null}
-            <Button variant="outline" size="sm" onClick={() => onNavigate('partnership')}>
-              {bi('Ajukan Kemitraan Baru', 'Submit New Application')}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => (onSwitchToPartnership ? onSwitchToPartnership() : onNavigate('portal'))}
+            >
+              {bi('Buka Kemitraan Saya', 'Open My Partnerships')}
             </Button>
           </div>
         </div>

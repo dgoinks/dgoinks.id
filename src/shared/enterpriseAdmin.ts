@@ -5,6 +5,7 @@ export const ENTERPRISE_MODULES = [
   'users',
   'customers',
   'partners',
+  'partnership_management',
   'distributors',
   'hubs',
   'resellers',
@@ -62,6 +63,7 @@ export interface ModuleDefinition {
   label: string;
   group:
     | 'DASHBOARD'
+    | 'PARTNERSHIP MANAGEMENT'
     | 'GENERAL MANAGEMENT'
     | 'PRODUCT & OPERATIONS'
     | 'FINANCE & PERFORMANCE'
@@ -104,8 +106,16 @@ export const ENTERPRISE_MODULE_DEFINITIONS: ModuleDefinition[] = [
     key: 'partners',
     label: 'Partners',
     group: 'GENERAL MANAGEMENT',
-    description: 'Unified partner applications, review lifecycle, and approval history.',
+    description: 'Approved partner directory, status lifecycle, and history.',
     actions: ['view', 'update', 'approve', 'reject', 'manage'],
+  },
+  {
+    key: 'partnership_management',
+    label: 'Partnership Management',
+    group: 'PARTNERSHIP MANAGEMENT',
+    description:
+      'Centralized application verification, Rp50.000 Affiliate payment approval, partner activation, and audit trail across all tiers.',
+    actions: ['view', 'create', 'update', 'approve', 'reject', 'export', 'manage'],
   },
   {
     key: 'distributors',
@@ -288,6 +298,19 @@ export interface EnterpriseNavItem {
 export const ENTERPRISE_SIDEBAR_ITEMS: EnterpriseNavItem[] = [
   { id: 'overview', label: 'Overview', group: 'DASHBOARD', moduleKey: 'dashboard' },
   { id: 'bi_analytics', label: 'Business Intelligence', group: 'DASHBOARD', moduleKey: 'bi_analytics' },
+  { id: 'pm_all', label: 'All Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_resellers', label: 'Affiliate Reseller Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_hubs', label: 'Hub Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_distributors', label: 'Distributor Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_suppliers', label: 'Supplier Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_pending', label: 'Pending Review', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_revisions', label: 'Revision Requests', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_approved', label: 'Approved Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_rejected', label: 'Rejected Applications', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_payments', label: 'Payment Verification', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_activation', label: 'Partner Activation', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_history', label: 'Partner History', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
+  { id: 'pm_audit_logs', label: 'Audit Logs', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'partnership_management' },
   { id: 'users', label: 'Users', group: 'GENERAL MANAGEMENT', moduleKey: 'users' },
   { id: 'customers', label: 'Customers', group: 'GENERAL MANAGEMENT', moduleKey: 'customers' },
   { id: 'partners', label: 'Partners', group: 'GENERAL MANAGEMENT', moduleKey: 'partners' },
@@ -455,6 +478,9 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'reseller_packages', actionKey: 'view' },
       { moduleKey: 'reseller_packages', actionKey: 'approve' },
       { moduleKey: 'reseller_packages', actionKey: 'export' },
+      { moduleKey: 'partnership_management', actionKey: 'view' },
+      { moduleKey: 'partnership_management', actionKey: 'approve' },
+      { moduleKey: 'partnership_management', actionKey: 'export' },
       { moduleKey: 'finance', actionKey: 'view' },
       { moduleKey: 'finance', actionKey: 'create' },
       { moduleKey: 'finance', actionKey: 'update' },
@@ -509,6 +535,7 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'reports', actionKey: 'export' },
       { moduleKey: 'customers', actionKey: 'view' },
       { moduleKey: 'partners', actionKey: 'view' },
+      { moduleKey: 'partnership_management', actionKey: 'view' },
       { moduleKey: 'distributors', actionKey: 'view' },
       { moduleKey: 'hubs', actionKey: 'view' },
       { moduleKey: 'resellers', actionKey: 'view' },
@@ -1000,6 +1027,8 @@ export function formatSidebarGroupLabel(group: string, lang: 'id' | 'en' = 'id')
   switch (group) {
     case 'DASHBOARD':
       return 'DASBOR';
+    case 'PARTNERSHIP MANAGEMENT':
+      return 'MANAJEMEN KEMITRAAN';
     case 'GENERAL MANAGEMENT':
       return 'MANAJEMEN UMUM';
     case 'PRODUCT & OPERATIONS':
@@ -1021,6 +1050,7 @@ export function formatModuleLabel(
   if (lang === 'en') {
     const mapEn: Record<string, string> = {
       bi_analytics: 'Business Intelligence',
+      partnership_management: 'Partnership Management',
       reconciliation: 'Financial Reconciliation',
       commissions: 'Commission Management',
       partner_wallet: 'Partner Wallets',
@@ -1035,6 +1065,20 @@ export function formatModuleLabel(
     overview: 'Ringkasan Eksekutif',
     dashboard: 'Ringkasan Eksekutif',
     bi_analytics: 'Business Intelligence',
+    partnership_management: 'Manajemen Kemitraan',
+    pm_all: 'Semua Pengajuan',
+    pm_resellers: 'Pengajuan Affiliate Reseller',
+    pm_hubs: 'Pengajuan DGOINKS Hub',
+    pm_distributors: 'Pengajuan Distributor',
+    pm_suppliers: 'Pengajuan Supplier',
+    pm_pending: 'Menunggu Tinjauan',
+    pm_revisions: 'Permintaan Revisi',
+    pm_approved: 'Pengajuan Disetujui',
+    pm_rejected: 'Pengajuan Ditolak',
+    pm_payments: 'Verifikasi Pembayaran',
+    pm_activation: 'Aktivasi Mitra',
+    pm_history: 'Riwayat Mitra',
+    pm_audit_logs: 'Log Audit Kemitraan',
     users: 'Pengguna',
     customers: 'Pelanggan',
     partners: 'Mitra',
@@ -1077,6 +1121,7 @@ export function formatModuleDescription(
   const mapId: Record<string, string> = {
     dashboard: '17 KPI eksekutif terverifikasi, analitik penjualan, dan peringatan prioritas.',
     bi_analytics: 'Analitik Pelanggan, Mitra, Penjualan, Produk, Persediaan, serta Komisi & Dompet Mitra berbasis database.',
+    partnership_management: 'Verifikasi pengajuan kemitraan terpadu, pembayaran biaya daftar Rp50.000 Affiliate Reseller, aktivasi peran ganda, dan jejak audit.',
     users: 'Direktori akun terpusat, aktivasi, penangguhan, dan pengaturan peran yang diizinkan.',
     customers: 'Profil pelanggan terdaftar, pencarian ID Member, atribusi referral, dan riwayat pesanan.',
     partners: 'Pengajuan kemitraan terpadu, proses peninjauan, dan riwayat persetujuan.',

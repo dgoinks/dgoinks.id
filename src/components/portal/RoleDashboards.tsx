@@ -1,10 +1,8 @@
 import {
   Building2,
   ClipboardCheck,
-  MapPin,
   Package,
   Store,
-  Truck,
   Users,
 } from 'lucide-react';
 import {
@@ -23,47 +21,66 @@ import { useLocalizedCopy } from '../../utils/languageContext';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { StatusBadge } from '../ui/StatusBadge';
-import { ResellerHybridWorkspace } from './ResellerHybridWorkspace';
+import { AffiliateResellerWorkspace } from './AffiliateResellerWorkspace';
+import { DgoinksHubWorkspace } from './DgoinksHubWorkspace';
+import { SupplierWorkspace } from './SupplierWorkspace';
 
 interface RoleDashboardsProps {
   user: AuthenticatedUser;
+  activeWorkspaceRole?: string;
   applications: PartnerApplicationRecord[];
   partnerInventory: InventoryStockRecord[];
   onNavigate: (route: AppRoute) => void;
   onUserUpdated?: (user: AuthenticatedUser) => void;
   onPublicDataChanged?: () => Promise<void>;
   onSwitchPortalTab: (
-    tab: 'overview' | 'orders' | 'partner_directory' | 'fulfillment'
+    tab: 'overview' | 'orders' | 'partner_directory' | 'fulfillment' | 'kemitraan_saya' | 'notifications'
   ) => void;
 }
 
 export function RoleDashboardView({
   user,
+  activeWorkspaceRole,
   applications,
   partnerInventory,
   onNavigate,
-  onUserUpdated,
   onPublicDataChanged,
   onSwitchPortalTab,
 }: RoleDashboardsProps) {
   const { language, bi } = useLocalizedCopy();
 
-  const dashboardKind = resolveActivePartnerDashboardKind(
-    user.roleCode,
-    user.partnerProfile?.verificationStatus
-  );
+  const resolvedKind = activeWorkspaceRole
+    ? activeWorkspaceRole
+    : resolveActivePartnerDashboardKind(user.roleCode, user.partnerProfile?.verificationStatus);
 
   const latestApp = applications[0] ?? null;
 
-  if (dashboardKind === 'reseller') {
+  if (resolvedKind === 'reseller') {
     return (
-      <ResellerHybridWorkspace
+      <AffiliateResellerWorkspace
+        user={user}
+        onOpenNotificationsTab={() => onSwitchPortalTab('notifications')}
+      />
+    );
+  }
+
+  if (
+    resolvedKind === 'dgoinks_hub' ||
+    (!activeWorkspaceRole &&
+      user.partnerProfile?.partnerTier === 'dgoinks_hub' &&
+      ['approved', 'suspended', 'terminated'].includes(user.partnerProfile?.verificationStatus ?? ''))
+  ) {
+    return (
+      <DgoinksHubWorkspace
         user={user}
         onNavigate={onNavigate}
-        onUserUpdated={onUserUpdated}
         onPublicDataChanged={onPublicDataChanged}
       />
     );
+  }
+
+  if (resolvedKind === 'supplier') {
+    return <SupplierWorkspace user={user} />;
   }
 
   const totalPartnerStock = partnerInventory.reduce(
@@ -71,92 +88,20 @@ export function RoleDashboardView({
     0
   );
 
-  if (dashboardKind === 'dgoinks_hub') {
-    return (
-      <div className="space-y-6" data-testid="dashboard-hub">
-        <Card padding="lg">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold text-[#1E7A74]">
-                {bi('Ruang Kerja DGOINKS Hub', 'DGOINKS Hub Workspace')} · {user.memberId}
-              </p>
-              <h2 className="mt-1 font-display text-2xl font-bold text-[#17211B]">
-                {user.partnerProfile?.businessName}
-              </h2>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi('Kode Hub:', 'Hub Code:')}{' '}
-                <span className="font-mono font-semibold text-[#1E7A74]">
-                  {user.partnerProfile?.partnerCode}
-                </span>
-                {' · '}
-                {user.partnerProfile?.cityProvince}
-                {user.partnerProfile?.operatingHours
-                  ? ` · ${user.partnerProfile.operatingHours}`
-                  : ''}
-              </p>
-            </div>
-            <StatusBadge tone="success" label={bi('DGOINKS Hub Disetujui', 'Approved DGOINKS Hub')} />
-          </div>
+  if (resolvedKind === 'distributor') {
+    const distCode =
+      user.partnerTierMemberships?.find((m) => m.partnerTier === 'distributor')?.partnerCode ??
+      user.partnerProfile?.partnerCode ??
+      '-';
+    const distName =
+      user.partnerTierMemberships?.find((m) => m.partnerTier === 'distributor')?.businessName ??
+      user.partnerProfile?.businessName ??
+      user.fullName;
+    const distCity =
+      user.partnerTierMemberships?.find((m) => m.partnerTier === 'distributor')?.cityProvince ??
+      user.partnerProfile?.cityProvince ??
+      '-';
 
-          <div className="mt-6 grid gap-4 sm:grid-cols-3">
-            <div className="rounded-[14px] border border-[#CDECE9] bg-[#F2FBFB] p-4">
-              <p className="text-xs text-[#1E7A74]">
-                {bi('Direktori Pengambilan Publik', 'Public Pickup Directory')}
-              </p>
-              <p className="mt-1 font-display text-lg font-bold text-[#17211B]">
-                {user.partnerProfile?.isPublicListed
-                  ? bi('Tampil Publik', 'Listed Publicly')
-                  : bi('Privat', 'Private')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi(
-                  'Tampil di Pencari Hub & Mitra saat diaktifkan.',
-                  'Visible on Hub & Partner Locator when listed.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">
-                {bi('Stok Tersedia di Hub', 'Hub Inventory on Hand')}
-              </p>
-              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#28643B]">
-                {totalPartnerStock} {bi('unit', 'units')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {partnerInventory.length} {bi('SKU terlacak', 'tracked SKUs')}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">{bi('Peran Hub', 'Hub Role')}</p>
-              <p className="mt-1 font-display text-lg font-bold text-[#17211B]">
-                {bi('Pemenuhan Lokal', 'Local Fulfillment')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi('Mendukung pesanan lokal & reseller', 'Supports local orders & resellers')}
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-6 flex flex-wrap gap-3">
-            <Button variant="primary" size="sm" onClick={() => onSwitchPortalTab('fulfillment')}>
-              <Truck className="h-4 w-4" aria-hidden="true" />
-              <span>{bi('Buka Antrean Pemenuhan Hub', 'Open Hub Fulfillment Queue')}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onSwitchPortalTab('partner_directory')}
-            >
-              <MapPin className="h-4 w-4" aria-hidden="true" />
-              <span>{bi('Lokasi & Stok Hub', 'Locator & Hub Stock')}</span>
-            </Button>
-          </div>
-        </Card>
-      </div>
-    );
-  }
-
-  if (dashboardKind === 'distributor') {
     return (
       <div className="space-y-6" data-testid="dashboard-distributor">
         <Card padding="lg">
@@ -166,15 +111,15 @@ export function RoleDashboardView({
                 {bi('Ruang Kerja Distributor Regional', 'Regional Distributor Workspace')} · {user.memberId}
               </p>
               <h2 className="mt-1 font-display text-2xl font-bold text-[#17211B]">
-                {user.partnerProfile?.businessName}
+                {distName}
               </h2>
               <p className="mt-1 text-xs text-[#5A695E]">
                 {bi('Kode Distributor:', 'Distributor Code:')}{' '}
                 <span className="font-mono font-semibold text-[#2D5AB8]">
-                  {user.partnerProfile?.partnerCode}
+                  {distCode}
                 </span>
                 {' · '}
-                {bi('Cakupan:', 'Coverage:')} {user.partnerProfile?.cityProvince}
+                {bi('Cakupan:', 'Coverage:')} {distCity}
               </p>
             </div>
             <StatusBadge tone="info" label={bi('Distributor Disetujui', 'Approved Distributor')} />
@@ -237,75 +182,28 @@ export function RoleDashboardView({
     );
   }
 
-  if (dashboardKind === 'strategic_partner') {
+  if (resolvedKind === 'strategic_partner') {
     return (
       <div className="space-y-6" data-testid="dashboard-strategic">
         <Card padding="lg">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="text-xs font-semibold text-[#5C3A92]">
-                {bi('Ruang Kerja Institusional & Strategis', 'Institutional & Strategic Workspace')} · {user.memberId}
+                {bi('Ruang Kerja Institusional (Arsip)', 'Institutional Workspace (Legacy)')} · {user.memberId}
               </p>
               <h2 className="mt-1 font-display text-2xl font-bold text-[#17211B]">
                 {user.partnerProfile?.businessName}
               </h2>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi('Kode Mitra:', 'Partner Code:')}{' '}
-                <span className="font-mono font-semibold text-[#5C3A92]">
-                  {user.partnerProfile?.partnerCode}
-                </span>
-                {' · '}
-                {user.partnerProfile?.cityProvince}
-              </p>
             </div>
             <StatusBadge
               tone="neutral"
-              label={bi('Mitra Strategis Disetujui', 'Approved Strategic Partner')}
+              label={bi('Mitra Historis Disetujui', 'Approved Legacy Partner')}
             />
           </div>
-
-          <div className="mt-6 grid gap-4 sm:grid-cols-3">
-            <div className="rounded-[14px] border border-[#E1D4F7] bg-[#F8F5FD] p-4">
-              <p className="text-xs text-[#5C3A92]">{bi('Tingkat Kolaborasi', 'Collaboration Tier')}</p>
-              <p className="mt-1 font-display text-lg font-bold text-[#17211B]">
-                {bi('Mitra Institusional', 'Institutional Partner')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi(
-                  'Penyelarasan langsung dengan manajemen PT AINK JAYA SEJAHTERA.',
-                  'Direct alignment with PT AINK JAYA SEJAHTERA management.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">
-                {bi('Stok Kolaborasi Terlacak', 'Tracked Collaboration Stock')}
-              </p>
-              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#5C3A92]">
-                {totalPartnerStock} {bi('unit', 'units')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {partnerInventory.length} {bi('SKU terhubung', 'linked SKUs')}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4">
-              <p className="text-xs text-[#5A695E]">{bi('Pertanyaan Langsung', 'Direct Inquiries')}</p>
-              <p className="mt-1 font-display text-lg font-bold text-[#17211B]">
-                {bi('Meja Prioritas', 'Priority Desk')}
-              </p>
-              <p className="mt-1 text-xs text-[#5A695E]">
-                {bi('Pasokan korporat & pengembangan bersama', 'Corporate supply & co-development')}
-              </p>
-            </div>
-          </div>
-
           <div className="mt-6 flex flex-wrap gap-3">
             <Button variant="primary" size="sm" onClick={() => onSwitchPortalTab('orders')}>
               <Building2 className="h-4 w-4" aria-hidden="true" />
               <span>{bi('Pesanan Institusional', 'Institutional Orders')}</span>
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => onNavigate('contact')}>
-              <span>{bi('Hubungi Meja Manajemen', 'Contact Management Desk')}</span>
             </Button>
           </div>
         </Card>
@@ -327,8 +225,8 @@ export function RoleDashboardView({
             </h2>
             <p className="mt-1 text-xs text-[#5A695E]">
               {bi(
-                'Akun dasar terdaftar · Peran kemitraan hanya aktif setelah persetujuan administratif.',
-                'Registered baseline account · Partner roles activate only upon administrative approval.'
+                'Akun dasar terdaftar · Peran kemitraan hanya aktif setelah persetujuan administratif di Kemitraan Saya.',
+                'Registered baseline account · Partner roles activate only upon administrative approval in My Partnerships.'
               )}
             </p>
           </div>
@@ -352,8 +250,8 @@ export function RoleDashboardView({
               {latestApp
                 ? `${bi('Kategori:', 'Tier:')} ${formatPartnerTierLabel(latestApp.partnershipTier, language)}`
                 : bi(
-                    'Ajukan kapan saja untuk peninjauan Reseller, Hub, atau Distributor.',
-                    'Apply anytime for Reseller, Hub, or Distributor review.'
+                    'Ajukan Affiliate Reseller, Hub, Distributor, atau Supplier di Kemitraan Saya.',
+                    'Apply for Affiliate Reseller, Hub, Distributor, or Supplier in My Partnerships.'
                   )}
             </p>
           </div>
@@ -386,9 +284,9 @@ export function RoleDashboardView({
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
-          <Button variant="primary" size="sm" onClick={() => onNavigate('partnership')}>
+          <Button variant="primary" size="sm" onClick={() => onSwitchPortalTab('kemitraan_saya')}>
             <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Daftar Menjadi Reseller', 'Register as Reseller')}</span>
+            <span>{bi('Buka Kemitraan Saya', 'Open My Partnerships')}</span>
           </Button>
           <Button variant="outline" size="sm" onClick={() => onNavigate('products')}>
             <Store className="h-4 w-4" aria-hidden="true" />

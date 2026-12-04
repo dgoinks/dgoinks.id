@@ -28,6 +28,10 @@ import {
   formatPackagePaymentStatusLabel,
   formatPartnershipLifecycleLabel,
 } from '../shared/resellerPackages';
+import {
+  HUB_OPERATIONAL_STATUSES,
+  formatHubOperationalStatusLabel,
+} from '../shared/dgoinksHub';
 import { PartnershipCard } from '../components/PartnershipCard';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -57,17 +61,41 @@ export function PartnershipPage({
   const { language, bi } = useLocalizedCopy();
   const formRef = useRef<HTMLDivElement | null>(null);
   const packageFlowRef = useRef<HTMLDivElement | null>(null);
+  const hubFlowRef = useRef<HTMLDivElement | null>(null);
 
   const localizedTiers = useMemo(() => getLocalizedPartnershipTiers(language), [language]);
   const nonResellerTierOptions = useMemo(
     () =>
       localizedTiers
-        .filter((t) => t.code !== 'reseller')
+        .filter((t) => t.code !== 'reseller' && t.code !== 'dgoinks_hub')
         .map((t) => ({
           value: t.code,
           label: `${t.title} — ${t.subtitle}`,
         })),
     [localizedTiers]
+  );
+
+  // DGOINKS Hub Single-Account Application State
+  const [hubStatusData, setHubStatusData] = useState<any | null>(null);
+  const [hubOwnerName, setHubOwnerName] = useState(authUser?.fullName ?? '');
+  const [hubName, setHubName] = useState('');
+  const [hubStreetAddress, setHubStreetAddress] = useState('');
+  const [hubCityProvince, setHubCityProvince] = useState(
+    authUser?.customerProfile?.preferredCity ?? ''
+  );
+  const [hubDistrict, setHubDistrict] = useState('');
+  const [hubPostalCode, setHubPostalCode] = useState('');
+  const [hubOperationalPhone, setHubOperationalPhone] = useState(authUser?.phoneWhatsapp ?? '');
+  const [hubEmail, setHubEmail] = useState(authUser?.email ?? '');
+  const [hubOperatingHours, setHubOperatingHours] = useState('Senin - Sabtu 08:30 - 17:00 WIB');
+  const [hubServiceArea, setHubServiceArea] = useState('');
+  const [hubStorageCapacityNote, setHubStorageCapacityNote] = useState('');
+  const [hubDocRefsText, setHubDocRefsText] = useState('KTP Penanggung Jawab, Foto Lokasi Hub');
+  const [hubBusinessSummary, setHubBusinessSummary] = useState('');
+  const [hubAcceptTerms, setHubAcceptTerms] = useState(false);
+  const [hubSubmitting, setHubSubmitting] = useState(false);
+  const [hubFeedback, setHubFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
   );
 
   // Purchasable Reseller Packages (from Turso; only valid HPP + SKU + stock)
@@ -168,6 +196,47 @@ export function PartnershipPage({
     }
   }, [authUser]);
 
+  const loadHubStatus = useCallback(async () => {
+    if (!authUser) {
+      setHubStatusData(null);
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/hub/me/status', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const json = await res.json();
+      setHubStatusData(json);
+      if (json.application && json.operationalStatus === 'REVISION_REQUIRED') {
+        const app = json.application;
+        let details: Record<string, any> = {};
+        try {
+          details = app.businessDetailsJson ? JSON.parse(app.businessDetailsJson) : {};
+        } catch {
+          details = {};
+        }
+        setHubOwnerName(details.ownerName || app.applicantName || authUser.fullName);
+        setHubName(details.hubName || app.companyOrStoreName || '');
+        setHubStreetAddress(details.streetAddress || '');
+        setHubCityProvince(app.cityProvince || '');
+        setHubDistrict(app.district || '');
+        setHubPostalCode(details.postalCode || '');
+        setHubOperationalPhone(details.operationalPhone || app.phoneWhatsapp || '');
+        setHubEmail(app.email || authUser.email);
+        setHubOperatingHours(details.operatingSchedule || 'Senin - Sabtu 08:30 - 17:00 WIB');
+        setHubServiceArea(details.serviceArea || '');
+        setHubStorageCapacityNote(details.storageCapacityDesc || '');
+        setHubDocRefsText(
+          Array.isArray(details.documentReferences)
+            ? details.documentReferences.join(', ')
+            : 'KTP Penanggung Jawab, Foto Lokasi Hub'
+        );
+        setHubBusinessSummary(app.businessSummary || '');
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, [authUser]);
+
   const loadMyApplications = useCallback(async () => {
     if (!authUser) {
       setMyApps([]);
@@ -193,7 +262,9 @@ export function PartnershipPage({
   }, [authUser]);
 
   useEffect(() => {
-    if (initialTier && initialTier !== 'reseller') {
+    if (initialTier === 'dgoinks_hub') {
+      hubFlowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (initialTier && initialTier !== 'reseller') {
       setForm((prev) => ({ ...prev, partnershipTier: initialTier }));
     }
   }, [initialTier]);
@@ -211,10 +282,15 @@ export function PartnershipPage({
       setRslApplicantName((prev) => prev || authUser.fullName);
       setRslPhone((prev) => prev || authUser.phoneWhatsapp || '');
       setRslCityProvince((prev) => prev || authUser.customerProfile?.preferredCity || '');
+      setHubOwnerName((prev) => prev || authUser.fullName);
+      setHubOperationalPhone((prev) => prev || authUser.phoneWhatsapp || '');
+      setHubEmail((prev) => prev || authUser.email);
+      setHubCityProvince((prev) => prev || authUser.customerProfile?.preferredCity || '');
     }
     loadMyApplications();
     loadResellerPackagesAndStatus();
-  }, [authUser, loadMyApplications, loadResellerPackagesAndStatus]);
+    loadHubStatus();
+  }, [authUser, loadMyApplications, loadResellerPackagesAndStatus, loadHubStatus]);
 
   const selectedPackage = useMemo(
     () => resellerPackages.find((p) => p.id === selectedPackageId) ?? null,
@@ -232,6 +308,10 @@ export function PartnershipPage({
       packageFlowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
+    if (tierCode === 'dgoinks_hub') {
+      hubFlowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     setForm((prev) => ({
       ...prev,
       partnershipTier: tierCode,
@@ -239,6 +319,69 @@ export function PartnershipPage({
     }));
     setErrors((prev) => ({ ...prev, partnershipTier: undefined, businessDetails: undefined }));
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSubmitHubApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setHubFeedback(null);
+    if (!authUser) {
+      setHubFeedback({
+        type: 'error',
+        message: bi(
+          'Silakan daftar atau masuk menggunakan akun pelanggan Anda terlebih dahulu agar Member ID tunggal tetap terjaga.',
+          'Please register or sign in first to keep your single Member ID.'
+        ),
+      });
+      return;
+    }
+
+    setHubSubmitting(true);
+    try {
+      const res = await apiFetch('/api/hub/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          ownerName: hubOwnerName,
+          hubName,
+          streetAddress: hubStreetAddress,
+          cityProvince: hubCityProvince,
+          district: hubDistrict,
+          postalCode: hubPostalCode,
+          operationalPhone: hubOperationalPhone,
+          email: hubEmail,
+          operatingHours: hubOperatingHours,
+          serviceArea: hubServiceArea || `${hubDistrict}, ${hubCityProvince}`,
+          storageCapacityNote: hubStorageCapacityNote,
+          documentReferences: hubDocRefsText
+            .split(/[\n,]+/)
+            .map((d) => d.trim())
+            .filter(Boolean),
+          businessSummary: hubBusinessSummary,
+          acceptTerms: hubAcceptTerms,
+        }),
+      });
+      const json = await res.json();
+      setHubFeedback({
+        type: res.ok ? 'success' : 'error',
+        message:
+          json.message ??
+          (res.ok
+            ? bi('Pengajuan DGOINKS Hub berhasil dikirim.', 'DGOINKS Hub application submitted.')
+            : bi('Gagal mengirim pengajuan DGOINKS Hub.', 'Failed to submit Hub application.')),
+      });
+      if (res.ok) {
+        await loadHubStatus();
+        await loadMyApplications();
+      }
+    } catch {
+      setHubFeedback({
+        type: 'error',
+        message: bi('Terjadi kendala jaringan saat mengirim pengajuan Hub.', 'Network error submitting Hub application.'),
+      });
+    } finally {
+      setHubSubmitting(false);
+    }
   };
 
   const handleSubmitResellerRegistration = async (e: React.FormEvent) => {
@@ -1245,16 +1388,297 @@ export function PartnershipPage({
           ))}
         </div>
 
-        {/* Non-Reseller Partnership Form (Hub / Distributor / Strategic) */}
+        {/* ================================================================= */}
+        {/* D. PENDAFTARAN RESMI DGOINKS HUB (SINGLE ACCOUNT ID00001+)        */}
+        {/* ================================================================= */}
+        <section id="daftar-hub" ref={hubFlowRef} className="scroll-mt-24">
+          <Card padding="lg" className="border-[#B9DBA0] bg-[#FFFFFF]">
+            <div className="grid gap-8 lg:grid-cols-12">
+              <div className="lg:col-span-5 space-y-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#174B3D]">
+                  {bi('Mitra Operasional Resmi', 'Official Operational Partner')}
+                </p>
+                <h2 className="font-display text-2xl font-bold text-[#171A18]">
+                  {bi('Daftar Menjadi DGOINKS Hub', 'Register as a DGOINKS Hub')}
+                </h2>
+                <p className="text-xs leading-relaxed text-[#5A695E]">
+                  {bi(
+                    'DGOINKS Hub berfungsi sebagai titik distribusi, mini warehouse, Pickup Point, pemenuhan Dropship reseller, penjualan POS langsung, serta layanan konsultasi & training center (bila diaktifkan perusahaan).',
+                    'DGOINKS Hub serves as an official distribution hub, mini warehouse, Pickup Point, reseller dropship fulfillment center, direct POS outlet, and consultation desk.'
+                  )}
+                </p>
+
+                <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 text-xs text-[#28643B] space-y-1">
+                  <p className="font-semibold">
+                    {bi(
+                      'Kebijakan Biaya Pendaftaran DGOINKS Hub',
+                      'DGOINKS Hub Fee & Deposit Policy'
+                    )}
+                  </p>
+                  <p className="leading-relaxed text-[#5A695E]">
+                    {bi(
+                      'Tidak ada biaya pendaftaran, biaya paket Hub, deposit, atau biaya operasional otomatis tanpa kebijakan tertulis resmi PT AINK JAYA SEJAHTERA.',
+                      'No registration fees, Hub package charges, or deposits apply without official company policy.'
+                    )}
+                  </p>
+                </div>
+
+                {authUser ? (
+                  <div className="rounded-[14px] border border-[#B9DBA0] bg-[#EAF6E5] p-4 text-xs space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-[#174B3D]">
+                        {authUser.memberId} · {authUser.fullName}
+                      </span>
+                      <StatusBadge
+                        tone={
+                          ['ACTIVE', 'APPROVED'].includes(hubStatusData?.operationalStatus ?? 'CUSTOMER')
+                            ? 'success'
+                            : ['SUSPENDED', 'TERMINATED'].includes(
+                                  hubStatusData?.operationalStatus ?? ''
+                                )
+                              ? 'error'
+                              : 'warning'
+                        }
+                        label={formatHubOperationalStatusLabel(
+                          hubStatusData?.operationalStatus ?? 'CUSTOMER'
+                        )}
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#5A695E]">
+                      {bi(
+                        'Menggunakan akun dan ID Member tunggal yang sudah terdaftar. Pengajuan disetujui admin → lengkapi konfigurasi → aktivasi ACTIVE.',
+                        'Uses your single existing account and Member ID.'
+                      )}
+                    </p>
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {HUB_OPERATIONAL_STATUSES.slice(0, 6).map((st) => {
+                        const active = (hubStatusData?.operationalStatus ?? 'CUSTOMER') === st;
+                        return (
+                          <span
+                            key={st}
+                            className={`rounded-[6px] border px-2 py-0.5 text-[10px] font-semibold ${
+                              active
+                                ? 'border-[#174B3D] bg-[#174B3D] text-[#FFFFFF]'
+                                : 'border-[#DCE8D0] bg-[#FFFFFF] text-[#5A695E]'
+                            }`}
+                          >
+                            {st}
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    {hubStatusData?.application?.reviewNotes ? (
+                      <p className="rounded-[8px] border border-[#D8C49A] bg-[#FFF5DD] p-2 text-[11px] text-[#664A12]">
+                        Catatan Admin: {hubStatusData.application.reviewNotes}
+                      </p>
+                    ) : null}
+
+                    {['APPROVED', 'ACTIVE'].includes(hubStatusData?.operationalStatus ?? '') &&
+                    onNavigate ? (
+                      <div className="pt-1">
+                        <Button variant="primary" size="sm" onClick={() => onNavigate('portal')}>
+                          {bi('Buka Workspace DGOINKS Hub', 'Open DGOINKS Hub Workspace')}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="rounded-[14px] border border-[#E7CB97] bg-[#FFF8EB] p-4 text-xs text-[#8F5810] space-y-2">
+                    <p className="font-semibold">
+                      {bi('Login atau Buat Akun Terlebih Dahulu', 'Sign In or Register First')}
+                    </p>
+                    <p>
+                      {bi(
+                        'Calon DGOINKS Hub wajib masuk menggunakan akun pelanggan agar tidak membuat akun ganda.',
+                        'Applicants must sign in with their customer account so a single Member ID is used.'
+                      )}
+                    </p>
+                    {onNavigate ? (
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>
+                          {bi('Buat Akun Pelanggan', 'Register Account')}
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => onNavigate('login')}>
+                          {bi('Masuk Akun', 'Sign In')}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handleSubmitHubApplication} className="lg:col-span-7 space-y-4">
+                {hubStatusData?.operationalStatus === 'REVISION_REQUIRED' ? (
+                  <div className="rounded-[12px] border border-[#D8C49A] bg-[#FFF5DD] p-3 text-xs text-[#664A12]">
+                    {bi(
+                      'Pengajuan Hub memerlukan revisi. Perbarui data di bawah dan kirim ulang.',
+                      'Revision requested. Please update the fields below and resubmit.'
+                    )}
+                  </div>
+                ) : null}
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField
+                    id="hub-app-owner"
+                    label={bi('Nama Pemilik / Penanggung Jawab *', 'Owner / PIC Name *')}
+                    value={hubOwnerName}
+                    onChange={(e) => setHubOwnerName(e.target.value)}
+                  />
+                  <TextField
+                    id="hub-app-name"
+                    label={bi('Nama DGOINKS Hub *', 'DGOINKS Hub Name *')}
+                    placeholder={bi('Contoh: DGOINKS Hub Bandung Selatan', 'e.g. DGOINKS Hub South Bandung')}
+                    value={hubName}
+                    onChange={(e) => setHubName(e.target.value)}
+                  />
+                  <TextField
+                    id="hub-app-phone"
+                    label={bi('Nomor Telepon & Kontak Operasional *', 'Operational Phone / WhatsApp *')}
+                    placeholder="+62 812..."
+                    value={hubOperationalPhone}
+                    onChange={(e) => setHubOperationalPhone(e.target.value)}
+                  />
+                  <TextField
+                    id="hub-app-email"
+                    type="email"
+                    label={bi('Email Kontak Operasional *', 'Operational Email *')}
+                    value={hubEmail}
+                    onChange={(e) => setHubEmail(e.target.value)}
+                  />
+                </div>
+
+                <TextField
+                  id="hub-app-street"
+                  label={bi('Alamat Lengkap Lokasi DGOINKS Hub *', 'Complete Physical Hub Address *')}
+                  placeholder={bi('Jalan, nomor ruko/gedung, patokan', 'Street address, unit number, landmark')}
+                  value={hubStreetAddress}
+                  onChange={(e) => setHubStreetAddress(e.target.value)}
+                />
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <TextField
+                    id="hub-app-city"
+                    label={bi('Kota & Provinsi *', 'City & Province *')}
+                    value={hubCityProvince}
+                    onChange={(e) => setHubCityProvince(e.target.value)}
+                  />
+                  <TextField
+                    id="hub-app-district"
+                    label={bi('Kecamatan / Area *', 'District *')}
+                    value={hubDistrict}
+                    onChange={(e) => setHubDistrict(e.target.value)}
+                  />
+                  <TextField
+                    id="hub-app-postal"
+                    label={bi('Kode Pos', 'Postal Code')}
+                    value={hubPostalCode}
+                    onChange={(e) => setHubPostalCode(e.target.value)}
+                  />
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField
+                    id="hub-app-hours"
+                    label={bi('Jam Operasional Hub *', 'Operating Hours *')}
+                    value={hubOperatingHours}
+                    onChange={(e) => setHubOperatingHours(e.target.value)}
+                  />
+                  <TextField
+                    id="hub-app-area"
+                    label={bi('Cakupan Area Layanan', 'Service Coverage Area')}
+                    placeholder={bi('Misal: Bandung Raya & Cimahi', 'e.g. Greater Bandung')}
+                    value={hubServiceArea}
+                    onChange={(e) => setHubServiceArea(e.target.value)}
+                  />
+                </div>
+
+                <TextField
+                  id="hub-app-storage"
+                  label={bi('Kesiapan Ruang Mini Warehouse & Pickup Point *', 'Mini Warehouse & Pickup Capacity *')}
+                  placeholder={bi('Misal: Ruang AC 20m², rak stok kering, area serah terima pickup', 'e.g. 20m² storage + pickup counter')}
+                  value={hubStorageCapacityNote}
+                  onChange={(e) => setHubStorageCapacityNote(e.target.value)}
+                />
+
+                <TextField
+                  id="hub-app-docs"
+                  label={bi('Referensi Dokumen Pendukung (Pisahkan koma) *', 'Supporting Document References *')}
+                  placeholder={bi('KTP Penanggung Jawab, NPWP, NIB, Foto Lokasi Hub', 'ID Card, Business License, Location Photo URL')}
+                  value={hubDocRefsText}
+                  onChange={(e) => setHubDocRefsText(e.target.value)}
+                />
+
+                <TextAreaField
+                  id="hub-app-summary"
+                  label={bi('Ringkasan Kesiapan Operasional & Layanan Hub (Min 15 karakter) *', 'Hub Operational Summary *')}
+                  rows={3}
+                  value={hubBusinessSummary}
+                  onChange={(e) => setHubBusinessSummary(e.target.value)}
+                />
+
+                <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
+                  <input
+                    id="hub-app-terms"
+                    type="checkbox"
+                    checked={hubAcceptTerms}
+                    onChange={(e) => setHubAcceptTerms(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#174B3D]"
+                  />
+                  <span>
+                    {bi(
+                      'Saya menyetujui ketentuan tata kelola DGOINKS Hub PT AINK JAYA SEJAHTERA dan memahami bahwa peran DGOINKS Hub serta operasional hanya aktif setelah persetujuan dan aktivasi resmi Administrator.',
+                      'I agree to DGOINKS Hub governance terms and understand activation requires Administrator approval and explicit ACTIVE activation.'
+                    )}
+                  </span>
+                </label>
+
+                {hubFeedback ? (
+                  <div
+                    role="status"
+                    className={`rounded-[12px] border px-4 py-3 text-sm ${
+                      hubFeedback.type === 'success'
+                        ? 'border-[#B9DBA0] bg-[#DDF2C5] text-[#28643B]'
+                        : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                    }`}
+                  >
+                    {hubFeedback.message}
+                  </div>
+                ) : null}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  disabled={
+                    hubSubmitting ||
+                    !authUser ||
+                    ['APPLICATION_SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'ACTIVE'].includes(
+                      hubStatusData?.operationalStatus ?? ''
+                    )
+                  }
+                >
+                  {hubSubmitting
+                    ? bi('Mengirim Pengajuan Hub...', 'Submitting Hub Application...')
+                    : hubStatusData?.operationalStatus === 'REVISION_REQUIRED'
+                      ? bi('Kirim Ulang Revisi DGOINKS Hub', 'Resubmit Hub Revision')
+                      : bi('Kirim Pengajuan DGOINKS Hub', 'Submit DGOINKS Hub Application')}
+                </Button>
+              </form>
+            </div>
+          </Card>
+        </section>
+
+        {/* Non-Reseller Partnership Form (Distributor / Strategic) */}
         <div ref={formRef} className="scroll-mt-24">
           <Card padding="lg">
             <div className="grid gap-8 lg:grid-cols-12">
               <div className="lg:col-span-5 space-y-4">
                 <p className="text-sm font-semibold text-[#28643B]">
-                  {bi('Formulir Kemitraan Hub / Distributor / Strategis', 'Hub / Distributor / Strategic Form')}
+                  {bi('Formulir Kemitraan Distributor / Strategis', 'Distributor / Strategic Form')}
                 </p>
                 <h2 className="font-display text-2xl font-bold text-[#17211B]">
-                  {bi('Ajukan DGOINKS Hub atau Distributor', 'Apply for Hub or Distributor')}
+                  {bi('Ajukan Distributor atau Mitra Strategis', 'Apply for Distributor or Strategic Partner')}
                 </h2>
                 <div className="rounded-[14px] bg-[#FAFFF4] border border-[#DCE8D0] p-4 text-xs leading-relaxed text-[#5A695E]">
                   <div className="flex items-start gap-2.5">

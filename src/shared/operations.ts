@@ -178,6 +178,7 @@ const ROLE_CAPABILITIES: Record<RoleCode, Set<OperationalCapability>> = {
     'fulfillments.manage',
   ]),
   reseller: new Set<OperationalCapability>([]),
+  supplier: new Set<OperationalCapability>([]),
   strategic_partner: new Set<OperationalCapability>([]),
   customer_member: new Set<OperationalCapability>([]),
   guest_customer: new Set<OperationalCapability>([]),

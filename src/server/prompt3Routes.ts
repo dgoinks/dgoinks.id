@@ -5,12 +5,18 @@ import QRCode from 'qrcode';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
   memberVerificationTokens,
+  partnerAgreements,
   partnerApplications,
   partnerApprovalHistory,
   partnerProfiles,
   roles,
   users,
 } from '../db/schema';
+import {
+  AFFILIATE_RESELLER_AGREEMENT_VERSION,
+  getInitialPaymentStatusForTier,
+  isActivePartnershipTier,
+} from '../shared/unifiedPartnership';
 import {
   validatePrompt3PartnerApplication,
   normalizePhoneDigits,
@@ -323,11 +329,18 @@ export function registerPrompt3Routes(app: Express) {
   // ---------------------------------------------------------------------------
   // 3. Partner Application Submission, Tracking & History
   // ---------------------------------------------------------------------------
-  async function handlePartnerApplicationSubmit(req: Request, res: Response) {
+  async function handlePartnerApplicationSubmit(req: AuthedRequest, res: Response) {
     const config = getTursoConfigStatus();
     const db = getDb();
+    const sessionUser = req.authUser!;
 
-    const sessionUser = await resolveSessionUser(req);
+    const requestedTier = String(req.body?.partnershipTier ?? '').trim();
+    if (requestedTier === 'strategic_partner' || (requestedTier && !isActivePartnershipTier(requestedTier))) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Kategori kemitraan ini tidak tersedia. Pilih Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier.',
+      });
+    }
 
     const businessDetailsInput =
       req.body?.businessDetails && typeof req.body.businessDetails === 'object'
@@ -340,16 +353,16 @@ export function registerPrompt3Routes(app: Express) {
         : {};
 
     const payload: Prompt3PartnerApplicationInput = {
-      applicantName: String(req.body?.applicantName ?? sessionUser?.fullName ?? ''),
+      applicantName: String(req.body?.applicantName ?? sessionUser.fullName),
       companyOrStoreName: String(req.body?.companyOrStoreName ?? ''),
-      email: String(req.body?.email ?? sessionUser?.email ?? '').trim().toLowerCase(),
-      phoneWhatsapp: String(req.body?.phoneWhatsapp ?? sessionUser?.phoneWhatsapp ?? ''),
+      email: String(req.body?.email ?? sessionUser.email).trim().toLowerCase(),
+      phoneWhatsapp: String(req.body?.phoneWhatsapp ?? sessionUser.phoneWhatsapp ?? ''),
       cityProvince: String(req.body?.cityProvince ?? ''),
       district: String(req.body?.district ?? ''),
-      partnershipTier: String(req.body?.partnershipTier ?? '') as any,
+      partnershipTier: requestedTier as any,
       businessSummary: String(req.body?.businessSummary ?? ''),
       applicantMemberId: String(
-        req.body?.applicantMemberId ?? sessionUser?.memberId ?? ''
+        req.body?.applicantMemberId ?? sessionUser.memberId ?? ''
       ).trim().toUpperCase(),
       acceptTerms:
         req.body?.acceptTerms !== undefined ? Boolean(req.body.acceptTerms) : true,
@@ -427,16 +440,19 @@ export function registerPrompt3Routes(app: Express) {
       }
 
       const id = crypto.randomUUID();
+      const applicationNumber = `APP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const nowIso = new Date().toISOString();
+      const initialPaymentStatus = getInitialPaymentStatusForTier(payload.partnershipTier);
 
       await db.transaction(async (tx) => {
         await tx.insert(partnerApplications).values({
           id,
-          userId: sessionUser?.id ?? null,
-          applicantMemberId: payload.applicantMemberId || null,
+          applicationNumber,
+          userId: sessionUser.id,
+          applicantMemberId: sessionUser.memberId,
           applicantName: payload.applicantName.trim(),
           companyOrStoreName: payload.companyOrStoreName.trim(),
-          email: payload.email,
+          email: sessionUser.email.toLowerCase(),
           phoneWhatsapp: payload.phoneWhatsapp.trim(),
           cityProvince: payload.cityProvince.trim(),
           district: payload.district.trim(),
@@ -448,6 +464,20 @@ export function registerPrompt3Routes(app: Express) {
               : null,
           acceptedTermsAt: nowIso,
           reviewStatus: 'pending_review',
+          applicationStatus: 'SUBMITTED',
+          paymentStatus: initialPaymentStatus,
+          activationStatus: 'INACTIVE',
+          submittedAt: nowIso,
+        });
+
+        await tx.insert(partnerAgreements).values({
+          id: crypto.randomUUID(),
+          applicationId: id,
+          userId: sessionUser.id,
+          partnershipTier: payload.partnershipTier,
+          agreementVersion: AFFILIATE_RESELLER_AGREEMENT_VERSION,
+          signatureText: payload.applicantName.trim() || sessionUser.fullName,
+          acceptedAt: nowIso,
         });
 
         await tx.insert(partnerApprovalHistory).values({
@@ -456,8 +486,8 @@ export function registerPrompt3Routes(app: Express) {
           fromStatus: null,
           toStatus: 'pending_review',
           decisionReason: 'Application submitted for administrative review.',
-          actorUserId: sessionUser?.id ?? null,
-          actorEmail: sessionUser?.email ?? payload.email,
+          actorUserId: sessionUser.id,
+          actorEmail: sessionUser.email,
         });
       });
 
@@ -530,8 +560,18 @@ export function registerPrompt3Routes(app: Express) {
     }
   }
 
-  app.post('/api/partners/applications', handlePartnerApplicationSubmit);
-  app.post('/api/partners/apply', handlePartnerApplicationSubmit);
+  app.post(
+    '/api/partners/applications',
+    requireSameOriginForCookieMutation,
+    requireAuth,
+    handlePartnerApplicationSubmit
+  );
+  app.post(
+    '/api/partners/apply',
+    requireSameOriginForCookieMutation,
+    requireAuth,
+    handlePartnerApplicationSubmit
+  );
 
   app.patch(
     '/api/partners/applications/:id/resubmit',
@@ -604,6 +644,7 @@ export function registerPrompt3Routes(app: Express) {
               businessSummary,
               businessDetailsJson: businessDetailsRaw,
               reviewStatus: 'under_review',
+              applicationStatus: 'UNDER_REVIEW',
               reviewNotes: null,
             })
             .where(eq(partnerApplications.id, appId));

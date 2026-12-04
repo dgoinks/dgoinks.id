@@ -39,7 +39,7 @@ test('role architecture enforces admin isolation and partner approval rules', ()
 
 test('partnership tiers contain the 4 required categories with requirements', () => {
   const codes = PARTNERSHIP_TIERS.map((t) => t.code);
-  assert.deepEqual(codes, ['reseller', 'dgoinks_hub', 'distributor', 'strategic_partner']);
+  assert.deepEqual(codes, ['reseller', 'dgoinks_hub', 'distributor', 'supplier']);
   for (const tier of PARTNERSHIP_TIERS) {
     assert.ok(tier.requirements.length >= 3);
     assert.ok(tier.operationalRole.length > 0);

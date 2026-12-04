@@ -310,7 +310,7 @@ export function AuthPage({
                 <span className="text-xs font-medium text-[#5A695E]">
                   {dbConfigured
                     ? bi('PT AINK JAYA SEJAHTERA · Akses Portal', 'PT AINK JAYA SEJAHTERA · Portal Access')
-                    : bi('Konfigurasi Database Diperlukan', 'Database Configuration Required')}
+                    : bi('Layanan Sedang Disiapkan', 'Service Setup in Progress')}
                 </span>
               </div>
 
@@ -324,13 +324,13 @@ export function AuthPage({
               <p className="mt-1.5 text-sm leading-relaxed text-[#5A695E]">
                 {isBootstrap
                   ? bi(
-                      'Belum ada administrator di Turso. Buat akun Super Admin utama PT AINK JAYA SEJAHTERA.',
-                      'No administrator exists in Turso yet. Create the primary PT AINK JAYA SEJAHTERA Super Admin account.'
+                      'Belum ada administrator terdaftar. Buat akun Super Admin utama PT AINK JAYA SEJAHTERA.',
+                      'No administrator is registered yet. Create the primary PT AINK JAYA SEJAHTERA Super Admin account.'
                     )
                   : isRegister
                     ? bi(
-                        'Membuat ID Member otomatis (ID00001+) dan akun Pelanggan / Member di Turso. Hak kemitraan diproses secara terpisah.',
-                        'Generates an automatic Member ID (ID00001+) and Customer / Member baseline account in Turso. Partner privileges require separate review.'
+                        'Membuat ID Member otomatis (ID00001+) dan akun Pelanggan / Member resmi DGOINKS. Hak kemitraan diproses secara terpisah.',
+                        'Generates an automatic Member ID (ID00001+) and official DGOINKS Customer / Member account. Partner privileges require separate review.'
                       )
                     : bi(
                         'Masuk menggunakan Alamat Email atau Member ID resmi Anda (contoh: ID00001).',
@@ -664,7 +664,7 @@ export function AuthPage({
                                 className={`h-3 w-3 ${dbChecking ? 'animate-spin' : ''}`}
                                 aria-hidden="true"
                               />
-                              {bi('Uji Koneksi Server & Turso', 'Test Server & Turso Connection')}
+                              {bi('Uji Koneksi Server', 'Test Server Connection')}
                             </button>
                           ) : null}
                         </div>
@@ -689,25 +689,17 @@ export function AuthPage({
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
                     {bi(
-                      'Pengaturan satu kali: setelah Super Admin terdaftar di Turso, tab ini akan terkunci permanen.',
-                      'One-time setup: once a Super Admin is registered in Turso, this setup tab locks permanently.'
+                      'Pengaturan satu kali: setelah Super Admin terdaftar, tab ini akan terkunci permanen.',
+                      'One-time setup: once a Super Admin is registered, this setup tab locks permanently.'
                     )}
                   </span>
                 </div>
               ) : (
                 <p className="mt-4 text-xs leading-relaxed text-[#5A695E]">
                   {bi(
-                    'Ingin mengajukan kemitraan Reseller, DGOINKS Hub, Distributor, atau Mitra Strategis? ',
-                    'Looking to apply as a Reseller, DGOINKS Hub, Distributor, or Strategic Partner? '
+                    'Satu akun member DGOINKS (ID anggota otomatis) memberi akses belanja, pelacakan pesanan, serta pengajuan resmi Affiliate Reseller, DGOINKS Hub, Distributor, dan Supplier di menu Kemitraan Saya setelah Anda masuk.',
+                    'A single DGOINKS member account (sequential Member ID) unlocks shopping, order tracking, and official Affiliate Reseller, DGOINKS Hub, Distributor, or Supplier applications inside Kemitraan Saya once signed in.'
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('partnership')}
-                    className="font-semibold text-[#28643B] hover:underline cursor-pointer"
-                  >
-                    {bi('Ajukan Kemitraan', 'Submit a Partner Application')}
-                  </button>
-                  .
                 </p>
               )}
             </Card>
@@ -729,7 +721,9 @@ export function AuthPage({
               </div>
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                {getLocalizedRoleArchitecture(language).map((role) => (
+                {getLocalizedRoleArchitecture(language)
+                  .filter((role) => role.code !== 'strategic_partner')
+                  .map((role) => (
                   <div
                     key={role.code}
                     className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4"
@@ -757,8 +751,8 @@ export function AuthPage({
                 <UserCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>
                   {bi(
-                    'Kata sandi di-hash dengan Argon2id, sesi tersimpan di cookie HTTP-only Turso, Member ID dibuat secara atomik, dan peran mitra/admin diverifikasi ketat di sisi server.',
-                    'Passwords are hashed with Argon2id, sessions are stored in Turso HTTP-only cookies, Member IDs are assigned atomically in Turso, and privileged partner/admin roles are strictly enforced server-side.'
+                    'Kata sandi di-hash dengan Argon2id, sesi tersimpan pada cookie HTTP-only terenkripsi, Member ID dibuat secara otomatis, dan peran mitra/admin diverifikasi ketat di sisi server.',
+                    'Passwords are hashed with Argon2id, sessions use encrypted HTTP-only cookies, Member IDs are assigned atomically, and privileged partner/admin roles are strictly enforced server-side.'
                   )}
                 </span>
               </div>

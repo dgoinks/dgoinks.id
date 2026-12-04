@@ -230,6 +230,7 @@ export function isPartnerRole(roleCode: string | null | undefined): boolean {
     roleCode === 'reseller' ||
     roleCode === 'dgoinks_hub' ||
     roleCode === 'distributor' ||
+    roleCode === 'supplier' ||
     roleCode === 'strategic_partner'
   );
 }
@@ -239,6 +240,7 @@ export function generatePartnerCode(tier: PartnershipTierCode): string {
     reseller: 'RSL',
     dgoinks_hub: 'HUB',
     distributor: 'DST',
+    supplier: 'SUP',
     strategic_partner: 'STR',
   };
   const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();

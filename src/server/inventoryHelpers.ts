@@ -258,6 +258,106 @@ export async function ensureResellerWarehouse(
   return fallback[0];
 }
 
+export async function ensureHubWarehouse(
+  txOrDb: DbTx | DbInstance,
+  partner: {
+    id: string;
+    partnerCode: string;
+    businessName: string;
+    contactPerson: string;
+    phoneWhatsapp: string;
+    cityProvince: string;
+    publicAddress?: string | null;
+  }
+): Promise<{
+  id: string;
+  code: string;
+  name: string;
+  warehouseType: string;
+  partnerProfileId: string | null;
+  cityProvince: string;
+}> {
+  const existing = await txOrDb
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+      cityProvince: warehouses.cityProvince,
+    })
+    .from(warehouses)
+    .where(
+      and(
+        eq(warehouses.partnerProfileId, partner.id),
+        eq(warehouses.warehouseType, 'dgoinks_hub')
+      )
+    )
+    .limit(1);
+
+  if (existing.length > 0) {
+    return existing[0];
+  }
+
+  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
+  const whCode = `WH-HUB-${sanitizedCode || crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const whId = `wh-hub-${partner.id}`;
+  const whName = `${partner.businessName} — DGOINKS Hub`;
+
+  await txOrDb
+    .insert(warehouses)
+    .values({
+      id: whId,
+      code: whCode,
+      name: whName,
+      warehouseType: 'dgoinks_hub',
+      partnerProfileId: partner.id,
+      address: partner.publicAddress || partner.cityProvince,
+      cityProvince: partner.cityProvince,
+      contactPerson: partner.contactPerson,
+      phone: partner.phoneWhatsapp,
+      status: 'active',
+    })
+    .onConflictDoNothing();
+
+  const created = await txOrDb
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+      cityProvince: warehouses.cityProvince,
+    })
+    .from(warehouses)
+    .where(eq(warehouses.id, whId))
+    .limit(1);
+
+  if (created.length > 0) {
+    return created[0];
+  }
+
+  const fallback = await txOrDb
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      name: warehouses.name,
+      warehouseType: warehouses.warehouseType,
+      partnerProfileId: warehouses.partnerProfileId,
+      cityProvince: warehouses.cityProvince,
+    })
+    .from(warehouses)
+    .where(
+      and(
+        eq(warehouses.partnerProfileId, partner.id),
+        eq(warehouses.warehouseType, 'dgoinks_hub')
+      )
+    )
+    .limit(1);
+
+  return fallback[0];
+}
+
 export async function getWarehouseOwnerMeta(
   txOrDb: DbTx | DbInstance,
   warehouseId: string

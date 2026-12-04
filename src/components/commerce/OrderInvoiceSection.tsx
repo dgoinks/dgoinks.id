@@ -396,6 +396,20 @@ export function OrderInvoiceContent({
                       </div>
                     </div>
                   ) : null}
+                  {order.pickupRecord ? (
+                    <div className="mt-2 rounded-[10px] border border-[#B9DBA0] bg-[#EAF6E5] p-2.5 text-[#174B3D] space-y-1">
+                      <p className="text-[11px] font-semibold">
+                        {bi('Verifikasi Pickup Point DGOINKS Hub', 'DGOINKS Hub Pickup Verification')}
+                      </p>
+                      <p className="font-mono text-sm font-bold tracking-wide">
+                        {order.pickupRecord.pickupCode}
+                      </p>
+                      <p className="text-[11px]">
+                        {bi('Status Pengambilan:', 'Pickup Status:')}{' '}
+                        <strong>{order.pickupRecord.status}</strong>
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
 
                 {order.notes ? (
@@ -578,6 +592,14 @@ export function OrderInvoiceContent({
                   <span className="font-mono font-semibold text-[#28643B]">
                     {latestFulfillment.courierName ? `${latestFulfillment.courierName} · ` : ''}
                     {latestFulfillment.trackingNumber}
+                  </span>
+                </div>
+              ) : null}
+              {order.pickupRecord ? (
+                <div className="flex justify-between gap-2 pt-1 text-[#174B3D]">
+                  <span>{bi('Kode Pickup Hub', 'Hub Pickup Code')}</span>
+                  <span className="font-mono font-bold">
+                    {order.pickupRecord.pickupCode} ({order.pickupRecord.status})
                   </span>
                 </div>
               ) : null}

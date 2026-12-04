@@ -5,10 +5,8 @@ import {
   ClipboardList,
   Globe2,
   HeartHandshake,
-  HelpCircle,
   Leaf,
   MapPin,
-  MessageCircle,
   Search,
   ShieldCheck,
   Thermometer,
@@ -141,19 +139,19 @@ export function HomePage({
                   key={tile.route}
                   type="button"
                   onClick={() => onNavigate(tile.route)}
-                  className={`flex items-center gap-3 rounded-[18px] border p-3.5 sm:p-4 text-left transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${tile.bg} ${tile.border}`}
+                  className={`flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:gap-3 rounded-[18px] border p-3.5 sm:p-4 text-left transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${tile.bg} ${tile.border}`}
                 >
                   <span
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] ${tile.iconBg} ${tile.iconColor}`}
+                    className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[12px] ${tile.iconBg} ${tile.iconColor}`}
                     aria-hidden="true"
                   >
-                    <Icon className="h-5 w-5" />
+                    <Icon className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
                   </span>
                   <span className="min-w-0">
-                    <span className="block font-display text-xs sm:text-sm font-bold text-[#17211B] truncate">
+                    <span className="block font-display text-xs sm:text-sm font-bold leading-snug text-[#17211B]">
                       {tile.title}
                     </span>
-                    <span className="block text-[11px] sm:text-xs text-[#5A695E] truncate">
+                    <span className="mt-0.5 block text-[11px] sm:text-xs leading-snug text-[#5A695E]">
                       {tile.subtitle}
                     </span>
                   </span>
@@ -180,10 +178,6 @@ export function HomePage({
                   {t.introDescriptionSuffix}
                 </p>
               </div>
-              <Button variant="secondary" size="sm" onClick={() => onNavigate('about')}>
-                <span>{t.aboutButton}</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
             </div>
 
             <div className="mt-7 flex gap-3.5 overflow-x-auto pb-1 snap-x snap-mandatory no-scrollbar sm:grid sm:grid-cols-2 sm:overflow-visible lg:grid-cols-5">
@@ -231,10 +225,6 @@ export function HomePage({
                 {t.catalogTitle}
               </h2>
             </div>
-            <Button variant="primary" size="sm" onClick={() => onNavigate('products')}>
-              <span>{t.exploreCatalog}</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
           </div>
 
           <div className="mt-7 sm:mt-8">
@@ -275,16 +265,11 @@ export function HomePage({
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div className="max-w-2xl">
-              <p className="text-sm font-bold text-[#28643B]">{t.qualityEyebrow}</p>
-              <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#17211B] sm:text-3xl">
+              <h2 className="font-display text-2xl font-bold tracking-tight text-[#17211B] sm:text-3xl">
                 {t.qualityTitle}
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-[#5A695E]">{t.qualityDescription}</p>
             </div>
-            <Button variant="outline" size="sm" onClick={() => onNavigate('ingredients')}>
-              <span>{t.ingredientsButton}</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
           </div>
 
           <div className="mt-7 sm:mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -360,7 +345,7 @@ export function HomePage({
                   variant="primary"
                   size="lg"
                   className="w-full sm:w-auto"
-                  onClick={() => onNavigate('partnership')}
+                  onClick={() => onNavigate('register')}
                 >
                   <span>{t.ctaButton}</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -450,21 +435,6 @@ export function HomePage({
                   </div>
                   <p>{t.whatsappDescription}</p>
                 </div>
-              </div>
-
-              <div className="mt-6 flex flex-wrap gap-2.5">
-                <Button variant="primary" onClick={() => onNavigate('contact')}>
-                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                  <span>{t.contactButton}</span>
-                </Button>
-                <Button variant="sky" onClick={() => onNavigate('track')}>
-                  <Search className="h-4 w-4" aria-hidden="true" />
-                  <span>{language === 'id' ? 'Cara Cek Pesanan' : 'Track Order'}</span>
-                </Button>
-                <Button variant="outline" onClick={() => onNavigate('faq')}>
-                  <HelpCircle className="h-4 w-4" aria-hidden="true" />
-                  <span>{t.allFaqsButton}</span>
-                </Button>
               </div>
             </div>
 

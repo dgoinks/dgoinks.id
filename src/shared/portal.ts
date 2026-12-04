@@ -47,15 +47,15 @@ export const PARTNER_CATEGORY_SPECIFIC_FIELDS: Record<
 > = {
   reseller: [
     {
-      key: 'salesChannel',
-      label: 'Primary Sales Channel',
-      placeholder: 'e.g. Retail store, wellness community, local household direct service',
+      key: 'promotionChannel',
+      label: 'Primary Promotion & Affiliate Channel',
+      placeholder: 'e.g. WhatsApp community, Instagram, TikTok, or wellness blog',
       required: true,
     },
     {
-      key: 'storageReadiness',
-      label: 'Product Handling & Storage Readiness',
-      placeholder: 'e.g. Clean dry indoor cabinet storage',
+      key: 'audienceRegion',
+      label: 'Primary Audience Region',
+      placeholder: 'e.g. Greater Jakarta, Bandung, or nationwide',
       required: false,
     },
   ],
@@ -87,20 +87,21 @@ export const PARTNER_CATEGORY_SPECIFIC_FIELDS: Record<
       required: true,
     },
   ],
-  strategic_partner: [
+  supplier: [
     {
-      key: 'organizationType',
-      label: 'Institution or Collaboration Type',
-      placeholder: 'e.g. Natural Raw Ingredient Supplier / Institutional Buyer / Corporate Wellness',
+      key: 'supplyCategory',
+      label: 'Supplied Material or Product Category',
+      placeholder: 'e.g. Cold-pressed herbal oils, raw ginger extract, or finished halal skincare',
       required: true,
     },
     {
-      key: 'collaborationScope',
-      label: 'Quality Documentation or Co-Development Scope',
-      placeholder: 'e.g. Halal-traceable botanical raw materials or institutional procurement',
+      key: 'productionCapacity',
+      label: 'Monthly Production & Quality Certification Scope',
+      placeholder: 'e.g. 2,000 units/month with Halal MUI & BPOM readiness',
       required: true,
     },
   ],
+  strategic_partner: [],
 };
 
 export interface Prompt3PartnerApplicationInput {
@@ -286,12 +287,16 @@ export function validatePrompt3PartnerApplication(
 
   const allowedTiers = new Set<string>(PARTNERSHIP_TIERS.map((t) => t.code));
   if (!input.partnershipTier || !allowedTiers.has(input.partnershipTier)) {
-    errors.partnershipTier = 'Please select a partnership category.';
+    errors.partnershipTier = 'Please select a valid partnership category.';
   } else {
     const specs = PARTNER_CATEGORY_SPECIFIC_FIELDS[input.partnershipTier as PartnershipTierCode];
     const details = input.businessDetails ?? {};
     for (const spec of specs) {
-      if (spec.required && !(details[spec.key] ?? '').trim()) {
+      const val =
+        input.partnershipTier === 'reseller' && spec.key === 'promotionChannel'
+          ? (details.promotionChannel ?? details.salesChannel ?? '').trim()
+          : (details[spec.key] ?? '').trim();
+      if (spec.required && !val) {
         errors.businessDetails = `Please complete "${spec.label}" for the selected partnership category.`;
         break;
       }
@@ -321,6 +326,7 @@ export type PortalDashboardKind =
   | 'reseller'
   | 'dgoinks_hub'
   | 'distributor'
+  | 'supplier'
   | 'strategic_partner';
 
 export function resolveActivePartnerDashboardKind(
@@ -331,6 +337,7 @@ export function resolveActivePartnerDashboardKind(
     (roleCode === 'reseller' ||
       roleCode === 'dgoinks_hub' ||
       roleCode === 'distributor' ||
+      roleCode === 'supplier' ||
       roleCode === 'strategic_partner') &&
     partnerVerificationStatus === 'approved'
   ) {
@@ -411,15 +418,15 @@ export function getLocalizedPartnerCategoryFields(
   const mapId: Record<PartnershipTierCode, PartnerCategoryFieldSpec[]> = {
     reseller: [
       {
-        key: 'salesChannel',
-        label: 'Saluran Penjualan Utama',
-        placeholder: 'Contoh: Toko ritel, komunitas sehat, layanan langsung rumah tangga',
+        key: 'promotionChannel',
+        label: 'Saluran Promosi & Afiliasi Utama',
+        placeholder: 'Contoh: Grup WhatsApp komunitas, Instagram, TikTok, atau edukasi produk keluarga',
         required: true,
       },
       {
-        key: 'storageReadiness',
-        label: 'Kesiapan Penyimpanan & Penanganan Produk',
-        placeholder: 'Contoh: Rak ruang dalam bersih dan kering',
+        key: 'audienceRegion',
+        label: 'Jangkauan Wilayah Audiens',
+        placeholder: 'Contoh: Jabodetabek, Bandung, atau seluruh Indonesia',
         required: false,
       },
     ],
@@ -451,20 +458,21 @@ export function getLocalizedPartnerCategoryFields(
         required: true,
       },
     ],
-    strategic_partner: [
+    supplier: [
       {
-        key: 'organizationType',
-        label: 'Jenis Institusi atau Kolaborasi',
-        placeholder: 'Contoh: Pemasok Bahan Alami / Pembeli Institusional / Korporasi',
+        key: 'supplyCategory',
+        label: 'Kategori Bahan Baku atau Produk Jadi',
+        placeholder: 'Contoh: Minyak herbal alami, ekstrak rimpang organik, atau produk jadi halal',
         required: true,
       },
       {
-        key: 'collaborationScope',
-        label: 'Dokumentasi Mutu atau Ruang Lingkup Kerja Sama',
-        placeholder: 'Contoh: Bahan herbal halal terverifikasi atau pengadaan institusional',
+        key: 'productionCapacity',
+        label: 'Kapasitas Produksi Bulanan & Sertifikasi Mutu',
+        placeholder: 'Contoh: 2.000 unit/bulan dengan sertifikasi Halal MUI & BPOM',
         required: true,
       },
     ],
+    strategic_partner: [],
   };
   return mapId[tier];
 }

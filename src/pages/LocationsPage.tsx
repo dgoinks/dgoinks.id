@@ -39,8 +39,8 @@ export function LocationsPage({
     { value: 'all', label: bi('Semua', 'All') },
     { value: 'dgoinks_hub', label: 'DGOINKS Hub' },
     { value: 'distributor', label: 'Distributor' },
-    { value: 'reseller', label: 'Reseller' },
-    { value: 'strategic_partner', label: bi('Strategis', 'Strategic') },
+    { value: 'reseller', label: 'Affiliate Reseller' },
+    { value: 'supplier', label: 'Supplier' },
   ];
 
   const filteredLocations = useMemo(
@@ -226,8 +226,8 @@ export function LocationsPage({
                     'Verified DGOINKS Hub, Distributor, and public partner locations will appear here once approved in Turso. Interested in opening a Hub in your city?'
                   )}
                   action={
-                    <Button variant="primary" size="sm" onClick={() => onNavigate('partnership')}>
-                      {bi('Daftar sebagai DGOINKS Hub', 'Apply as DGOINKS Hub')}
+                    <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>
+                      {bi('Daftar Akun Member DGOINKS', 'Register Member Account')}
                     </Button>
                   }
                 />

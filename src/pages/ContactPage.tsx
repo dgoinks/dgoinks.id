@@ -8,7 +8,6 @@ import {
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { TextAreaField, TextField } from '../components/ui/FormFields';
-import { DatabaseStatusBanner } from '../components/ui/StateViews';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useLocalizedCopy } from '../utils/languageContext';
 
@@ -20,9 +19,9 @@ interface ContactPageProps {
 }
 
 export function ContactPage({
-  dbConfigured,
-  dbConnected,
-  dbMessage,
+  dbConfigured: _dbConfigured,
+  dbConnected: _dbConnected,
+  dbMessage: _dbMessage,
   onNavigate,
 }: ContactPageProps) {
   const { bi } = useLocalizedCopy();
@@ -66,8 +65,8 @@ export function ContactPage({
           message:
             data.message ??
             bi(
-              'Tidak dapat menyimpan pesan saat ini. Silakan periksa kembali koneksi server.',
-              'Unable to record inquiry. Please verify Turso configuration.'
+              'Tidak dapat menyimpan pesan saat ini. Silakan periksa kembali koneksi Anda.',
+              'Unable to record inquiry right now. Please try again shortly.'
             ),
         });
         return;
@@ -229,19 +228,11 @@ export function ContactPage({
                   </h2>
                   <p className="text-xs text-[#5A695E]">
                     {bi(
-                      'Pesan divalidasi dan disimpan aman di database kami untuk ditindaklanjuti.',
-                      'Messages are validated and persisted securely in Turso for follow-up.'
+                      'Pesan divalidasi dan disimpan aman oleh layanan resmi PT AINK JAYA SEJAHTERA untuk ditindaklanjuti.',
+                      'Messages are validated and recorded securely by PT AINK JAYA SEJAHTERA for follow-up.'
                     )}
                   </p>
                 </div>
-              </div>
-
-              <div className="mt-5">
-                <DatabaseStatusBanner
-                  configured={dbConfigured}
-                  connected={dbConnected}
-                  message={dbMessage}
-                />
               </div>
 
               <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">

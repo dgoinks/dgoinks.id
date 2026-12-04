@@ -8,6 +8,7 @@ import {
   commissionRecords,
   faqs,
   fulfillments,
+  hubProfiles,
   inventoryBalances,
   inventoryMovements,
   notificationRecipients,
@@ -805,7 +806,7 @@ export function registerResellerHybridRoutes(app: Express) {
       const ctx = req.resellerCtx!;
 
       try {
-        const [prodRows, varRows, ruleRows, allWarehouses, balanceRows, partnerRows] =
+        const [prodRows, varRows, ruleRows, allWarehouses, balanceRows, partnerRows, hubProfileRows] =
           await Promise.all([
             db
               .select({
@@ -835,15 +836,19 @@ export function registerResellerHybridRoutes(app: Express) {
             db
               .select({
                 id: partnerProfiles.id,
+                userId: partnerProfiles.userId,
                 partnerCode: partnerProfiles.partnerCode,
                 partnerTier: partnerProfiles.partnerTier,
+                verificationStatus: partnerProfiles.verificationStatus,
                 businessName: partnerProfiles.businessName,
                 cityProvince: partnerProfiles.cityProvince,
               })
               .from(partnerProfiles),
+            db.select().from(hubProfiles),
           ]);
 
         const partnerMap = new Map(partnerRows.map((p) => [p.id, p]));
+        const hubProfileByPartner = new Map(hubProfileRows.map((hp) => [hp.partnerProfileId, hp]));
         const ruleMap = new Map(
           ruleRows.map((r) => [`${r.productId}::${r.variantKey || '__BASE__'}`, r])
         );
@@ -860,11 +865,32 @@ export function registerResellerHybridRoutes(app: Express) {
           availByKey.set(`${b.warehouseId}::${b.productId}::${b.variantKey}`, b.quantityAvailable);
         }
 
-        const procurementWarehouses = allWarehouses.filter((w) =>
-          ['main', 'distributor', 'dgoinks_hub'].includes(w.warehouseType)
+        const isActiveHubWarehouse = (
+          w: (typeof allWarehouses)[number],
+          flag: 'resellerStockSaleEnabled' | 'dropshipEnabled'
+        ) => {
+          if (w.warehouseType !== 'dgoinks_hub') return true;
+          if (!w.partnerProfileId) return false;
+          const pInfo = partnerMap.get(w.partnerProfileId);
+          const hp = hubProfileByPartner.get(w.partnerProfileId);
+          return Boolean(
+            pInfo &&
+              pInfo.verificationStatus === 'approved' &&
+              hp &&
+              hp.operationalStatus === 'ACTIVE' &&
+              hp[flag]
+          );
+        };
+
+        const procurementWarehouses = allWarehouses.filter(
+          (w) =>
+            ['main', 'distributor', 'dgoinks_hub'].includes(w.warehouseType) &&
+            isActiveHubWarehouse(w, 'resellerStockSaleEnabled')
         );
-        const dropshipWarehouses = allWarehouses.filter((w) =>
-          ['dgoinks_hub', 'main'].includes(w.warehouseType)
+        const dropshipWarehouses = allWarehouses.filter(
+          (w) =>
+            ['dgoinks_hub', 'main'].includes(w.warehouseType) &&
+            isActiveHubWarehouse(w, 'dropshipEnabled')
         );
 
         const buildSkuEntry = (
@@ -1063,6 +1089,42 @@ export function registerResellerHybridRoutes(app: Express) {
             message: 'Pembelian stok hanya dapat berasal dari Perusahaan, Distributor, atau DGOINKS Hub.',
           });
         }
+        let targetHubOwnerUserId: string | null = null;
+        if (sourceWh.warehouseType === 'dgoinks_hub') {
+          const [hubPartnerRows, hubProfileRows] = sourceWh.partnerProfileId
+            ? await Promise.all([
+                db
+                  .select({
+                    id: partnerProfiles.id,
+                    userId: partnerProfiles.userId,
+                    verificationStatus: partnerProfiles.verificationStatus,
+                  })
+                  .from(partnerProfiles)
+                  .where(eq(partnerProfiles.id, sourceWh.partnerProfileId))
+                  .limit(1),
+                db
+                  .select()
+                  .from(hubProfiles)
+                  .where(eq(hubProfiles.partnerProfileId, sourceWh.partnerProfileId))
+                  .limit(1),
+              ])
+            : [[], []];
+          const hp = hubProfileRows[0];
+          const partnerRow = hubPartnerRows[0];
+          if (
+            !partnerRow ||
+            partnerRow.verificationStatus !== 'approved' ||
+            !hp ||
+            hp.operationalStatus !== 'ACTIVE' ||
+            !hp.resellerStockSaleEnabled
+          ) {
+            return res.status(403).json({
+              ok: false,
+              message: 'DGOINKS Hub sumber ini sedang tidak aktif atau tidak melayani pembelian stok reseller.',
+            });
+          }
+          targetHubOwnerUserId = partnerRow.userId;
+        }
 
         const sourceTier =
           sourceWh.warehouseType === 'dgoinks_hub'
@@ -1237,6 +1299,21 @@ export function registerResellerHybridRoutes(app: Express) {
           targetId: poId,
           createdByUserId: user.id,
         });
+
+        if (targetHubOwnerUserId && targetHubOwnerUserId !== user.id) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: targetHubOwnerUserId,
+            category: 'partner',
+            messageGroup: 'operational',
+            notificationType: 'reseller_stock_po_at_hub',
+            title: `PO Stok Reseller Masuk (${poNumber})`,
+            message: `${ctx.businessName} memesan pengadaan Own Stock ${poNumber} dari DGOINKS Hub Anda.`,
+            relatedEntityType: 'reseller_stock_orders',
+            relatedRecordId: poId,
+            priority: 'high',
+            idempotencyKey: `hub_rpo:${poId}:${targetHubOwnerUserId}`,
+          });
+        }
 
         return res.status(201).json({
           ok: true,
@@ -1897,6 +1974,31 @@ export function registerResellerHybridRoutes(app: Express) {
           message: `Sumber Dropship Hub untuk "${prod.name}" harus memilih gudang DGOINKS Hub.`,
         };
       }
+      if (fulfillmentSourceType === 'dropship_hub') {
+        const [hpRows, ppRows] = wh.partnerProfileId
+          ? await Promise.all([
+              db
+                .select()
+                .from(hubProfiles)
+                .where(eq(hubProfiles.partnerProfileId, wh.partnerProfileId))
+                .limit(1),
+              db
+                .select({ verificationStatus: partnerProfiles.verificationStatus })
+                .from(partnerProfiles)
+                .where(eq(partnerProfiles.id, wh.partnerProfileId))
+                .limit(1),
+            ])
+          : [[], []];
+        const hp = hpRows[0];
+        const pp = ppRows[0];
+        if (!pp || pp.verificationStatus !== 'approved' || !hp || hp.operationalStatus !== 'ACTIVE' || !hp.dropshipEnabled) {
+          return {
+            ok: false as const,
+            status: 403,
+            message: `DGOINKS Hub "${wh.name}" belum aktif atau layanan Dropship dinonaktifkan oleh Admin.`,
+          };
+        }
+      }
       if (fulfillmentSourceType === 'dropship_central' && wh.warehouseType !== 'main') {
         return {
           ok: false as const,
@@ -2293,6 +2395,36 @@ export function registerResellerHybridRoutes(app: Express) {
           estimatedGrossProfit: evaluation.totalEstimatedGrossProfit,
           itemCount: resolvedLines.length,
         });
+
+        const hubPartnerIdsToNotify = Array.from(
+          new Set(
+            resolvedLines
+              .filter((l) => l.fulfillmentSourceType === 'dropship_hub' && l.warehousePartnerId)
+              .map((l) => l.warehousePartnerId!)
+          )
+        );
+        if (hubPartnerIdsToNotify.length > 0) {
+          const hubOwners = await db
+            .select({ id: partnerProfiles.id, userId: partnerProfiles.userId })
+            .from(partnerProfiles)
+            .where(inArray(partnerProfiles.id, hubPartnerIdsToNotify));
+          for (const ho of hubOwners) {
+            if (ho.userId !== user.id) {
+              await createAndQueueBusinessNotification(db, {
+                recipientUserId: ho.userId,
+                category: 'order',
+                messageGroup: 'operational',
+                notificationType: 'hub_dropship_order_created',
+                title: `Pesanan Dropship Baru (${orderNumber})`,
+                message: `Pesanan Dropship ${orderNumber} dari ${ctx.businessName} perlu diproses oleh DGOINKS Hub Anda.`,
+                relatedEntityType: 'orders',
+                relatedRecordId: orderId,
+                priority: 'high',
+                idempotencyKey: `hub_dropship_new:${orderId}:${ho.userId}`,
+              });
+            }
+          }
+        }
 
         return res.status(201).json({
           ok: true,

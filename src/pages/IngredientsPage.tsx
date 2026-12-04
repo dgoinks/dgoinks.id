@@ -116,8 +116,8 @@ export function IngredientsPage({
               </h2>
               <p className="mt-1 text-sm text-[#5A695E]">
                 {bi(
-                  'Dimuat langsung dari data produk terverifikasi di database.',
-                  'Loaded directly from verified Turso product records.'
+                  'Dimuat langsung dari catatan produk resmi DGOINKS yang terverifikasi.',
+                  'Loaded directly from verified official DGOINKS product records.'
                 )}
               </p>
             </div>
@@ -182,7 +182,7 @@ export function IngredientsPage({
                 title={bi('Belum Ada Lembar Kandungan Produk', 'No Published Ingredient Sheets Yet')}
                 description={bi(
                   'Saat PT AINK JAYA SEJAHTERA menerbitkan produk dengan komposisi alami, catatan gizi, dan panduan penyimpanan, ringkasannya akan tampil otomatis di sini.',
-                  'When PT AINK JAYA SEJAHTERA publishes products with verified ingredients, nutrition notes, and storage guidance in Turso, their summaries appear here automatically.'
+                  'When PT AINK JAYA SEJAHTERA publishes products with verified ingredients, nutrition notes, and storage guidance, their summaries appear here automatically.'
                 )}
                 action={
                   <Button variant="primary" onClick={() => onNavigate('products')}>

@@ -188,7 +188,33 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('reseller_package_items') &&
         quickSet.has('reseller_package_orders') &&
         quickSet.has('reseller_package_payments') &&
-        quickSet.has('reseller_package_stock_reservations')
+        quickSet.has('reseller_package_stock_reservations') &&
+        quickSet.has('hub_profiles') &&
+        quickSet.has('hub_stock_extensions') &&
+        quickSet.has('hub_stock_opnames') &&
+        quickSet.has('hub_stock_corrections') &&
+        quickSet.has('hub_procurement_orders') &&
+        quickSet.has('hub_procurement_items') &&
+        quickSet.has('hub_goods_receipts') &&
+        quickSet.has('hub_goods_receipt_items') &&
+        quickSet.has('hub_pickup_records') &&
+        quickSet.has('hub_pos_transactions') &&
+        quickSet.has('hub_pos_items') &&
+        quickSet.has('hub_operational_costs') &&
+        quickSet.has('hub_training_events') &&
+        quickSet.has('hub_training_registrations') &&
+        quickSet.has('user_profiles') &&
+        quickSet.has('organizations') &&
+        quickSet.has('organization_members') &&
+        quickSet.has('partner_tier_memberships') &&
+        quickSet.has('partner_application_documents') &&
+        quickSet.has('partner_agreements') &&
+        quickSet.has('partner_payments') &&
+        quickSet.has('affiliate_profiles') &&
+        quickSet.has('affiliate_links') &&
+        quickSet.has('affiliate_click_events') &&
+        quickSet.has('affiliate_payout_requests') &&
+        quickSet.has('supplier_product_proposals')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -253,7 +279,33 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `reseller_package_orders`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `reseller_package_payments`/i.test(s)) return 10;
         if (/^CREATE TABLE IF NOT EXISTS `reseller_package_stock_reservations`/i.test(s)) return 10;
-        if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_profiles`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_stock_extensions`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_stock_opnames`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_stock_corrections`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_procurement_orders`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_procurement_items`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_goods_receipts`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_goods_receipt_items`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_pickup_records`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_pos_transactions`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_pos_items`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_operational_costs`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_training_events`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `hub_training_registrations`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `user_profiles`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `organizations`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `organization_members`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_tier_memberships`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_application_documents`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_agreements`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `partner_payments`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `supplier_product_proposals`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `affiliate_profiles`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `affiliate_links`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `affiliate_payout_requests`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `affiliate_click_events`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 11;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13; // indexes after tables & alter statements
       };
@@ -655,6 +707,77 @@ export async function bootstrapTursoDatabase(options?: {
         sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
               VALUES (?, 'security', 'rbac.prompt9_packages_seeded', 'true', 1)`,
         args: ['set_rbac_prompt9_packages_seeded'],
+      });
+    }
+
+    // One-time Prompt 10 RBAC upgrade seed for partnership_management module & unified application backfill
+    const p10RbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.prompt10_partnership_seeded'],
+    });
+    if (p10RbacRow.rows.length === 0) {
+      const prompt10Grants: Array<[string, string, string]> = [
+        ['role_admin', 'partnership_management', 'view'],
+        ['role_admin', 'partnership_management', 'create'],
+        ['role_admin', 'partnership_management', 'update'],
+        ['role_admin', 'partnership_management', 'approve'],
+        ['role_admin', 'partnership_management', 'reject'],
+        ['role_admin', 'partnership_management', 'export'],
+        ['role_admin', 'partnership_management', 'manage'],
+        ['role_finance_officer', 'partnership_management', 'view'],
+        ['role_finance_officer', 'partnership_management', 'approve'],
+        ['role_finance_officer', 'partnership_management', 'export'],
+        ['role_director', 'partnership_management', 'view'],
+        ['role_ceo', 'partnership_management', 'view'],
+        ['role_ceo', 'partnership_management', 'approve'],
+        ['role_ceo', 'partnership_management', 'export'],
+      ];
+      for (const [roleId, mod, act] of prompt10Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+
+      // Idempotently backfill application_number & unified state columns ONLY where application_number IS NULL
+      await client.execute(`
+        UPDATE partner_applications
+        SET
+          application_number = COALESCE(application_number, 'APP-' || upper(substr(replace(id, '-', ''), 1, 8))),
+          application_status = CASE review_status
+            WHEN 'under_review' THEN 'UNDER_REVIEW'
+            WHEN 'revision_required' THEN 'REVISION_REQUIRED'
+            WHEN 'approved' THEN 'APPROVED'
+            WHEN 'rejected' THEN 'REJECTED'
+            WHEN 'active' THEN 'APPROVED'
+            ELSE 'SUBMITTED'
+          END,
+          payment_status = CASE
+            WHEN partnership_tier = 'reseller' AND review_status IN ('approved', 'active') THEN 'PAID'
+            WHEN partnership_tier = 'reseller' THEN 'UNPAID'
+            ELSE 'NOT_REQUIRED'
+          END,
+          activation_status = CASE
+            WHEN review_status IN ('approved', 'active') THEN 'ACTIVE'
+            ELSE 'INACTIVE'
+          END,
+          submitted_at = COALESCE(submitted_at, created_at),
+          approved_at = CASE
+            WHEN review_status IN ('approved', 'active') THEN COALESCE(approved_at, reviewed_at, created_at)
+            ELSE approved_at
+          END,
+          activated_at = CASE
+            WHEN review_status IN ('approved', 'active') THEN COALESCE(activated_at, reviewed_at, created_at)
+            ELSE activated_at
+          END
+        WHERE application_number IS NULL
+      `);
+
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt10_partnership_seeded', 'true', 1)`,
+        args: ['set_rbac_prompt10_partnership_seeded'],
       });
     }
 

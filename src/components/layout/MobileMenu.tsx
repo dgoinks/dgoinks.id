@@ -38,7 +38,6 @@ export function MobileMenu({
     { route: 'track', label: t.nav.trackOrder },
     { route: 'ingredients', label: t.nav.ingredients },
     { route: 'locations', label: t.footer.locationsLink },
-    { route: 'partnership', label: t.nav.partnership },
     { route: 'faq', label: t.nav.faq },
     { route: 'contact', label: t.footer.customerServiceLink },
   ];
@@ -56,15 +55,13 @@ export function MobileMenu({
           className="flex min-h-[48px] items-center justify-between rounded-[14px] border border-[#75B843]/35 bg-[#DDF2C5] px-3.5 py-2.5 text-left text-xs font-bold text-[#28643B] cursor-pointer"
         >
           <span>{t.nav.products}</span>
-          <span className="h-2.5 w-2.5 rounded-full bg-[#4F9D45]" aria-hidden="true" />
         </button>
         <button
           type="button"
-          onClick={() => onSelect('partnership')}
+          onClick={() => onSelect(authUser ? 'portal' : 'track')}
           className="flex min-h-[48px] items-center justify-between rounded-[14px] border border-[#174B3D]/25 bg-[#EAF6E5] px-3.5 py-2.5 text-left text-xs font-bold text-[#174B3D] cursor-pointer"
         >
-          <span>{t.nav.partnership}</span>
-          <span className="h-2.5 w-2.5 rounded-full bg-[#174B3D]" aria-hidden="true" />
+          <span>{authUser ? t.nav.portal : t.nav.trackOrder}</span>
         </button>
       </div>
 

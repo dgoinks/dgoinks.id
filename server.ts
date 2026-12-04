@@ -73,9 +73,18 @@ export class ErrorOverlay extends HTMLElement {}
 async function createAppServer() {
   const { app } = createDgoinksApp();
 
-  // Vite dev middleware or production static assets
+  // Start listening immediately so platform port/health checks succeed without waiting for Vite pre-scan
+  let viteInitError: unknown = null;
+
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
+    // HMR is disabled in this runtime: serve a clean Vite dev shim without WebSocket connection attempts
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(NO_HMR_VITE_CLIENT_SHIM);
+    });
+
+    const viteReadyPromise = createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
@@ -83,14 +92,25 @@ async function createAppServer() {
         watch: null,
       },
       appType: 'spa',
+    })
+      .then((vite) => vite.middlewares)
+      .catch((err) => {
+        viteInitError = err;
+        console.error('Failed to initialize Vite dev middleware:', err);
+        throw err;
+      });
+
+    app.use(async (req: Request, res: Response, next) => {
+      if (req.path.startsWith('/api/')) {
+        return next();
+      }
+      try {
+        const middlewares = await viteReadyPromise;
+        return middlewares(req, res, next);
+      } catch (err) {
+        return next(err ?? viteInitError);
+      }
     });
-    // HMR is disabled in this runtime: serve a clean Vite dev shim without WebSocket connection attempts
-    app.get('/@vite/client', (_req: Request, res: Response) => {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(NO_HMR_VITE_CLIENT_SHIM);
-    });
-    app.use(vite.middlewares);
   } else {
     const express = (await import('express')).default;
     const distDir = path.resolve(process.cwd(), 'dist');

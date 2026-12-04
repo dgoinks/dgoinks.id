@@ -37,6 +37,7 @@ import { AdminGovernanceSystemView } from '../components/admin/AdminGovernanceSy
 import { AdminOrdersView } from '../components/admin/AdminOrdersView';
 import { AdminOverviewView } from '../components/admin/AdminOverviewView';
 import { AdminPartnersNetworkView } from '../components/admin/AdminPartnersNetworkView';
+import { AdminPartnershipManagementView } from '../components/admin/AdminPartnershipManagementView';
 import { AdminPrompt6FinanceConsole } from '../components/admin/AdminPrompt6FinanceConsole';
 import { AdminReconciliationView } from '../components/admin/AdminReconciliationView';
 import { AdminReportsView } from '../components/admin/AdminReportsView';
@@ -63,6 +64,7 @@ import {
   type EnterpriseActionKey,
   type EnterpriseModuleKey,
 } from '../shared/enterpriseAdmin';
+import type { AdminPartnershipSubmenuId } from '../shared/unifiedPartnership';
 import { hasOperationalCapability } from '../shared/operations';
 import { useLocalizedCopy } from '../utils/languageContext';
 import { apiFetch } from '../utils/sessionClient';
@@ -83,6 +85,19 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   users: Users,
   customers: UserCheck,
   partners: Handshake,
+  pm_all: Handshake,
+  pm_resellers: UserCheck,
+  pm_hubs: Store,
+  pm_distributors: Building2,
+  pm_suppliers: Building2,
+  pm_pending: ClipboardCheck,
+  pm_revisions: RotateCcw,
+  pm_approved: ClipboardCheck,
+  pm_rejected: Shield,
+  pm_payments: Wallet,
+  pm_activation: Shield,
+  pm_history: FileClock,
+  pm_audit_logs: FileClock,
   distributors: Building2,
   hubs: Store,
   resellers: ClipboardCheck,
@@ -277,6 +292,7 @@ export function EnterpriseAdminPage({
 
   const groups = [
     'DASHBOARD',
+    'PARTNERSHIP MANAGEMENT',
     'GENERAL MANAGEMENT',
     'PRODUCT & OPERATIONS',
     'FINANCE & PERFORMANCE',
@@ -285,6 +301,7 @@ export function EnterpriseAdminPage({
 
   const groupLabels: Record<(typeof groups)[number], string> = {
     DASHBOARD: bi('DASBOR', 'DASHBOARD'),
+    'PARTNERSHIP MANAGEMENT': bi('MANAJEMEN KEMITRAAN', 'PARTNERSHIP MANAGEMENT'),
     'GENERAL MANAGEMENT': bi('MANAJEMEN UMUM', 'GENERAL MANAGEMENT'),
     'PRODUCT & OPERATIONS': bi('PRODUK & OPERASIONAL', 'PRODUCT & OPERATIONS'),
     'FINANCE & PERFORMANCE': bi('KEUANGAN & PERFORMA', 'FINANCE & PERFORMANCE'),
@@ -751,6 +768,14 @@ export function EnterpriseAdminPage({
               mode="customers"
               currentUser={user}
               canUpdateUsers={false}
+            />
+          ) : null}
+
+          {currentId.startsWith('pm_') ? (
+            <AdminPartnershipManagementView
+              submenuId={currentId as AdminPartnershipSubmenuId}
+              onSelectSubmenu={(id) => selectSection(id)}
+              onPublicDataChanged={onPublicDataChanged}
             />
           ) : null}
 

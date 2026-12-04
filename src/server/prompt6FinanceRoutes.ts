@@ -3,6 +3,7 @@ import type { Express, NextFunction, Response } from 'express';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
+  affiliateProfiles,
   commissionPolicies,
   commissionPolicyVersions,
   commissionRecords,
@@ -346,6 +347,34 @@ export async function evaluateAndRecordOrderCommissions(
     }
   }
 
+  if (order.affiliateUserId && order.affiliateUserId !== order.buyerUserId) {
+    const [affRows, affPartnerRows] = await Promise.all([
+      db
+        .select()
+        .from(affiliateProfiles)
+        .where(eq(affiliateProfiles.userId, order.affiliateUserId))
+        .limit(1),
+      db
+        .select()
+        .from(partnerProfiles)
+        .where(eq(partnerProfiles.userId, order.affiliateUserId))
+        .limit(1),
+    ]);
+    if (affRows[0]?.activationStatus === 'ACTIVE' && affPartnerRows[0]) {
+      const existing = candidates.get(affPartnerRows[0].id);
+      candidates.set(affPartnerRows[0].id, {
+        partnerId: affPartnerRows[0].id,
+        partnerUserId: affPartnerRows[0].userId,
+        partnerTier: 'reseller',
+        partnerVerificationStatus: 'approved',
+        hasDirectReferralLink: true,
+        referralRelationshipId: existing?.referralRelationshipId ?? null,
+        isPartnerFulfillment: existing?.isPartnerFulfillment ?? false,
+        isPartnerOwnOrder: existing?.isPartnerOwnOrder ?? false,
+      });
+    }
+  }
+
   if (order.fulfillmentPartnerId) {
     const fulPartnerRows = await db
       .select()
@@ -458,6 +487,16 @@ export async function evaluateAndRecordOrderCommissions(
 
         const wallet = await ensureWalletExistsInTx(tx, cand.partnerId, cand.partnerUserId, order.currency);
         await recalculateAndSyncWalletInTx(tx, wallet.id, cand.partnerId, nowIso);
+
+        if (cand.partnerTier === 'reseller') {
+          await tx
+            .update(affiliateProfiles)
+            .set({
+              totalCommissionEarned: sql`${affiliateProfiles.totalCommissionEarned} + ${decision.commissionAmount}`,
+              updatedAt: nowIso,
+            })
+            .where(eq(affiliateProfiles.userId, cand.partnerUserId));
+        }
       });
 
       existingKeys.add(decision.idempotencyKey);

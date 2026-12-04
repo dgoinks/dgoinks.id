@@ -50,6 +50,9 @@ import { registerPrompt7BiRoutes } from './prompt7BiRoutes';
 import { registerPrompt8CommRoutes, type Prompt8CommRouteOptions } from './prompt8CommRoutes';
 import { registerResellerHybridRoutes } from './resellerHybridRoutes';
 import { registerResellerPackageRoutes } from './resellerPackageRoutes';
+import { registerDgoinksHubRoutes } from './dgoinksHubRoutes';
+import { registerDgoinksHubAdminRoutes } from './dgoinksHubAdminRoutes';
+import { registerUnifiedPartnershipRoutes } from './unifiedPartnershipRoutes';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -726,4 +729,11 @@ export function registerApiRoutes(
 
   // 18. Reseller Partnership Packages, Payments, Stock Reservations & Single-Account Activation
   registerResellerPackageRoutes(app);
+
+  // 19. DGOINKS Hub Operations, Warehouse, Procurement, Pickup Point, POS & Admin Governance
+  registerDgoinksHubRoutes(app);
+  registerDgoinksHubAdminRoutes(app);
+
+  // 20. Unified Account Profile, Kemitraan Saya, Affiliate Reseller 15-Menu, Supplier & Admin 13-Submenu Governance
+  registerUnifiedPartnershipRoutes(app);
 }
