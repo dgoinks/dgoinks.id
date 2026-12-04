@@ -15,6 +15,7 @@ import {
   Receipt,
   RefreshCw,
   Settings,
+  ShoppingBag,
   User,
   UserCircle,
 } from 'lucide-react';
@@ -29,7 +30,6 @@ import {
 } from '../../shared/unifiedPartnership';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { apiFetch } from '../../utils/sessionClient';
-import { BrandMark } from '../BrandMark';
 import { NotificationCenterView } from '../notifications/NotificationCenterView';
 import { ErrorState, LoadingState } from '../ui/StateViews';
 import { AffiliateCatalogLinksView } from './affiliate/AffiliateCatalogLinksView';
@@ -75,7 +75,7 @@ const MOBILE_TAB_ICONS: Record<AffiliateMobileTabKey, typeof Home> = {
   overview: Home,
   product_catalog: Box,
   affiliate_links: Link2,
-  referral_orders: Receipt,
+  referral_orders: ShoppingBag,
   account_hub: User,
 };
 
@@ -261,39 +261,35 @@ export function AffiliateResellerWorkspace({
       className="min-h-screen bg-[#F8FAF8] text-[#171A18] pb-[78px] lg:pb-10"
       data-testid="dashboard-reseller"
     >
-      {/* Mobile-First Sticky Top App Bar (56px height) */}
-      <div className="sticky top-0 z-30 border-b border-[#E7EBE8] bg-[#FFFFFF]/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-3.5 sm:px-6 lg:px-8">
+      {/* Mobile-First Sticky Top App Bar (Clean reference style: D + DGOINKS on left, Bell + Account on right) */}
+      <div className="sticky top-0 z-30 bg-[#F8FAF8]/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => navigateVoMenu('overview')}
-              className="shrink-0 rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-2.5 shrink-0 rounded-lg cursor-pointer"
               aria-label={bi('Beranda Virtual Office', 'Virtual Office Home')}
             >
-              <span className="lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#174B3D] font-display text-sm font-bold text-[#8FD85B]">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-[11px] bg-[#174B3D] font-display text-base font-bold text-[#FFFFFF]">
                 D
               </span>
-              <span className="hidden lg:inline-flex">
-                <BrandMark />
+              <span className="font-display text-lg font-bold tracking-tight text-[#174B3D]">
+                DGOINKS
               </span>
             </button>
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold tracking-tight text-[#174B3D] truncate">
-                DGOINKS VIRTUAL OFFICE · {bi('Affiliate Reseller Center', 'Affiliate Reseller Center')}
-              </p>
-              <p className="text-xs text-[#68716B] truncate">
-                <span className="font-semibold text-[#171A18]">{user.fullName}</span> ·{' '}
-                <span className="font-mono font-semibold text-[#174B3D]">
-                  {data.profile.affiliateCode}
-                </span>
-              </p>
-            </div>
+            <span className="hidden lg:inline-block text-xs font-medium text-[#68716B] truncate">
+              · {bi('Virtual Office Affiliate Reseller', 'Affiliate Reseller Virtual Office')} (
+              <span className="font-mono font-semibold text-[#174B3D]">
+                {data.profile.affiliateCode}
+              </span>
+              )
+            </span>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {availableWorkspaces.length > 1 && onSwitchWorkspace ? (
-              <div className="hidden xl:flex items-center gap-1 rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-1">
+              <div className="hidden xl:flex items-center gap-1 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-1">
                 {availableWorkspaces.map((ws) => (
                   <button
                     key={ws.roleCode}
@@ -315,7 +311,7 @@ export function AffiliateResellerWorkspace({
               type="button"
               onClick={() => void loadOverview()}
               aria-label={bi('Muat ulang data', 'Refresh data')}
-              className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] hover:bg-[#EAF6E5] cursor-pointer"
+              className="hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -324,11 +320,11 @@ export function AffiliateResellerWorkspace({
               type="button"
               onClick={() => navigateVoMenu('notifications')}
               aria-label={bi('Notifikasi', 'Notifications')}
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
             >
-              <Bell className="h-4 w-4" aria-hidden="true" />
+              <Bell className="h-[21px] w-[21px]" strokeWidth={1.9} aria-hidden="true" />
               {liveUnreadCount > 0 ? (
-                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#174B3D] px-1 text-[10px] font-bold tabular-nums text-[#8FD85B]">
+                <span className="absolute right-1.5 top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#174B3D] px-1 text-[10px] font-bold tabular-nums text-[#8FD85B]">
                   {liveUnreadCount}
                 </span>
               ) : null}
@@ -336,18 +332,18 @@ export function AffiliateResellerWorkspace({
 
             <button
               type="button"
-              onClick={() => navigateVoMenu('settings')}
-              aria-label={bi('Pengaturan', 'Settings')}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] hover:bg-[#EAF6E5] cursor-pointer"
+              onClick={() => navigateVoMenu('account_hub')}
+              aria-label={bi('Akun & Profil', 'Account & Profile')}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer lg:hidden"
             >
-              <Settings className="h-4 w-4" aria-hidden="true" />
+              <UserCircle className="h-[22px] w-[22px]" strokeWidth={1.9} aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={() => navigateVoMenu('profile')}
               aria-label={bi('Profil Saya', 'My Profile')}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] bg-[#174B3D] font-display text-xs font-bold text-[#8FD85B] cursor-pointer"
+              className="hidden lg:inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#174B3D] font-display text-xs font-bold text-[#FFFFFF] cursor-pointer"
             >
               {initials || 'DG'}
             </button>
@@ -535,11 +531,11 @@ export function AffiliateResellerWorkspace({
         </div>
       </div>
 
-      {/* Mobile Fixed 5-Tab Bottom Navigation Bar */}
+      {/* Mobile Fixed 5-Tab Bottom Navigation Bar (Clean white bar, Deep Green active state) */}
       <nav
         aria-label={bi('Navigasi Virtual Office Seluler', 'Mobile Virtual Office Navigation')}
         data-testid="affiliate-vo-bottom-nav"
-        className="fixed bottom-0 inset-x-0 z-40 border-t border-[#E7EBE8] bg-[#FFFFFF]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] lg:hidden no-print"
+        className="fixed bottom-0 inset-x-0 z-40 border-t border-[#E7EBE8] bg-[#FFFFFF] pb-[env(safe-area-inset-bottom)] lg:hidden no-print"
       >
         <div className="mx-auto grid h-16 max-w-lg grid-cols-5 items-center px-1.5">
           {AFFILIATE_VO_MOBILE_BOTTOM_TABS.map((tab) => {
@@ -554,13 +550,17 @@ export function AffiliateResellerWorkspace({
                 type="button"
                 onClick={() => navigateVoMenu(tab.key)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-[12px] px-1 text-[11px] transition-colors cursor-pointer ${
+                className={`relative flex h-12 flex-col items-center justify-center gap-1 px-1 text-[11px] transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-[#EAF6E5] text-[#174B3D] font-bold'
+                    ? 'text-[#174B3D] font-bold'
                     : 'text-[#68716B] hover:text-[#171A18] font-medium'
                 }`}
               >
-                <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+                <Icon
+                  className="h-5 w-5"
+                  strokeWidth={isActive ? 2.25 : 1.75}
+                  aria-hidden="true"
+                />
                 <span className="truncate max-w-full leading-none">
                   {language === 'id' ? tab.labelId : tab.labelEn}
                 </span>

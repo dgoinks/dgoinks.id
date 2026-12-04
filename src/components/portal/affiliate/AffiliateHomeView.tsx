@@ -1,17 +1,16 @@
 import {
-  ArrowRight,
   BadgeCheck,
   BarChart3,
   Box,
-  Coins,
+  Image,
   Link2,
-  Megaphone,
-  MousePointerClick,
   QrCode,
-  Receipt,
+  Send,
   Share2,
-  Sparkles,
+  ShoppingBag,
+  ShoppingCart,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { AuthenticatedUser } from '../../../shared/ecosystem';
@@ -103,50 +102,36 @@ export function AffiliateHomeView({
     menu: AffiliateVoMenuKey;
     label: string;
     Icon: typeof Box;
-    accentBg: string;
-    accentColor: string;
   }> = [
     {
       menu: 'product_catalog',
-      label: bi('Katalog Produk', 'Product Catalog'),
+      label: bi('Produk', 'Products'),
       Icon: Box,
-      accentBg: 'bg-[#EAF6E5]',
-      accentColor: 'text-[#174B3D]',
     },
     {
       menu: 'affiliate_links',
-      label: bi('Link Affiliate', 'Affiliate Links'),
+      label: bi('Link Saya', 'My Links'),
       Icon: Link2,
-      accentBg: 'bg-[#EEF4FF]',
-      accentColor: 'text-[#5B8DEF]',
     },
     {
       menu: 'qr_promotion',
-      label: bi('Bagikan QR', 'Share QR'),
+      label: bi('QR Code', 'QR Code'),
       Icon: QrCode,
-      accentBg: 'bg-[#F3EEFF]',
-      accentColor: 'text-[#9566D9]',
     },
     {
       menu: 'referral_orders',
-      label: bi('Pesanan Referral', 'Referral Orders'),
-      Icon: Receipt,
-      accentBg: 'bg-[#E9F8F6]',
-      accentColor: 'text-[#57B9B2]',
+      label: bi('Pesanan', 'Orders'),
+      Icon: ShoppingCart,
     },
     {
       menu: 'commission',
       label: bi('Komisi', 'Commissions'),
-      Icon: Coins,
-      accentBg: 'bg-[#FEF6EA]',
-      accentColor: 'text-[#F0AD55]',
+      Icon: Wallet,
     },
     {
       menu: 'promotional_materials',
-      label: bi('Materi Promosi', 'Promo Materials'),
-      Icon: Megaphone,
-      accentBg: 'bg-[#F1F3F2]',
-      accentColor: 'text-[#174B3D]',
+      label: bi('Promosi', 'Promo'),
+      Icon: Image,
     },
   ];
 
@@ -167,42 +152,50 @@ export function AffiliateHomeView({
     );
   };
 
+  const isActiveAccount = data.profile.activationStatus === 'active';
+
   return (
-    <div className="space-y-5" data-testid="affiliate-vo-home">
-      {/* 1. Welcome Card (Mobile Banking / Indonesian Superapp Clarity) */}
-      <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 shadow-[0_2px_10px_rgba(23,26,24,0.03)]">
+    <div className="space-y-6" data-testid="affiliate-vo-home">
+      {/* 1. Deep Forest Green Hero Welcome Card (Matching Reference Hierarchy) */}
+      <section className="rounded-[24px] bg-[#174B3D] p-5 sm:p-6 text-[#FFFFFF] shadow-[0_6px_20px_rgba(23,75,61,0.14)]">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-semibold text-[#174B3D]">
-                {bi('Affiliate Reseller DGOINKS', 'DGOINKS Affiliate Reseller')}
+            <p className="text-[11px] font-semibold tracking-wider text-[#B6D4C6] uppercase">
+              DGOINKS VIRTUAL OFFICE
+            </p>
+            <h1 className="mt-1 font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#FFFFFF]">
+              {bi('Selamat datang!', 'Welcome!')}
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-[#D7E8DF]">
+              Affiliate Reseller <span aria-hidden="true">·</span>{' '}
+              <span className="font-mono font-medium">{user.memberId}</span>
+              <span className="hidden sm:inline">
+                {' '}
+                <span aria-hidden="true">·</span> {data.profile.affiliateCode}
               </span>
-              <span className="text-[#68716B]">·</span>
-              <span className="font-mono font-semibold text-[#171A18] tabular-nums">
-                {data.profile.affiliateCode}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-[8px] bg-[#EAF6E5] px-2 py-0.5 text-[11px] font-semibold text-[#174B3D]">
-                {data.profile.activationStatus === 'active'
-                  ? bi('Status Aktif', 'Active Status')
-                  : data.profile.activationStatus}
+            </p>
+            <div className="mt-3.5">
+              <span className="inline-flex items-center gap-2 rounded-full bg-[#245E4F] px-3 py-1 text-xs font-semibold text-[#A8EB9E]">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full ${
+                    isActiveAccount ? 'bg-[#5FE28A]' : 'bg-[#F0AD55]'
+                  }`}
+                />
+                <span>
+                  {isActiveAccount
+                    ? bi('Akun Aktif', 'Active Account')
+                    : data.profile.activationStatus}
+                </span>
               </span>
             </div>
-            <h1 className="mt-1.5 font-display text-xl sm:text-2xl font-bold text-[#171A18] truncate">
-              {bi(`Selamat datang, ${user.fullName}`, `Welcome, ${user.fullName}`)}
-            </h1>
-            <p className="mt-1 text-xs sm:text-sm text-[#68716B]">
-              {bi(
-                'Bagikan produk resmi PT AINK JAYA SEJAHTERA tanpa stok barang dan pantau hasil promosi Anda di sini.',
-                'Share official PT AINK JAYA SEJAHTERA products with zero inventory and monitor performance here.'
-              )}
-            </p>
           </div>
 
-          <div className="flex flex-wrap gap-2 shrink-0">
+          <div className="hidden sm:flex flex-wrap gap-2 shrink-0">
             <button
               type="button"
               onClick={handleShareStore}
-              className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-[12px] bg-[#8FD85B] px-4 py-2.5 text-xs sm:text-sm font-bold text-[#171A18] hover:bg-[#82cc4e] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[12px] bg-[#8FD85B] px-4 py-2 text-xs font-bold text-[#171A18] hover:bg-[#82cc4e] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{bi('Bagikan Toko', 'Share Store')}</span>
@@ -210,163 +203,113 @@ export function AffiliateHomeView({
             <button
               type="button"
               onClick={() => onNavigateMenu('digital_card')}
-              className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#174B3D] hover:bg-[#EAF6E5] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[12px] bg-[#245E4F] px-4 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#2C6C5B] transition-colors cursor-pointer whitespace-nowrap"
             >
               <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{bi('Lihat Kartu Anggota', 'View Member Card')}</span>
+              <span>{bi('Kartu Anggota', 'Member Card')}</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* 2. 5-Step Onboarding Guide */}
-      <AffiliateOnboardingBanner
-        currentStepIndex={onboardingStepIndex}
-        completedSteps={completedOnboardingSteps}
-        dismissed={onboardingDismissed}
-        onSelectStep={onSelectOnboardingStep}
-        onMarkStepDone={onMarkOnboardingStepDone}
-        onNavigateMenu={onNavigateMenu}
-        onDismiss={onDismissOnboarding}
-        onFinishAll={onFinishOnboarding}
-        onReopen={onReopenOnboarding}
-      />
-
-      {/* 3. Performance Summary (4 Compact Cards) */}
-      <section aria-label={bi('Ringkasan Performa', 'Performance Summary')} className="space-y-2.5">
-        <div className="flex items-center justify-between px-0.5">
-          <h2 className="font-display text-sm sm:text-base font-bold text-[#171A18]">
-            {bi('Ringkasan Performa', 'Performance Summary')}
-          </h2>
-          <span className="text-[11px] font-medium text-[#68716B]">
-            {bi('Data real-time server', 'Real-time server data')}
-          </span>
-        </div>
+      {/* 2. Ringkasan Aktivitas (2x2 Mobile / 4-col Desktop Clean White Cards) */}
+      <section aria-label={bi('Ringkasan Aktivitas', 'Activity Summary')} className="space-y-3">
+        <h2 className="font-display text-base sm:text-lg font-bold text-[#174B3D]">
+          {bi('Ringkasan Aktivitas', 'Activity Summary')}
+        </h2>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#68716B]">
-                {bi('Total Klik', 'Total Clicks')}
-              </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#EEF4FF] text-[#5B8DEF]">
-                <MousePointerClick className="h-4 w-4" aria-hidden="true" />
-              </span>
-            </div>
-            <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#171A18]">
+          <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 shadow-[0_2px_8px_rgba(23,75,61,0.03)]">
+            <Send className="h-5 w-5 text-[#174B3D]" strokeWidth={1.9} aria-hidden="true" />
+            <p className="mt-3 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums text-[#171A18]">
               {data.profile.totalClicks.toLocaleString('id-ID')}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#68716B]">
-              {bi('Klik tautan promosi', 'Promotional link clicks')}
-            </p>
+            <p className="mt-1.5 text-xs text-[#68716B]">{bi('Total Klik', 'Total Clicks')}</p>
           </div>
 
-          <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#68716B]">
-                {bi('Pesanan Referral', 'Referral Orders')}
-              </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#E9F8F6] text-[#57B9B2]">
-                <Receipt className="h-4 w-4" aria-hidden="true" />
-              </span>
-            </div>
-            <p className="mt-2 font-display text-2xl font-bold tabular-nums text-[#171A18]">
+          <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 shadow-[0_2px_8px_rgba(23,75,61,0.03)]">
+            <ShoppingBag
+              className="h-5 w-5 text-[#174B3D]"
+              strokeWidth={1.9}
+              aria-hidden="true"
+            />
+            <p className="mt-3 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums text-[#171A18]">
               {data.profile.totalOrders.toLocaleString('id-ID')}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#68716B]">
-              {bi('Pesanan lewat link Anda', 'Orders via your link')}
+            <p className="mt-1.5 text-xs text-[#68716B]">
+              {bi('Pesanan Referral', 'Referral Orders')}
             </p>
           </div>
 
-          <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#68716B]">
-                {bi('Penjualan Teratribusi', 'Attributed Sales')}
-              </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#F3EEFF] text-[#9566D9]">
-                <TrendingUp className="h-4 w-4" aria-hidden="true" />
-              </span>
-            </div>
-            <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-[#171A18]">
+          <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 shadow-[0_2px_8px_rgba(23,75,61,0.03)]">
+            <TrendingUp
+              className="h-5 w-5 text-[#174B3D]"
+              strokeWidth={1.9}
+              aria-hidden="true"
+            />
+            <p className="mt-3 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums text-[#171A18] truncate">
               {formatRp(data.profile.totalAttributedSales)}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#68716B]">
-              {bi('Total nilai transaksi', 'Attributed gross order value')}
-            </p>
+            <p className="mt-1.5 text-xs text-[#68716B]">{bi('Penjualan', 'Sales')}</p>
           </div>
 
-          <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#68716B]">
-                {bi('Komisi Tercatat', 'Recorded Commission')}
-              </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#EAF6E5] text-[#174B3D]">
-                <Coins className="h-4 w-4" aria-hidden="true" />
-              </span>
-            </div>
-            <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-[#174B3D]">
+          <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 shadow-[0_2px_8px_rgba(23,75,61,0.03)]">
+            <Wallet className="h-5 w-5 text-[#174B3D]" strokeWidth={1.9} aria-hidden="true" />
+            <p className="mt-3 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums text-[#171A18] truncate">
               {formatRp(data.profile.totalCommissionEarned)}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#68716B]">
-              {bi(
-                `Siap cair: ${formatRp(data.profile.availableForPayout)}`,
-                `Withdrawable: ${formatRp(data.profile.availableForPayout)}`
-              )}
-            </p>
+            <p className="mt-1.5 text-xs text-[#68716B]">{bi('Komisi', 'Commission')}</p>
           </div>
         </div>
-
-        {totalAllZeros ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[14px] border border-[#E7EBE8] bg-[#FFFFFF] px-4 py-3 text-xs">
-            <div className="flex items-start gap-2.5 text-[#68716B]">
-              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#174B3D]" aria-hidden="true" />
-              <span>
-                {bi(
-                  'Belum ada klik atau pesanan tercatat. Mulai pilih produk dari Katalog Produk lalu bagikan tautan atau QR Anda ke calon pembeli.',
-                  'No clicks or orders recorded yet. Pick a product in Product Catalog and share your link or QR code.'
-                )}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigateMenu('product_catalog')}
-              className="inline-flex items-center gap-1 font-semibold text-[#174B3D] hover:underline shrink-0 cursor-pointer"
-            >
-              <span>{bi('Pilih Produk Pertama', 'Pick First Product')}</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
       </section>
 
-      {/* 4. Quick Actions */}
-      <section aria-label={bi('Aksi Cepat', 'Quick Actions')} className="space-y-2.5">
-        <h2 className="px-0.5 font-display text-sm sm:text-base font-bold text-[#171A18]">
-          {bi('Aksi Cepat', 'Quick Actions')}
+      {/* 3. Akses Cepat (3x2 Mobile / 6-col Desktop Monochrome #174B3D Icons) */}
+      <section aria-label={bi('Akses Cepat', 'Quick Access')} className="space-y-3">
+        <h2 className="font-display text-base sm:text-lg font-bold text-[#174B3D]">
+          {bi('Akses Cepat', 'Quick Access')}
         </h2>
         <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
-          {quickActions.map(({ menu, label, Icon, accentBg, accentColor }) => (
+          {quickActions.map(({ menu, label, Icon }) => (
             <button
               key={menu}
               type="button"
               onClick={() => onNavigateMenu(menu)}
-              className="flex min-h-[82px] flex-col items-center justify-center gap-2 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-3 text-center hover:border-[#8FD85B] hover:bg-[#EAF6E5]/45 transition-colors cursor-pointer"
+              className="flex min-h-[86px] flex-col items-center justify-center gap-2 rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] px-2 py-3.5 text-center shadow-[0_2px_8px_rgba(23,75,61,0.03)] hover:border-[#174B3D]/35 hover:bg-[#EAF6E5]/35 transition-colors cursor-pointer"
             >
-              <span
-                className={`flex h-10 w-10 items-center justify-center rounded-[12px] ${accentBg} ${accentColor}`}
-              >
-                <Icon className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <span className="text-[11px] sm:text-xs font-semibold leading-tight text-[#171A18]">
-                {label}
-              </span>
+              <Icon className="h-5 w-5 text-[#174B3D]" strokeWidth={1.85} aria-hidden="true" />
+              <span className="text-xs font-medium leading-tight text-[#171A18]">{label}</span>
             </button>
           ))}
         </div>
       </section>
 
-      {/* 5. Affiliate Performance Section (Period Tabs + Real Chart + Top Links) */}
-      <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-4">
+      {/* 4. Starter / Next Action Callout Card (Matches "Mulai dapat komisi pertamamu") */}
+      {totalAllZeros ? (
+        <section
+          aria-label={bi('Mulai dapat komisi pertamamu', 'Start earning your first commission')}
+          className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-5 sm:p-6 shadow-[0_2px_10px_rgba(23,75,61,0.03)]"
+        >
+          <h3 className="font-display text-base sm:text-lg font-bold text-[#171A18]">
+            {bi('Mulai dapat komisi pertamamu', 'Start earning your first commission')}
+          </h3>
+          <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-[#68716B]">
+            {bi(
+              'Pilih produk DGOINKS, buat link affiliate, lalu bagikan kepada calon pelanggan.',
+              'Choose official DGOINKS products, generate an affiliate link, and share with potential buyers.'
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigateMenu('product_catalog')}
+            className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#DCF3DE] px-6 py-2.5 text-xs sm:text-sm font-semibold text-[#174B3D] hover:bg-[#CBEAD0] transition-colors cursor-pointer"
+          >
+            {bi('Mulai dari Katalog Produk', 'Start from Product Catalog')}
+          </button>
+        </section>
+      ) : null}
+
+      {/* 5. Affiliate Performance Section (Real Period Chart + Top Products) */}
+      <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-4 shadow-[0_2px_8px_rgba(23,75,61,0.03)]">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="font-display text-base font-bold text-[#171A18]">
@@ -374,7 +317,7 @@ export function AffiliateHomeView({
             </h2>
             <p className="text-xs text-[#68716B]">
               {bi(
-                'Klik tautan, pesanan referral, dan nilai penjualan berdasarkan periode nyata.',
+                'Klik tautan, pesanan referral, dan penjualan berdasarkan periode nyata.',
                 'Link clicks, referral orders, and attributed sales from real server logs.'
               )}
             </p>
@@ -414,13 +357,13 @@ export function AffiliateHomeView({
         <div className="grid grid-cols-3 gap-2.5">
           <div className="rounded-[12px] bg-[#F8FAF8] border border-[#E7EBE8] px-3 py-2.5">
             <p className="text-[11px] text-[#68716B]">{bi('Klik Periode', 'Period Clicks')}</p>
-            <p className="mt-0.5 font-display text-base font-bold tabular-nums text-[#5B8DEF]">
+            <p className="mt-0.5 font-display text-base font-bold tabular-nums text-[#174B3D]">
               {perf.periodClicks}
             </p>
           </div>
           <div className="rounded-[12px] bg-[#F8FAF8] border border-[#E7EBE8] px-3 py-2.5">
             <p className="text-[11px] text-[#68716B]">{bi('Pesanan Periode', 'Period Orders')}</p>
-            <p className="mt-0.5 font-display text-base font-bold tabular-nums text-[#57B9B2]">
+            <p className="mt-0.5 font-display text-base font-bold tabular-nums text-[#174B3D]">
               {perf.periodOrders}
             </p>
           </div>
@@ -432,29 +375,23 @@ export function AffiliateHomeView({
           </div>
         </div>
 
-        {/* Clean Responsive SVG / Bar Activity Chart */}
+        {/* Chart */}
         {perf.periodClicks === 0 && perf.periodOrders === 0 ? (
-          <div className="rounded-[14px] border border-dashed border-[#DCE8D0] bg-[#F8FAF8] px-4 py-7 text-center">
-            <BarChart3 className="mx-auto h-7 w-7 text-[#174B3D]/55" aria-hidden="true" />
+          <div className="rounded-[14px] border border-dashed border-[#DCE8D0] bg-[#F8FAF8] px-4 py-6 text-center">
+            <BarChart3 className="mx-auto h-6 w-6 text-[#174B3D]/55" aria-hidden="true" />
             <p className="mt-2 text-xs sm:text-sm font-semibold text-[#171A18]">
               {bi(
                 'Belum ada grafik klik atau pesanan pada periode ini',
                 'No clicks or referral orders recorded in this period yet'
               )}
             </p>
-            <p className="mt-1 text-xs text-[#68716B]">
-              {bi(
-                'Bagikan link toko atau produk Anda untuk melihat tren kunjungan dan pesanan referral secara otomatis.',
-                'Share your storefront or product links to see real visitor click & referral trends.'
-              )}
-            </p>
             <button
               type="button"
               onClick={handleShareStore}
-              className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#174B3D] px-3.5 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#123c31] cursor-pointer"
+              className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-[11px] bg-[#DCF3DE] px-4 py-2 text-xs font-semibold text-[#174B3D] hover:bg-[#CBEAD0] cursor-pointer"
             >
               <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{bi('Bagikan Link Sekarang', 'Share Link Now')}</span>
+              <span>{bi('Bagikan Link Toko Sekarang', 'Share Store Link Now')}</span>
             </button>
           </div>
         ) : (
@@ -463,7 +400,7 @@ export function AffiliateHomeView({
               <span>{bi('Tren Klik vs Pesanan', 'Clicks vs Orders Trend')}</span>
               <span className="flex items-center gap-3">
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-[#5B8DEF]" />
+                  <span className="h-2 w-2 rounded-xs bg-[#174B3D]" />
                   {bi('Klik', 'Clicks')}
                 </span>
                 <span className="inline-flex items-center gap-1">
@@ -472,7 +409,12 @@ export function AffiliateHomeView({
                 </span>
               </span>
             </div>
-            <div className="grid gap-2 items-end h-32 pt-3" style={{ gridTemplateColumns: `repeat(${perf.chartSeries.length}, minmax(0, 1fr))` }}>
+            <div
+              className="grid gap-2 items-end h-32 pt-3"
+              style={{
+                gridTemplateColumns: `repeat(${perf.chartSeries.length}, minmax(0, 1fr))`,
+              }}
+            >
               {perf.chartSeries.map((bucket) => {
                 const clickH = Math.max(
                   bucket.clicks > 0 ? 12 : 4,
@@ -490,7 +432,7 @@ export function AffiliateHomeView({
                   >
                     <div className="flex items-end justify-center gap-1 w-full h-[88px]">
                       <div
-                        className="w-2.5 sm:w-3 rounded-t-[4px] bg-[#5B8DEF] transition-all"
+                        className="w-2.5 sm:w-3 rounded-t-[4px] bg-[#174B3D] transition-all"
                         style={{ height: `${clickH}%` }}
                       />
                       {bucket.orders > 0 ? (
@@ -527,10 +469,7 @@ export function AffiliateHomeView({
             </div>
             {perf.topClickedLinks.length === 0 ? (
               <p className="mt-2.5 text-xs text-[#68716B]">
-                {bi(
-                  'Belum ada klik pada tautan produk.',
-                  'No product link clicks recorded yet.'
-                )}
+                {bi('Belum ada klik pada tautan produk.', 'No product link clicks recorded yet.')}
               </p>
             ) : (
               <ul className="mt-2.5 space-y-2">
@@ -540,7 +479,7 @@ export function AffiliateHomeView({
                     className="flex items-center justify-between gap-2 rounded-[10px] bg-[#FFFFFF] px-3 py-2 border border-[#E7EBE8] text-xs"
                   >
                     <span className="truncate font-medium text-[#171A18]">{lnk.title}</span>
-                    <span className="shrink-0 font-bold tabular-nums text-[#5B8DEF]">
+                    <span className="shrink-0 font-bold tabular-nums text-[#174B3D]">
                       {lnk.clicks} {bi('klik', 'clicks')}
                     </span>
                   </li>
@@ -589,7 +528,7 @@ export function AffiliateHomeView({
       </section>
 
       {/* 6. Recent Activity */}
-      <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
+      <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3 shadow-[0_2px_8px_rgba(23,75,61,0.03)]">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-[#171A18]">
@@ -612,10 +551,10 @@ export function AffiliateHomeView({
         </div>
 
         {perf.recentActivities.length === 0 ? (
-          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] px-4 py-6 text-center text-xs text-[#68716B]">
+          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] px-4 py-5 text-center text-xs text-[#68716B]">
             {bi(
-              'Aktivitas Anda masih kosong. Buat link affiliate dan bagikan produk DGOINKS untuk mulai mencatat aktivitas real-time.',
-              'No recent activity yet. Create an affiliate link and share DGOINKS products to start tracking.'
+              'Aktivitas Anda masih kosong. Bagikan produk DGOINKS untuk mulai mencatat klik dan komisi secara real-time.',
+              'No recent activity yet. Share DGOINKS products to start tracking clicks and commissions.'
             )}
           </div>
         ) : (
@@ -640,6 +579,19 @@ export function AffiliateHomeView({
           </div>
         )}
       </section>
+
+      {/* 7. 5-Step Onboarding Guide (Compact/Non-intrusive below fold so Beranda stays serene) */}
+      <AffiliateOnboardingBanner
+        currentStepIndex={onboardingStepIndex}
+        completedSteps={completedOnboardingSteps}
+        dismissed={onboardingDismissed}
+        onSelectStep={onSelectOnboardingStep}
+        onMarkStepDone={onMarkOnboardingStepDone}
+        onNavigateMenu={onNavigateMenu}
+        onDismiss={onDismissOnboarding}
+        onFinishAll={onFinishOnboarding}
+        onReopen={onReopenOnboarding}
+      />
     </div>
   );
 }

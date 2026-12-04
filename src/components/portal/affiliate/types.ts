@@ -122,7 +122,9 @@ export interface AffiliateOverviewData {
 }
 
 export function formatRp(amount: number | null | undefined): string {
-  return `Rp ${Math.round(Number(amount || 0)).toLocaleString('id-ID')}`;
+  const num = Math.round(Number(amount || 0));
+  if (num === 0) return 'Rp0';
+  return `Rp ${num.toLocaleString('id-ID')}`;
 }
 
 export function formatShortDate(iso: string | null | undefined, lang: 'id' | 'en'): string {
