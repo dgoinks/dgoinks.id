@@ -19,6 +19,7 @@ interface HeaderProps {
   onLogout: () => void;
   mobileMenuOpen: boolean;
   onToggleMobileMenu: () => void;
+  hideOnMobile?: boolean;
 }
 
 export function Header({
@@ -34,6 +35,7 @@ export function Header({
   onLogout,
   mobileMenuOpen,
   onToggleMobileMenu,
+  hideOnMobile = false,
 }: HeaderProps) {
   const t = getSiteTranslations(language);
 
@@ -53,7 +55,11 @@ export function Header({
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#DCE8D0] bg-[#FAFFF4]/95 backdrop-blur-md">
+    <header
+      className={`${
+        hideOnMobile ? 'hidden lg:block ' : ''
+      }sticky top-0 z-40 border-b border-[#DCE8D0] bg-[#FAFFF4]/95 backdrop-blur-md`}
+    >
       <div
         aria-hidden="true"
         className="h-[3px] w-full bg-gradient-to-r from-[#28643B] via-[#A8D92F] to-[#63C6E8]"

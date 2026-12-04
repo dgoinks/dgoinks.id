@@ -608,3 +608,684 @@ export type UnifiedPortalTabKey =
   | 'kemitraan_saya'
   | 'security'
   | 'help';
+
+// ============================================================================
+// MOBILE-FIRST VIRTUAL OFFICE & AFFILIATE RESELLER DASHBOARD PURE HELPERS
+// ============================================================================
+
+export type AffiliateVoMenuKey =
+  | 'overview'
+  | 'product_catalog'
+  | 'affiliate_links'
+  | 'referral_orders'
+  | 'commission'
+  | 'qr_promotion'
+  | 'promotional_materials'
+  | 'click_statistics'
+  | 'profile'
+  | 'digital_card'
+  | 'notifications'
+  | 'help'
+  | 'settings';
+
+export type AffiliateMobileTabKey =
+  | 'overview'
+  | 'product_catalog'
+  | 'affiliate_links'
+  | 'referral_orders'
+  | 'account_hub';
+
+export interface AffiliateVoMenuItemDef {
+  key: AffiliateVoMenuKey;
+  labelId: string;
+  labelEn: string;
+  descId: string;
+  descEn: string;
+}
+
+export interface AffiliateVoMenuGroupDef {
+  groupId: 'main' | 'promo' | 'account';
+  titleId: string;
+  titleEn: string;
+  items: AffiliateVoMenuItemDef[];
+}
+
+export const AFFILIATE_VO_MENU_GROUPS: AffiliateVoMenuGroupDef[] = [
+  {
+    groupId: 'main',
+    titleId: 'MENU UTAMA',
+    titleEn: 'MAIN MENU',
+    items: [
+      {
+        key: 'overview',
+        labelId: 'Beranda',
+        labelEn: 'Home',
+        descId: 'Ringkasan aktivitas dan performa reseller.',
+        descEn: 'Activity summary and reseller performance.',
+      },
+      {
+        key: 'product_catalog',
+        labelId: 'Katalog Produk',
+        labelEn: 'Product Catalog',
+        descId: 'Melihat produk resmi DGOINKS yang dapat dipromosikan.',
+        descEn: 'Browse official DGOINKS products ready for promotion.',
+      },
+      {
+        key: 'affiliate_links',
+        labelId: 'Link Affiliate Saya',
+        labelEn: 'My Affiliate Links',
+        descId: 'Membuat, melihat, dan menyalin link affiliate produk.',
+        descEn: 'Create, inspect, and copy product affiliate links.',
+      },
+      {
+        key: 'referral_orders',
+        labelId: 'Pesanan Referral',
+        labelEn: 'Referral Orders',
+        descId: 'Memantau pesanan yang teratribusi ke link reseller.',
+        descEn: 'Track customer orders attributed to your links.',
+      },
+      {
+        key: 'commission',
+        labelId: 'Komisi Saya',
+        labelEn: 'My Commissions',
+        descId: 'Melihat komisi tercatat, status komisi, dan riwayat pembayaran.',
+        descEn: 'Inspect recorded commissions, statuses, and payout history.',
+      },
+    ],
+  },
+  {
+    groupId: 'promo',
+    titleId: 'PROMOSI',
+    titleEn: 'PROMOTION',
+    items: [
+      {
+        key: 'qr_promotion',
+        labelId: 'QR Code Saya',
+        labelEn: 'My QR Code',
+        descId: 'Membuat dan membagikan QR Code affiliate.',
+        descEn: 'Generate and share affiliate QR codes.',
+      },
+      {
+        key: 'promotional_materials',
+        labelId: 'Materi Promosi',
+        labelEn: 'Promotional Materials',
+        descId: 'Gambar produk, poster, deskripsi, dan materi resmi perusahaan.',
+        descEn: 'Official product images, captions, and promotional copy.',
+      },
+      {
+        key: 'click_statistics',
+        labelId: 'Statistik Promosi',
+        labelEn: 'Promotion Statistics',
+        descId: 'Klik, performa link, dan produk populer.',
+        descEn: 'Clicks, link performance, and popular products.',
+      },
+    ],
+  },
+  {
+    groupId: 'account',
+    titleId: 'AKUN',
+    titleEn: 'ACCOUNT',
+    items: [
+      {
+        key: 'profile',
+        labelId: 'Profil Saya',
+        labelEn: 'My Profile',
+        descId: 'Data profil dan informasi akun.',
+        descEn: 'Profile details and account identity.',
+      },
+      {
+        key: 'digital_card',
+        labelId: 'Kartu Anggota',
+        labelEn: 'Member Card',
+        descId: 'Digital Member Card dan Affiliate ID.',
+        descEn: 'Digital Member Card and Affiliate ID.',
+      },
+      {
+        key: 'notifications',
+        labelId: 'Notifikasi',
+        labelEn: 'Notifications',
+        descId: 'Informasi aktivitas dan pengumuman.',
+        descEn: 'Activity updates and announcements.',
+      },
+      {
+        key: 'help',
+        labelId: 'Bantuan',
+        labelEn: 'Help',
+        descId: 'Panduan penggunaan dan layanan bantuan.',
+        descEn: 'Usage guide and support helpdesk.',
+      },
+      {
+        key: 'settings',
+        labelId: 'Pengaturan',
+        labelEn: 'Settings',
+        descId: 'Pengaturan akun dan keamanan.',
+        descEn: 'Account security and payout bank settings.',
+      },
+    ],
+  },
+];
+
+export interface AffiliateBottomTabDef {
+  key: AffiliateMobileTabKey;
+  labelId: string;
+  labelEn: string;
+}
+
+export const AFFILIATE_VO_MOBILE_BOTTOM_TABS: AffiliateBottomTabDef[] = [
+  { key: 'overview', labelId: 'Beranda', labelEn: 'Home' },
+  { key: 'product_catalog', labelId: 'Produk', labelEn: 'Products' },
+  { key: 'affiliate_links', labelId: 'Link Saya', labelEn: 'My Links' },
+  { key: 'referral_orders', labelId: 'Pesanan', labelEn: 'Orders' },
+  { key: 'account_hub', labelId: 'Akun', labelEn: 'Account' },
+];
+
+export const AFFILIATE_ONBOARDING_STEPS = [
+  {
+    step: 1,
+    targetMenu: 'overview' as AffiliateVoMenuKey,
+    titleId: 'LANGKAH 1 — Kenali Virtual Office',
+    titleEn: 'STEP 1 — Explore Virtual Office',
+    bodyId:
+      'Gunakan Menu Utama untuk memantau klik, pesanan referral, dan komisi resmi Anda secara real-time dalam satu layar.',
+    bodyEn:
+      'Use Main Menu to monitor your clicks, referral orders, and official commissions in one place.',
+    ctaId: 'Lanjut ke Langkah 2',
+    ctaEn: 'Next Step',
+  },
+  {
+    step: 2,
+    targetMenu: 'product_catalog' as AffiliateVoMenuKey,
+    titleId: 'LANGKAH 2 — Pilih Produk',
+    titleEn: 'STEP 2 — Choose Products',
+    bodyId:
+      'Buka Katalog Produk untuk melihat produk resmi PT AINK JAYA SEJAHTERA beserta harga resmi dan ketersediaannya.',
+    bodyEn:
+      'Open Product Catalog to browse official PT AINK JAYA SEJAHTERA products and stock availability.',
+    ctaId: 'Buka Katalog Produk',
+    ctaEn: 'Open Catalog',
+  },
+  {
+    step: 3,
+    targetMenu: 'affiliate_links' as AffiliateVoMenuKey,
+    titleId: 'LANGKAH 3 — Buat Link Affiliate',
+    titleEn: 'STEP 3 — Create Affiliate Link',
+    bodyId:
+      'Tekan tombol Buat Link pada produk pilihan Anda. Sistem mencatat identitas affiliate Anda secara otomatis di server.',
+    bodyEn:
+      'Tap Create Link on any official product. The server automatically attaches your affiliate attribution.',
+    ctaId: 'Buka Link Affiliate',
+    ctaEn: 'Open Affiliate Links',
+  },
+  {
+    step: 4,
+    targetMenu: 'qr_promotion' as AffiliateVoMenuKey,
+    titleId: 'LANGKAH 4 — Bagikan Link',
+    titleEn: 'STEP 4 — Share Link & QR',
+    bodyId:
+      'Salin tautan atau gunakan tombol Bagikan & QR Code Saya ke WhatsApp, media sosial, maupun kontak pelanggan.',
+    bodyEn:
+      'Copy or share your link and QR Code via WhatsApp, social channels, or your device share sheet.',
+    ctaId: 'Lihat QR & Bagikan',
+    ctaEn: 'View QR & Share',
+  },
+  {
+    step: 5,
+    targetMenu: 'commission' as AffiliateVoMenuKey,
+    titleId: 'LANGKAH 5 — Pantau Hasil',
+    titleEn: 'STEP 5 — Track Results',
+    bodyId:
+      'Pantau klik masuk, pesanan referral, dan komisi Level-1 dari pesanan produk fisik lunas di menu Pesanan & Komisi.',
+    bodyEn:
+      'Monitor incoming clicks, referral orders, and verified Level-1 product commissions in Orders & Commissions.',
+    ctaId: 'Selesai & Mulai',
+    ctaEn: 'Finish & Start',
+  },
+] as const;
+
+const STAFF_OPERATIONAL_ROLES = new Set([
+  'super_admin',
+  'admin',
+  'inventory_manager',
+  'warehouse_manager',
+  'procurement_officer',
+  'order_manager',
+]);
+
+export function resolvePostLoginDestination(params: {
+  roleCode: RoleCode | string;
+  secondaryRoles?: string[];
+  partnerTierMemberships?: Array<{
+    partnerTier: string;
+    partnerCode: string;
+    activationStatus: string;
+  }>;
+  legacyPartnerProfile?: {
+    partnerTier: string;
+    partnerCode: string;
+    verificationStatus: string;
+  } | null;
+  preferredWorkspaceRole?: string | null;
+  requestedPortalTab?: string | null;
+}): {
+  route: 'portal';
+  portalTab: 'operations_dashboard' | 'role_workspace' | 'kemitraan_saya' | 'notifications';
+  workspaceRole: WorkspaceMembershipOption['roleCode'];
+  availableWorkspaces: WorkspaceMembershipOption[];
+} {
+  const isStaffOps =
+    STAFF_OPERATIONAL_ROLES.has(params.roleCode) ||
+    (params.secondaryRoles ?? []).some((rc) => STAFF_OPERATIONAL_ROLES.has(rc));
+
+  const availableWorkspaces = resolveUserAvailableWorkspaces({
+    roleCode: params.roleCode,
+    secondaryRoles: params.secondaryRoles,
+    partnerTierMemberships: params.partnerTierMemberships,
+    legacyPartnerProfile: params.legacyPartnerProfile,
+  });
+
+  if (params.requestedPortalTab === 'kemitraan_saya' && !isStaffOps) {
+    return {
+      route: 'portal',
+      portalTab: 'kemitraan_saya',
+      workspaceRole:
+        availableWorkspaces.find((w) => w.roleCode !== 'customer_member')?.roleCode ??
+        'customer_member',
+      availableWorkspaces,
+    };
+  }
+
+  if (params.requestedPortalTab === 'notifications') {
+    return {
+      route: 'portal',
+      portalTab: 'notifications',
+      workspaceRole:
+        availableWorkspaces.find((w) => w.roleCode !== 'customer_member')?.roleCode ??
+        'customer_member',
+      availableWorkspaces,
+    };
+  }
+
+  if (isStaffOps) {
+    return {
+      route: 'portal',
+      portalTab: 'operations_dashboard',
+      workspaceRole:
+        availableWorkspaces.find((w) => w.roleCode !== 'customer_member')?.roleCode ??
+        'customer_member',
+      availableWorkspaces,
+    };
+  }
+
+  // Strictly validate saved workspace preference against server-approved active workspaces
+  const preferredValid =
+    params.preferredWorkspaceRole &&
+    availableWorkspaces.find((w) => w.roleCode === params.preferredWorkspaceRole);
+
+  if (preferredValid) {
+    return {
+      route: 'portal',
+      portalTab: 'role_workspace',
+      workspaceRole: preferredValid.roleCode,
+      availableWorkspaces,
+    };
+  }
+
+  const priorityOrder: WorkspaceMembershipOption['roleCode'][] = [
+    'reseller',
+    'dgoinks_hub',
+    'distributor',
+    'supplier',
+    'customer_member',
+  ];
+
+  const picked =
+    priorityOrder
+      .map((code) => availableWorkspaces.find((w) => w.roleCode === code))
+      .find((w): w is WorkspaceMembershipOption => Boolean(w)) ?? availableWorkspaces[0];
+
+  return {
+    route: 'portal',
+    portalTab: 'role_workspace',
+    workspaceRole: picked?.roleCode ?? 'customer_member',
+    availableWorkspaces,
+  };
+}
+
+export type AffiliatePerformancePeriod = 'today' | '7d' | '30d';
+
+export type ReferralOrderFilter =
+  | 'all'
+  | 'awaiting_payment'
+  | 'processing'
+  | 'shipped'
+  | 'completed'
+  | 'cancelled';
+
+export function filterReferralOrders<
+  T extends { orderStatus: string; paymentStatus: string },
+>(orders: T[], filter: ReferralOrderFilter): T[] {
+  if (filter === 'all') return orders;
+  return orders.filter((ord) => {
+    const os = (ord.orderStatus || '').toLowerCase();
+    const ps = (ord.paymentStatus || '').toLowerCase();
+    switch (filter) {
+      case 'awaiting_payment':
+        return (
+          os !== 'cancelled' &&
+          os !== 'refunded' &&
+          (ps === 'unpaid' || ps === 'pending' || ps === 'awaiting_payment')
+        );
+      case 'processing':
+        return (
+          ps === 'paid' &&
+          (os === 'pending' || os === 'confirmed' || os === 'processing' || os === 'packed')
+        );
+      case 'shipped':
+        return os === 'shipped' || os === 'in_transit' || os === 'ready_for_pickup';
+      case 'completed':
+        return os === 'completed' || os === 'delivered';
+      case 'cancelled':
+        return os === 'cancelled' || os === 'refunded' || ps === 'failed' || ps === 'refunded';
+      default:
+        return true;
+    }
+  });
+}
+
+export function summarizeAffiliateCommissions(
+  commissions: Array<{ status: string; commissionAmount: number }>,
+  payouts: Array<{ status: string; requestedAmount: number }>,
+  serverAvailableForPayout: number
+): {
+  totalRecorded: number;
+  pendingAmount: number;
+  approvedAmount: number;
+  paidAmount: number;
+  reversedOrCancelledAmount: number;
+  availableForPayout: number;
+} {
+  let pendingAmount = 0;
+  let approvedAmount = 0;
+  let paidCommissionRows = 0;
+  let reversedOrCancelledAmount = 0;
+  let totalRecorded = 0;
+
+  for (const c of commissions) {
+    const amt = Number(c.commissionAmount || 0);
+    const st = (c.status || '').toLowerCase();
+    if (st === 'pending') {
+      pendingAmount += amt;
+      totalRecorded += amt;
+    } else if (st === 'approved') {
+      approvedAmount += amt;
+      totalRecorded += amt;
+    } else if (st === 'paid') {
+      paidCommissionRows += amt;
+      totalRecorded += amt;
+    } else if (st === 'reversed' || st === 'cancelled') {
+      reversedOrCancelledAmount += amt;
+    }
+  }
+
+  const paidFromPayouts = payouts
+    .filter((p) => (p.status || '').toLowerCase() === 'paid')
+    .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
+
+  return {
+    totalRecorded,
+    pendingAmount,
+    approvedAmount,
+    paidAmount: Math.max(paidCommissionRows, paidFromPayouts),
+    reversedOrCancelledAmount,
+    availableForPayout: Math.max(0, Number(serverAvailableForPayout || 0)),
+  };
+}
+
+export interface AffiliateChartBucket {
+  dateKey: string;
+  label: string;
+  clicks: number;
+  orders: number;
+  salesAmount: number;
+}
+
+export interface AffiliateActivityItem {
+  id: string;
+  kind: 'click' | 'order_in' | 'order_paid' | 'order_done' | 'commission_recorded' | 'commission_adjusted';
+  titleId: string;
+  titleEn: string;
+  detailId: string;
+  detailEn: string;
+  amount?: number;
+  createdAt: string;
+}
+
+export function computeAffiliatePerformanceSnapshot(params: {
+  period: AffiliatePerformancePeriod;
+  links: Array<{
+    id: string;
+    productId: string | null;
+    linkCode: string;
+    title: string;
+    clicksCount: number;
+    ordersCount: number;
+    attributedSalesAmount: number;
+  }>;
+  recentClicks: Array<{
+    id: string;
+    linkCode: string;
+    targetPath: string;
+    createdAt: string;
+  }>;
+  orders: Array<{
+    id: string;
+    orderNumber: string;
+    orderStatus: string;
+    paymentStatus: string;
+    totalAmount: number;
+    affiliateCode: string | null;
+    productsSummary?: string;
+    createdAt: string;
+  }>;
+  commissions: Array<{
+    id: string;
+    commissionNumber: string;
+    sourceOrderNumber: string;
+    commissionAmount: number;
+    status: string;
+    calculatedAt: string;
+  }>;
+  nowMs?: number;
+}): {
+  periodClicks: number;
+  periodOrders: number;
+  periodSalesAmount: number;
+  periodCommissionAmount: number;
+  chartSeries: AffiliateChartBucket[];
+  topClickedLinks: Array<{ linkCode: string; title: string; clicks: number }>;
+  topSellingLinks: Array<{ linkCode: string; title: string; orders: number; salesAmount: number }>;
+  recentActivities: AffiliateActivityItem[];
+} {
+  const now = new Date(params.nowMs ?? Date.now());
+  const startMs = (() => {
+    if (params.period === 'today') {
+      const startOfDay = new Date(now);
+      startOfDay.setHours(0, 0, 0, 0);
+      return startOfDay.getTime();
+    }
+    const days = params.period === '7d' ? 6 : 29;
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - days);
+    return d.getTime();
+  })();
+
+  const parseTime = (iso: string) => {
+    const t = Date.parse(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
+    return Number.isNaN(t) ? 0 : t;
+  };
+
+  const clicksInRange = params.recentClicks.filter((c) => parseTime(c.createdAt) >= startMs);
+  const ordersInRange = params.orders.filter((o) => parseTime(o.createdAt) >= startMs);
+  const commsInRange = params.commissions.filter(
+    (c) => parseTime(c.calculatedAt) >= startMs && !['reversed', 'cancelled'].includes(c.status)
+  );
+
+  // Build bucket chart
+  const bucketCount = params.period === 'today' ? 1 : params.period === '7d' ? 7 : 10;
+  const buckets: AffiliateChartBucket[] = [];
+  if (params.period === 'today') {
+    const key = now.toISOString().slice(0, 10);
+    buckets.push({
+      dateKey: key,
+      label: 'Hari ini',
+      clicks: clicksInRange.length,
+      orders: ordersInRange.length,
+      salesAmount: ordersInRange.reduce((s, o) => s + Number(o.totalAmount || 0), 0),
+    });
+  } else if (params.period === '7d') {
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      buckets.push({
+        dateKey: key,
+        label: `${d.getDate()}/${d.getMonth() + 1}`,
+        clicks: 0,
+        orders: 0,
+        salesAmount: 0,
+      });
+    }
+    const bucketMap = new Map(buckets.map((b) => [b.dateKey, b]));
+    for (const c of clicksInRange) {
+      const k = new Date(parseTime(c.createdAt)).toISOString().slice(0, 10);
+      const b = bucketMap.get(k);
+      if (b) b.clicks += 1;
+    }
+    for (const o of ordersInRange) {
+      const k = new Date(parseTime(o.createdAt)).toISOString().slice(0, 10);
+      const b = bucketMap.get(k);
+      if (b) {
+        b.orders += 1;
+        b.salesAmount += Number(o.totalAmount || 0);
+      }
+    }
+  } else {
+    // 30d grouped into 10x 3-day buckets so chart labels stay readable on 390px smartphone
+    for (let idx = 0; idx < bucketCount; idx++) {
+      const startDayOffset = 29 - idx * 3;
+      const dStart = new Date(now);
+      dStart.setHours(0, 0, 0, 0);
+      dStart.setDate(dStart.getDate() - startDayOffset);
+      const key = dStart.toISOString().slice(0, 10);
+      buckets.push({
+        dateKey: key,
+        label: `${dStart.getDate()}/${dStart.getMonth() + 1}`,
+        clicks: 0,
+        orders: 0,
+        salesAmount: 0,
+      });
+    }
+    const assignBucket = (ms: number) => {
+      const diffDays = Math.max(0, Math.floor((now.getTime() - ms) / 86400000));
+      const idx = Math.max(0, Math.min(bucketCount - 1, bucketCount - 1 - Math.floor(diffDays / 3)));
+      return buckets[idx];
+    };
+    for (const c of clicksInRange) {
+      assignBucket(parseTime(c.createdAt)).clicks += 1;
+    }
+    for (const o of ordersInRange) {
+      const b = assignBucket(parseTime(o.createdAt));
+      b.orders += 1;
+      b.salesAmount += Number(o.totalAmount || 0);
+    }
+  }
+
+  const topClickedLinks = [...params.links]
+    .filter((l) => l.clicksCount > 0)
+    .sort((a, b) => b.clicksCount - a.clicksCount)
+    .slice(0, 4)
+    .map((l) => ({ linkCode: l.linkCode, title: l.title, clicks: l.clicksCount }));
+
+  const topSellingLinks = [...params.links]
+    .filter((l) => l.ordersCount > 0 || l.attributedSalesAmount > 0)
+    .sort((a, b) => b.attributedSalesAmount - a.attributedSalesAmount)
+    .slice(0, 4)
+    .map((l) => ({
+      linkCode: l.linkCode,
+      title: l.title,
+      orders: l.ordersCount,
+      salesAmount: l.attributedSalesAmount,
+    }));
+
+  const activities: AffiliateActivityItem[] = [];
+  for (const c of params.recentClicks.slice(0, 6)) {
+    activities.push({
+      id: `clk-${c.id}`,
+      kind: 'click',
+      titleId: `Klik affiliate pada ${c.linkCode}`,
+      titleEn: `Affiliate click on ${c.linkCode}`,
+      detailId: `Pengunjung membuka tautan promosi Anda.`,
+      detailEn: `Visitor opened your promotional link.`,
+      createdAt: c.createdAt,
+    });
+  }
+  for (const o of params.orders.slice(0, 6)) {
+    const isDone = o.orderStatus === 'completed' || o.orderStatus === 'delivered';
+    const isPaid = o.paymentStatus === 'paid';
+    activities.push({
+      id: `ord-${o.id}`,
+      kind: isDone ? 'order_done' : isPaid ? 'order_paid' : 'order_in',
+      titleId: isDone
+        ? `Pesanan selesai ${o.orderNumber}`
+        : isPaid
+          ? `Pesanan dibayar ${o.orderNumber}`
+          : `Pesanan referral masuk ${o.orderNumber}`,
+      titleEn: isDone
+        ? `Order completed ${o.orderNumber}`
+        : isPaid
+          ? `Order paid ${o.orderNumber}`
+          : `Referral order ${o.orderNumber}`,
+      detailId: o.productsSummary
+        ? `${o.productsSummary} · Total transaksi tercatat`
+        : 'Pesanan produk fisik melalui tautan Anda',
+      detailEn: o.productsSummary
+        ? `${o.productsSummary} · Attributed order`
+        : 'Physical product order via your link',
+      amount: o.totalAmount,
+      createdAt: o.createdAt,
+    });
+  }
+  for (const cm of params.commissions.slice(0, 6)) {
+    const isAdj = cm.status === 'reversed' || cm.status === 'cancelled';
+    activities.push({
+      id: `com-${cm.id}`,
+      kind: isAdj ? 'commission_adjusted' : 'commission_recorded',
+      titleId: isAdj
+        ? `Komisi disesuaikan / dibatalkan (${cm.commissionNumber})`
+        : `Komisi tercatat (${cm.commissionNumber})`,
+      titleEn: isAdj
+        ? `Commission adjusted / cancelled (${cm.commissionNumber})`
+        : `Commission recorded (${cm.commissionNumber})`,
+      detailId: `Sumber order ${cm.sourceOrderNumber} · Status: ${cm.status.toUpperCase()}`,
+      detailEn: `Source order ${cm.sourceOrderNumber} · Status: ${cm.status.toUpperCase()}`,
+      amount: cm.commissionAmount,
+      createdAt: cm.calculatedAt,
+    });
+  }
+
+  activities.sort((a, b) => parseTime(b.createdAt) - parseTime(a.createdAt));
+
+  return {
+    periodClicks: clicksInRange.length,
+    periodOrders: ordersInRange.length,
+    periodSalesAmount: ordersInRange.reduce((s, o) => s + Number(o.totalAmount || 0), 0),
+    periodCommissionAmount: commsInRange.reduce((s, c) => s + Number(c.commissionAmount || 0), 0),
+    chartSeries: buckets,
+    topClickedLinks,
+    topSellingLinks,
+    recentActivities: activities.slice(0, 8),
+  };
+}
+

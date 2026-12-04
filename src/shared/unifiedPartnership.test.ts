@@ -2,19 +2,26 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ADMIN_PARTNERSHIP_SUBMENUS,
+  AFFILIATE_ONBOARDING_STEPS,
   AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
   AFFILIATE_RESELLER_SIDEBAR_MENUS,
+  AFFILIATE_VO_MENU_GROUPS,
+  AFFILIATE_VO_MOBILE_BOTTOM_TABS,
   canActivatePartnerMembership,
   canAdminApproveApplication,
   canCancelPartnerApplication,
   canSubmitPartnerApplication,
+  computeAffiliatePerformanceSnapshot,
   evaluateSupplierProductProposalInput,
   filterAdminApplicationsBySubmenu,
+  filterReferralOrders,
   getInitialPaymentStatusForTier,
   getRequiredRegistrationFeeAmount,
   isCommissionEligiblePaymentCategory,
   requiresRegistrationFee,
+  resolvePostLoginDestination,
   resolveUserAvailableWorkspaces,
+  summarizeAffiliateCommissions,
   validateAffiliateAttribution,
   validateRegistrationPaymentAmount,
 } from './unifiedPartnership';
@@ -225,3 +232,90 @@ test('Supplier product proposal validation rejects below-HPP retail pricing', ()
   });
   assert.equal(good.valid, true);
 });
+
+test('Virtual Office post-login routing enforces server-verified roles & blocks unapproved role access', () => {
+  const resellerLogin = resolvePostLoginDestination({
+    roleCode: 'reseller',
+    partnerTierMemberships: [{ partnerTier: 'reseller', partnerCode: 'DG-RSL-1', activationStatus: 'ACTIVE' }],
+  });
+  assert.equal(resellerLogin.route, 'portal');
+  assert.equal(resellerLogin.portalTab, 'role_workspace');
+  assert.equal(resellerLogin.workspaceRole, 'reseller');
+
+  const pendingCustomer = resolvePostLoginDestination({
+    roleCode: 'customer_member',
+    partnerTierMemberships: [
+      { partnerTier: 'reseller', partnerCode: 'DG-RSL-2', activationStatus: 'PENDING_ACTIVATION' },
+    ],
+    preferredWorkspaceRole: 'reseller', // Attempted spoof or stale preference must be ignored
+  });
+  assert.equal(pendingCustomer.portalTab, 'role_workspace');
+  assert.equal(pendingCustomer.workspaceRole, 'customer_member');
+
+  const multiRoleSaved = resolvePostLoginDestination({
+    roleCode: 'customer_member',
+    secondaryRoles: ['reseller', 'dgoinks_hub'],
+    partnerTierMemberships: [
+      { partnerTier: 'reseller', partnerCode: 'DG-RSL-3', activationStatus: 'ACTIVE' },
+      { partnerTier: 'dgoinks_hub', partnerCode: 'DG-HUB-3', activationStatus: 'ACTIVE' },
+    ],
+    preferredWorkspaceRole: 'dgoinks_hub',
+  });
+  assert.equal(multiRoleSaved.workspaceRole, 'dgoinks_hub');
+});
+
+test('Virtual Office grouped 13 menus, 5 mobile tabs, 5 onboarding steps, commission summary & order filters', () => {
+  const allGroupedItems = AFFILIATE_VO_MENU_GROUPS.flatMap((g) => g.items);
+  assert.equal(allGroupedItems.length, 13);
+  assert.equal(AFFILIATE_VO_MOBILE_BOTTOM_TABS.length, 5);
+  assert.equal(AFFILIATE_ONBOARDING_STEPS.length, 5);
+
+  const bannedLabels = ['My Stock', 'Buy Stock', 'Own Stock', 'Dropship', 'Stock Opname', 'Stock Movement'];
+  for (const item of allGroupedItems) {
+    for (const banned of bannedLabels) {
+      assert.equal(item.labelEn.toLowerCase().includes(banned.toLowerCase()), false);
+      assert.equal(item.labelId.toLowerCase().includes(banned.toLowerCase()), false);
+    }
+  }
+
+  const commSummary = summarizeAffiliateCommissions(
+    [
+      { status: 'pending', commissionAmount: 15000 },
+      { status: 'approved', commissionAmount: 30000 },
+      { status: 'paid', commissionAmount: 20000 },
+      { status: 'reversed', commissionAmount: 5000 },
+    ],
+    [{ status: 'paid', requestedAmount: 20000 }],
+    30000
+  );
+  assert.equal(commSummary.totalRecorded, 65000);
+  assert.equal(commSummary.pendingAmount, 15000);
+  assert.equal(commSummary.approvedAmount, 30000);
+  assert.equal(commSummary.paidAmount, 20000);
+  assert.equal(commSummary.reversedOrCancelledAmount, 5000);
+  assert.equal(commSummary.availableForPayout, 30000);
+
+  const orders = [
+    { id: '1', orderNumber: 'ORD-1', orderStatus: 'pending', paymentStatus: 'unpaid', totalAmount: 50000, affiliateCode: 'A', createdAt: '2026-12-04T06:00:00Z' },
+    { id: '2', orderNumber: 'ORD-2', orderStatus: 'confirmed', paymentStatus: 'paid', totalAmount: 75000, affiliateCode: 'A', createdAt: '2026-12-03T06:00:00Z' },
+    { id: '3', orderNumber: 'ORD-3', orderStatus: 'completed', paymentStatus: 'paid', totalAmount: 100000, affiliateCode: 'A', createdAt: '2026-12-01T06:00:00Z' },
+  ];
+  assert.equal(filterReferralOrders(orders, 'awaiting_payment').length, 1);
+  assert.equal(filterReferralOrders(orders, 'processing').length, 1);
+  assert.equal(filterReferralOrders(orders, 'completed').length, 1);
+
+  const perf7d = computeAffiliatePerformanceSnapshot({
+    period: '7d',
+    links: [{ id: 'l1', productId: 'p1', linkCode: 'DGA-1', title: 'CERAHKU', clicksCount: 4, ordersCount: 2, attributedSalesAmount: 175000 }],
+    recentClicks: [{ id: 'c1', linkCode: 'DGA-1', targetPath: '/#products', createdAt: '2026-12-04T05:00:00Z' }],
+    orders,
+    commissions: [{ id: 'cm1', commissionNumber: 'CM-1', sourceOrderNumber: 'ORD-2', commissionAmount: 7500, status: 'approved', calculatedAt: '2026-12-03T07:00:00Z' }],
+    nowMs: Date.parse('2026-12-04T08:00:00Z'),
+  });
+  assert.equal(perf7d.chartSeries.length, 7);
+  assert.equal(perf7d.periodClicks, 1);
+  assert.equal(perf7d.periodOrders, 3);
+  assert.equal(perf7d.topClickedLinks[0].linkCode, 'DGA-1');
+  assert.ok(perf7d.recentActivities.length >= 4);
+});
+

@@ -1,0 +1,189 @@
+import type { ProductRecord } from '../../../shared/ecosystem';
+
+export interface AffiliateProfileSummary {
+  id: string;
+  affiliateCode: string;
+  activationStatus: string;
+  totalClicks: number;
+  totalOrders: number;
+  totalAttributedSales: number;
+  totalCommissionEarned: number;
+  availableForPayout: number;
+  totalPaidOut: number;
+  committedPayouts: number;
+  defaultChannel: string | null;
+  bio: string | null;
+  activatedAt: string | null;
+}
+
+export interface AffiliateLinkItem {
+  id: string;
+  productId: string | null;
+  linkCode: string;
+  linkType: string;
+  title: string;
+  targetPath: string;
+  sharePath: string;
+  qrDataUrl: string | null;
+  clicksCount: number;
+  ordersCount: number;
+  attributedSalesAmount: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AffiliateClickItem {
+  id: string;
+  linkCode: string;
+  productId?: string | null;
+  linkTitle?: string;
+  ipHash: string | null;
+  referer: string | null;
+  targetPath: string;
+  createdAt: string;
+}
+
+export interface AffiliateOrderItem {
+  id: string;
+  orderNumber: string;
+  orderStatus: string;
+  paymentStatus: string;
+  subtotalAmount: number;
+  totalAmount: number;
+  affiliateCode: string | null;
+  cityLabel: string;
+  itemsCount?: number;
+  totalQuantity?: number;
+  productsSummary?: string;
+  primaryProductId?: string | null;
+  commissionStatus?: string | null;
+  commissionAmount?: number | null;
+  createdAt: string;
+}
+
+export interface AffiliateCommissionItem {
+  id: string;
+  commissionNumber: string;
+  sourceOrderNumber: string;
+  eligibleBaseAmount: number;
+  commissionAmount: number;
+  status: string;
+  calculatedAt: string;
+}
+
+export interface AffiliatePayoutItem {
+  id: string;
+  payoutNumber: string;
+  requestedAmount: number;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountHolder: string;
+  status: string;
+  notes: string | null;
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface AffiliateCatalogProductItem {
+  id: string;
+  name: string;
+  slug: string;
+  sku: string | null;
+  priceAmount: number | null;
+  unitLabel: string | null;
+  imageUrl: string | null;
+  shortDescription: string | null;
+  description?: string | null;
+  naturalIngredients?: string | null;
+  verifiedBenefits?: string | null;
+  intendedUse?: string | null;
+  originInfo?: string | null;
+  halalReference: string | null;
+  categoryName?: string | null;
+  availableStock?: number | null;
+}
+
+export interface AffiliatePromoMaterialItem {
+  id: string;
+  title: string;
+  channel: string;
+  caption: string;
+}
+
+export interface AffiliateOverviewData {
+  profile: AffiliateProfileSummary;
+  links: AffiliateLinkItem[];
+  recentClicks: AffiliateClickItem[];
+  orders: AffiliateOrderItem[];
+  commissions: AffiliateCommissionItem[];
+  payouts: AffiliatePayoutItem[];
+  catalogProducts: AffiliateCatalogProductItem[];
+  promotionalMaterials: AffiliatePromoMaterialItem[];
+}
+
+export function formatRp(amount: number | null | undefined): string {
+  return `Rp ${Math.round(Number(amount || 0)).toLocaleString('id-ID')}`;
+}
+
+export function formatShortDate(iso: string | null | undefined, lang: 'id' | 'en'): string {
+  if (!iso) return '-';
+  const parsed = new Date(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
+  return parsed.toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function mergeCatalogProducts(
+  apiCatalog: AffiliateCatalogProductItem[],
+  publicProducts: ProductRecord[]
+): AffiliateCatalogProductItem[] {
+  const pubMap = new Map(publicProducts.map((p) => [p.id, p]));
+  return apiCatalog.map((item) => {
+    const pub = pubMap.get(item.id);
+    return {
+      ...item,
+      imageUrl: item.imageUrl || pub?.imageUrl || null,
+      categoryName: item.categoryName || pub?.categoryName || null,
+      description: item.description || pub?.description || null,
+      naturalIngredients: item.naturalIngredients || pub?.naturalIngredients || null,
+      verifiedBenefits: item.verifiedBenefits || pub?.verifiedBenefits || null,
+      intendedUse: item.intendedUse || pub?.intendedUse || null,
+      originInfo: item.originInfo || pub?.originInfo || null,
+      halalReference: item.halalReference || pub?.halalReference || null,
+      availableStock:
+        typeof item.availableStock === 'number'
+          ? item.availableStock
+          : typeof pub?.availableStock === 'number'
+            ? pub.availableStock
+            : null,
+    };
+  });
+}
+
+export async function shareAffiliateLink(params: {
+  title: string;
+  text: string;
+  url: string;
+  onFallbackCopy: () => void;
+}): Promise<'shared' | 'copied'> {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: params.title,
+        text: params.text,
+        url: params.url,
+      });
+      return 'shared';
+    } catch {
+      // User cancelled native share or browser refused -> fallback to clipboard
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    await navigator.clipboard.writeText(`${params.text} ${params.url}`.trim()).catch(() => undefined);
+  }
+  params.onFallbackCopy();
+  return 'copied';
+}

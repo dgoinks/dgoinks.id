@@ -9166,9 +9166,18 @@ function registerUnifiedPartnershipRoutes(app) {
           affRows = await db.select().from(affiliateProfiles).where(eq4(affiliateProfiles.userId, user.id)).limit(1);
         }
         const profile = affRows[0];
-        const [links, recentClicks, payoutRows, commRows, walletRows, attrOrders, activeProducts] = await Promise.all([
+        const [
+          links,
+          recentClicksRaw,
+          payoutRows,
+          commRows,
+          walletRows,
+          attrOrders,
+          activeProductsRaw,
+          stockRows
+        ] = await Promise.all([
           db.select().from(affiliateLinks).where(eq4(affiliateLinks.affiliateProfileId, profile.id)).orderBy(desc2(affiliateLinks.createdAt)),
-          db.select().from(affiliateClickEvents).where(eq4(affiliateClickEvents.affiliateProfileId, profile.id)).orderBy(desc2(affiliateClickEvents.createdAt)).limit(50),
+          db.select().from(affiliateClickEvents).where(eq4(affiliateClickEvents.affiliateProfileId, profile.id)).orderBy(desc2(affiliateClickEvents.createdAt)).limit(100),
           db.select().from(affiliatePayoutRequests).where(eq4(affiliatePayoutRequests.affiliateProfileId, profile.id)).orderBy(desc2(affiliatePayoutRequests.createdAt)),
           db.select().from(commissionRecords).where(eq4(commissionRecords.partnerUserId, user.id)).orderBy(desc2(commissionRecords.createdAt)),
           db.select().from(partnerWallets).where(eq4(partnerWallets.userId, user.id)).limit(1),
@@ -9187,12 +9196,44 @@ function registerUnifiedPartnershipRoutes(app) {
             unitLabel: products.unitLabel,
             imageUrl: products.imageUrl,
             shortDescription: products.shortDescription,
-            halalReference: products.halalReference
-          }).from(products).where(eq4(products.status, "active")).orderBy(asc(products.name))
+            description: products.description,
+            naturalIngredients: products.naturalIngredients,
+            verifiedBenefits: products.verifiedBenefits,
+            intendedUse: products.intendedUse,
+            originInfo: products.originInfo,
+            halalReference: products.halalReference,
+            categoryName: productCategories.name
+          }).from(products).leftJoin(productCategories, eq4(products.categoryId, productCategories.id)).where(eq4(products.status, "active")).orderBy(asc(products.name)),
+          db.select({
+            productId: inventoryStocks.productId,
+            totalAvailable: sql3`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+          }).from(inventoryStocks).groupBy(inventoryStocks.productId)
         ]);
+        const stockByProductId = /* @__PURE__ */ new Map();
+        for (const row of stockRows) {
+          stockByProductId.set(row.productId, Number(row.totalAvailable ?? 0));
+        }
+        const activeProducts = activeProductsRaw.map((p) => ({
+          ...p,
+          availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id) : null
+        }));
+        const linkByCode = new Map(links.map((lnk) => [lnk.linkCode, lnk]));
+        const recentClicks = recentClicksRaw.map((c) => {
+          const matchedLink = linkByCode.get(c.linkCode);
+          return {
+            id: c.id,
+            linkCode: c.linkCode,
+            productId: matchedLink?.productId ?? null,
+            linkTitle: matchedLink?.title ?? c.linkCode,
+            ipHash: c.ipHash,
+            referer: c.refererUrl ?? null,
+            targetPath: matchedLink?.targetPath ?? "/#products",
+            createdAt: c.createdAt
+          };
+        });
         const linksWithQr = await Promise.all(
           links.map(async (lnk) => {
-            const sharePath = `/#products?ref=${encodeURIComponent(lnk.linkCode)}`;
+            const sharePath = lnk.targetPath || `/#products?ref=${encodeURIComponent(lnk.linkCode)}`;
             let qrDataUrl = null;
             try {
               qrDataUrl = await QRCode.toDataURL(
@@ -9206,8 +9247,35 @@ function registerUnifiedPartnershipRoutes(app) {
           })
         );
         const ordIds = attrOrders.map((o) => o.id);
-        const ordPayRows = ordIds.length > 0 ? await db.select({ orderId: payments.orderId, paymentStatus: payments.paymentStatus }).from(payments).where(inArray3(payments.orderId, ordIds)) : [];
+        const [ordPayRows, ordItemRows] = ordIds.length > 0 ? await Promise.all([
+          db.select({ orderId: payments.orderId, paymentStatus: payments.paymentStatus }).from(payments).where(inArray3(payments.orderId, ordIds)),
+          db.select({
+            orderId: orderItems.orderId,
+            productId: orderItems.productId,
+            productNameSnapshot: orderItems.productNameSnapshot,
+            quantity: orderItems.quantity
+          }).from(orderItems).where(inArray3(orderItems.orderId, ordIds))
+        ]) : [[], []];
         const payStatusMap = new Map(ordPayRows.map((p) => [p.orderId, p.paymentStatus]));
+        const commByOrderId = /* @__PURE__ */ new Map();
+        for (const c of commRows) {
+          if (!commByOrderId.has(c.sourceOrderId)) {
+            commByOrderId.set(c.sourceOrderId, {
+              status: c.status,
+              amount: Number(c.commissionAmount || 0)
+            });
+          }
+        }
+        const itemsByOrderId = /* @__PURE__ */ new Map();
+        for (const it of ordItemRows) {
+          const list = itemsByOrderId.get(it.orderId) ?? [];
+          list.push({
+            productId: it.productId,
+            name: it.productNameSnapshot,
+            quantity: Number(it.quantity || 0)
+          });
+          itemsByOrderId.set(it.orderId, list);
+        }
         const enrichedOrders = attrOrders.map((o) => {
           let cityLabel = "-";
           try {
@@ -9218,6 +9286,10 @@ function registerUnifiedPartnershipRoutes(app) {
           } catch {
             cityLabel = "-";
           }
+          const oItems = itemsByOrderId.get(o.id) ?? [];
+          const totalQuantity = oItems.reduce((sum, item) => sum + item.quantity, 0);
+          const productsSummary = oItems.length === 0 ? "-" : oItems.length === 1 ? oItems[0].name : `${oItems[0].name} (+${oItems.length - 1} lainnya)`;
+          const commMeta = commByOrderId.get(o.id);
           return {
             id: o.id,
             orderNumber: o.orderNumber,
@@ -9227,6 +9299,12 @@ function registerUnifiedPartnershipRoutes(app) {
             totalAmount: o.totalAmount,
             affiliateCode: o.affiliateCode,
             cityLabel,
+            itemsCount: oItems.length,
+            totalQuantity,
+            productsSummary,
+            primaryProductId: oItems[0]?.productId ?? null,
+            commissionStatus: commMeta?.status ?? null,
+            commissionAmount: commMeta?.amount ?? null,
             createdAt: o.createdAt
           };
         });

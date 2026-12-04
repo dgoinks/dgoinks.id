@@ -100,18 +100,24 @@ function loadStoredLanguage(): LanguageCode {
 function readRouteState(): {
   route: AppRoute;
   verifyToken: string;
+  productQuery: string;
 } {
   if (typeof window === 'undefined') {
-    return { route: 'home', verifyToken: '' };
+    return { route: 'home', verifyToken: '', productQuery: '' };
   }
   const rawHash = window.location.hash.replace(/^#/, '');
-  const [hashPathRaw] = rawHash.split('?');
+  const qIdx = rawHash.indexOf('?');
+  const hashPathRaw = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash;
+  const hashSearch = qIdx >= 0 ? rawHash.slice(qIdx + 1) : '';
+  const hashParams = hashSearch ? new URLSearchParams(hashSearch) : null;
+  const productQuery = (hashParams?.get('product') || '').trim();
   const hashPath = hashPathRaw.replace(/^\/+/, '');
 
   if (hashPath.startsWith('verify/')) {
     return {
       route: 'verify',
       verifyToken: decodeURIComponent(hashPath.slice('verify/'.length)),
+      productQuery: '',
     };
   }
 
@@ -119,16 +125,18 @@ function readRouteState(): {
     return {
       route: hashPath as AppRoute,
       verifyToken: '',
+      productQuery,
     };
   }
 
-  return { route: 'home', verifyToken: '' };
+  return { route: 'home', verifyToken: '', productQuery };
 }
 
 export default function App() {
   const initialRouteState = readRouteState();
   const [activeRoute, setActiveRoute] = useState<AppRoute>(initialRouteState.route);
   const [verifyToken, setVerifyToken] = useState<string>(initialRouteState.verifyToken);
+  const [pendingProductQuery, setPendingProductQuery] = useState<string>(initialRouteState.productQuery);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -382,12 +390,25 @@ export default function App() {
       const parsed = readRouteState();
       setActiveRoute(parsed.route);
       setVerifyToken(parsed.verifyToken);
+      setPendingProductQuery(parsed.productQuery);
       setMobileMenuOpen(false);
       captureAffiliateRef();
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
+
+  useEffect(() => {
+    if (activeRoute === 'products' && pendingProductQuery && products.length > 0) {
+      const matched = products.find(
+        (p) => p.id === pendingProductQuery || p.slug === pendingProductQuery
+      );
+      if (matched) {
+        setSelectedProduct(matched);
+      }
+      setPendingProductQuery('');
+    }
+  }, [activeRoute, pendingProductQuery, products]);
 
   useEffect(() => {
     if (activeRoute === 'partnership' && authUser) {
@@ -805,9 +826,15 @@ export default function App() {
     );
   }
 
+  const isPortalVirtualOffice = activeRoute === 'portal' && Boolean(authUser);
+
   return (
     <LanguageContext.Provider value={{ language, setLanguage: handleChangeLanguage }}>
-      <div className="min-h-screen flex flex-col bg-[#FAFFF4] text-[#17211B] pb-[58px] lg:pb-0">
+      <div
+        className={`min-h-screen flex flex-col bg-[#FAFFF4] text-[#17211B] ${
+          isPortalVirtualOffice ? '' : 'pb-[58px] lg:pb-0'
+        }`}
+      >
       <Header
         activeRoute={activeRoute}
         authUser={authUser}
@@ -826,6 +853,7 @@ export default function App() {
         onLogout={handleLogout}
         mobileMenuOpen={mobileMenuOpen}
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+        hideOnMobile={isPortalVirtualOffice}
       />
 
       <main className="flex-1">
@@ -943,16 +971,21 @@ export default function App() {
                 setPortalInitialTab('kemitraan_saya');
                 setPostAuthRedirect('portal');
                 navigateTo('portal');
-              } else {
-                const target = nextRoute === 'portal' ? postAuthRedirect : nextRoute;
-                if (nextRoute === 'portal') setPostAuthRedirect('portal');
+              } else if (nextRoute === 'portal') {
+                const target: AppRoute = postAuthRedirect === 'checkout' ? 'checkout' : 'portal';
+                setPortalInitialTab(undefined);
+                setPostAuthRedirect('portal');
                 navigateTo(target);
+              } else {
+                navigateTo(nextRoute);
               }
             }}
             onAuthenticated={(user) => {
               setAuthUser(user);
               if (postAuthRedirect === 'partnership') {
                 setPortalInitialTab('kemitraan_saya');
+              } else {
+                setPortalInitialTab(undefined);
               }
               if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
                 setHasAdminAccount(true);
@@ -1007,16 +1040,20 @@ export default function App() {
         ) : null}
       </main>
 
-      <Footer language={language} onNavigate={navigateTo} />
+      {activeRoute !== 'home' && activeRoute !== 'portal' ? (
+        <Footer language={language} onNavigate={navigateTo} />
+      ) : null}
 
-      <MobileBottomNav
-        activeRoute={activeRoute}
-        authUser={authUser}
-        cartCount={cartCount}
-        language={language}
-        onNavigate={navigateTo}
-        onOpenCart={() => setCartDrawerOpen(true)}
-      />
+      {!isPortalVirtualOffice ? (
+        <MobileBottomNav
+          activeRoute={activeRoute}
+          authUser={authUser}
+          cartCount={cartCount}
+          language={language}
+          onNavigate={navigateTo}
+          onOpenCart={() => setCartDrawerOpen(true)}
+        />
+      ) : null}
 
       <CartDrawer
         open={cartDrawerOpen}

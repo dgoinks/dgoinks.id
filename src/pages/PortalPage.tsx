@@ -30,7 +30,10 @@ import {
 } from '../shared/ecosystem';
 import { hasOperationalCapability } from '../shared/operations';
 import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
-import { resolveUserAvailableWorkspaces } from '../shared/unifiedPartnership';
+import {
+  resolvePostLoginDestination,
+  type WorkspaceMembershipOption,
+} from '../shared/unifiedPartnership';
 import { NotificationCenterView } from '../components/notifications/NotificationCenterView';
 import { AdminApplicationsPanel } from '../components/portal/AdminApplicationsPanel';
 import { AdminGovernancePanel } from '../components/portal/AdminGovernancePanel';
@@ -152,17 +155,48 @@ export function PortalPage({
     user?.partnerProfile?.partnerTier === 'dgoinks_hub' &&
     ['approved', 'suspended', 'terminated'].includes(user?.partnerProfile?.verificationStatus ?? '');
 
-  const availableWorkspaces = user
-    ? resolveUserAvailableWorkspaces({
+  const readStoredWorkspacePref = useCallback((uid?: string): string | null => {
+    if (!uid || typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem(`dgoinks_primary_workspace:${uid}`);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const persistWorkspacePref = useCallback((uid: string, workspaceRoleCode: string) => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(`dgoinks_primary_workspace:${uid}`, workspaceRoleCode);
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
+
+  const postLoginDestination = user
+    ? resolvePostLoginDestination({
         roleCode: user.roleCode,
         secondaryRoles: user.secondaryRoles,
         partnerTierMemberships: user.partnerTierMemberships,
         legacyPartnerProfile: user.partnerProfile,
+        preferredWorkspaceRole: readStoredWorkspacePref(user.id),
+        requestedPortalTab: initialTab ?? null,
       })
-    : [];
-  const defaultWorkspaceRole =
-    availableWorkspaces.find((w) => w.roleCode !== 'customer_member')?.roleCode ?? 'customer_member';
+    : null;
+
+  const availableWorkspaces: WorkspaceMembershipOption[] =
+    postLoginDestination?.availableWorkspaces ?? [];
+  const defaultWorkspaceRole = postLoginDestination?.workspaceRole ?? 'customer_member';
+
+  const [primaryWorkspaceRole, setPrimaryWorkspaceRole] = useState<string | null>(() =>
+    readStoredWorkspacePref(user?.id)
+  );
   const [activeWorkspaceRole, setActiveWorkspaceRole] = useState<string>(defaultWorkspaceRole);
+
+  useEffect(() => {
+    if (!user) return;
+    setPrimaryWorkspaceRole(readStoredWorkspacePref(user.id));
+  }, [user?.id, readStoredWorkspacePref]);
 
   useEffect(() => {
     if (availableWorkspaces.length > 0 && !availableWorkspaces.some((w) => w.roleCode === activeWorkspaceRole)) {
@@ -171,15 +205,7 @@ export function PortalPage({
   }, [availableWorkspaces.length, defaultWorkspaceRole, activeWorkspaceRole]);
 
   const [activeTab, setActiveTab] = useState<PortalTab>(
-    initialTab === 'kemitraan_saya'
-      ? 'kemitraan_saya'
-      : initialTab === 'notifications'
-        ? 'notifications'
-        : isStaffOps
-          ? 'operations_dashboard'
-          : isApprovedReseller || isHubPartnerAccount || defaultWorkspaceRole !== 'customer_member'
-            ? 'role_workspace'
-            : 'overview'
+    postLoginDestination?.portalTab ?? (isStaffOps ? 'operations_dashboard' : 'role_workspace')
   );
 
   useEffect(() => {
@@ -187,15 +213,11 @@ export function PortalPage({
       setActiveTab('kemitraan_saya');
     } else if (initialTab === 'notifications') {
       setActiveTab('notifications');
-    } else if (isStaffOps && activeTab === 'overview') {
-      setActiveTab('operations_dashboard');
-    } else if (
-      (isApprovedReseller || isHubPartnerAccount || defaultWorkspaceRole !== 'customer_member') &&
-      activeTab === 'overview'
-    ) {
-      setActiveTab('role_workspace');
+    } else if (postLoginDestination) {
+      setActiveWorkspaceRole(postLoginDestination.workspaceRole);
+      setActiveTab(postLoginDestination.portalTab);
     }
-  }, [initialTab, isStaffOps, isApprovedReseller, isHubPartnerAccount, defaultWorkspaceRole]);
+  }, [initialTab, user?.id, defaultWorkspaceRole]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addresses, setAddresses] = useState<AddressRecord[]>([]);
@@ -399,8 +421,51 @@ export function PortalPage({
     await onPublicDataChanged();
   };
 
+  const handleSelectWorkspace = (workspaceRole: string) => {
+    setActiveWorkspaceRole(workspaceRole);
+    setActiveTab('role_workspace');
+  };
+
+  const handleSetPrimaryWorkspace = (workspaceRole: string) => {
+    persistWorkspacePref(user.id, workspaceRole);
+    setPrimaryWorkspaceRole(workspaceRole);
+    setActiveWorkspaceRole(workspaceRole);
+    setActiveTab('role_workspace');
+  };
+
+  // Dedicated full-bleed mobile-first Virtual Office shell for Affiliate Reseller
+  if (!isStaffOps && currentTab === 'role_workspace' && activeWorkspaceRole === 'reseller') {
+    return (
+      <div className="min-h-screen bg-[#F8FAF8] text-[#171A18]">
+        {loading && myApplications.length === 0 ? (
+          <div className="mx-auto max-w-6xl px-4 py-10">
+            <LoadingState rows={3} />
+          </div>
+        ) : (
+          <RoleDashboardView
+            user={user}
+            activeWorkspaceRole={activeWorkspaceRole}
+            primaryWorkspaceRole={primaryWorkspaceRole ?? defaultWorkspaceRole}
+            availableWorkspaces={availableWorkspaces}
+            products={products}
+            unreadNotifCount={unreadNotifCount}
+            applications={myApplications}
+            partnerInventory={partnerInventory}
+            onNavigate={onNavigate}
+            onUserUpdated={(updated) => onUserUpdated(updated)}
+            onPublicDataChanged={handlePublicRefresh}
+            onSwitchWorkspace={handleSelectWorkspace}
+            onSetPrimaryWorkspace={handleSetPrimaryWorkspace}
+            onSwitchPortalTab={(tab) => setActiveTab(tab)}
+            onLogout={onLogout}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="bg-[#FAFFF4] min-h-[78vh] overflow-x-hidden py-8 sm:py-10">
+    <div className="bg-[#F8FAF8] min-h-[78vh] overflow-x-hidden py-6 sm:py-8">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Top Workspace Header */}
         <div className="flex flex-col gap-4 border-b border-[#DCE8D0] pb-6 sm:flex-row sm:items-center sm:justify-between no-print">
@@ -494,10 +559,7 @@ export function PortalPage({
                   <button
                     key={ws.roleCode}
                     type="button"
-                    onClick={() => {
-                      setActiveWorkspaceRole(ws.roleCode);
-                      setActiveTab('role_workspace');
-                    }}
+                    onClick={() => handleSelectWorkspace(ws.roleCode)}
                     className={`rounded-[9px] px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-[#28643B] text-[#FAFFF4]'
@@ -623,12 +685,19 @@ export function PortalPage({
                   <RoleDashboardView
                     user={user}
                     activeWorkspaceRole={activeWorkspaceRole}
+                    primaryWorkspaceRole={primaryWorkspaceRole ?? defaultWorkspaceRole}
+                    availableWorkspaces={availableWorkspaces}
+                    products={products}
+                    unreadNotifCount={unreadNotifCount}
                     applications={myApplications}
                     partnerInventory={partnerInventory}
                     onNavigate={onNavigate}
                     onUserUpdated={(updated) => onUserUpdated(updated)}
                     onPublicDataChanged={handlePublicRefresh}
+                    onSwitchWorkspace={handleSelectWorkspace}
+                    onSetPrimaryWorkspace={handleSetPrimaryWorkspace}
                     onSwitchPortalTab={(tab) => setActiveTab(tab)}
+                    onLogout={onLogout}
                   />
                 ) : null}
 

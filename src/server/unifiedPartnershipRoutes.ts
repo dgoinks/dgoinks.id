@@ -14,6 +14,7 @@ import {
   commissionRecords,
   customerProfiles,
   hubProfiles,
+  inventoryStocks,
   orderItems,
   orders,
   organizationMembers,
@@ -1968,65 +1969,112 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         }
 
         const profile = affRows[0];
-        const [links, recentClicks, payoutRows, commRows, walletRows, attrOrders, activeProducts] =
-          await Promise.all([
-            db
-              .select()
-              .from(affiliateLinks)
-              .where(eq(affiliateLinks.affiliateProfileId, profile.id))
-              .orderBy(desc(affiliateLinks.createdAt)),
-            db
-              .select()
-              .from(affiliateClickEvents)
-              .where(eq(affiliateClickEvents.affiliateProfileId, profile.id))
-              .orderBy(desc(affiliateClickEvents.createdAt))
-              .limit(50),
-            db
-              .select()
-              .from(affiliatePayoutRequests)
-              .where(eq(affiliatePayoutRequests.affiliateProfileId, profile.id))
-              .orderBy(desc(affiliatePayoutRequests.createdAt)),
-            db
-              .select()
-              .from(commissionRecords)
-              .where(eq(commissionRecords.partnerUserId, user.id))
-              .orderBy(desc(commissionRecords.createdAt)),
-            db
-              .select()
-              .from(partnerWallets)
-              .where(eq(partnerWallets.userId, user.id))
-              .limit(1),
-            db
-              .select()
-              .from(orders)
-              .where(
-                or(
-                  eq(orders.affiliateUserId, user.id),
-                  eq(orders.affiliateCode, profile.affiliateCode)
-                )
+        const [
+          links,
+          recentClicksRaw,
+          payoutRows,
+          commRows,
+          walletRows,
+          attrOrders,
+          activeProductsRaw,
+          stockRows,
+        ] = await Promise.all([
+          db
+            .select()
+            .from(affiliateLinks)
+            .where(eq(affiliateLinks.affiliateProfileId, profile.id))
+            .orderBy(desc(affiliateLinks.createdAt)),
+          db
+            .select()
+            .from(affiliateClickEvents)
+            .where(eq(affiliateClickEvents.affiliateProfileId, profile.id))
+            .orderBy(desc(affiliateClickEvents.createdAt))
+            .limit(100),
+          db
+            .select()
+            .from(affiliatePayoutRequests)
+            .where(eq(affiliatePayoutRequests.affiliateProfileId, profile.id))
+            .orderBy(desc(affiliatePayoutRequests.createdAt)),
+          db
+            .select()
+            .from(commissionRecords)
+            .where(eq(commissionRecords.partnerUserId, user.id))
+            .orderBy(desc(commissionRecords.createdAt)),
+          db
+            .select()
+            .from(partnerWallets)
+            .where(eq(partnerWallets.userId, user.id))
+            .limit(1),
+          db
+            .select()
+            .from(orders)
+            .where(
+              or(
+                eq(orders.affiliateUserId, user.id),
+                eq(orders.affiliateCode, profile.affiliateCode)
               )
-              .orderBy(desc(orders.createdAt)),
-            db
-              .select({
-                id: products.id,
-                name: products.name,
-                slug: products.slug,
-                sku: products.sku,
-                priceAmount: products.priceAmount,
-                unitLabel: products.unitLabel,
-                imageUrl: products.imageUrl,
-                shortDescription: products.shortDescription,
-                halalReference: products.halalReference,
-              })
-              .from(products)
-              .where(eq(products.status, 'active'))
-              .orderBy(asc(products.name)),
-          ]);
+            )
+            .orderBy(desc(orders.createdAt)),
+          db
+            .select({
+              id: products.id,
+              name: products.name,
+              slug: products.slug,
+              sku: products.sku,
+              priceAmount: products.priceAmount,
+              unitLabel: products.unitLabel,
+              imageUrl: products.imageUrl,
+              shortDescription: products.shortDescription,
+              description: products.description,
+              naturalIngredients: products.naturalIngredients,
+              verifiedBenefits: products.verifiedBenefits,
+              intendedUse: products.intendedUse,
+              originInfo: products.originInfo,
+              halalReference: products.halalReference,
+              categoryName: productCategories.name,
+            })
+            .from(products)
+            .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
+            .where(eq(products.status, 'active'))
+            .orderBy(asc(products.name)),
+          db
+            .select({
+              productId: inventoryStocks.productId,
+              totalAvailable: sql<number>`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`,
+            })
+            .from(inventoryStocks)
+            .groupBy(inventoryStocks.productId),
+        ]);
+
+        const stockByProductId = new Map<string, number>();
+        for (const row of stockRows) {
+          stockByProductId.set(row.productId, Number(row.totalAvailable ?? 0));
+        }
+
+        const activeProducts = activeProductsRaw.map((p) => ({
+          ...p,
+          availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id)! : null,
+        }));
+
+        const linkByCode = new Map(links.map((lnk) => [lnk.linkCode, lnk]));
+        const recentClicks = recentClicksRaw.map((c) => {
+          const matchedLink = linkByCode.get(c.linkCode);
+          return {
+            id: c.id,
+            linkCode: c.linkCode,
+            productId: matchedLink?.productId ?? null,
+            linkTitle: matchedLink?.title ?? c.linkCode,
+            ipHash: c.ipHash,
+            referer: c.refererUrl ?? null,
+            targetPath: matchedLink?.targetPath ?? '/#products',
+            createdAt: c.createdAt,
+          };
+        });
 
         // Attach QR Data URL for primary storefront link
         const linksWithQr = await Promise.all(
           links.map(async (lnk) => {
-            const sharePath = `/#products?ref=${encodeURIComponent(lnk.linkCode)}`;
+            const sharePath = lnk.targetPath || `/#products?ref=${encodeURIComponent(lnk.linkCode)}`;
             let qrDataUrl: string | null = null;
             try {
               qrDataUrl = await QRCode.toDataURL(
@@ -2040,16 +2088,49 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           })
         );
 
-        // Attach payment status on attributed orders
+        // Attach payment status, order item summaries, and commission status on attributed orders
         const ordIds = attrOrders.map((o) => o.id);
-        const ordPayRows =
+        const [ordPayRows, ordItemRows] =
           ordIds.length > 0
-            ? await db
-                .select({ orderId: payments.orderId, paymentStatus: payments.paymentStatus })
-                .from(payments)
-                .where(inArray(payments.orderId, ordIds))
-            : [];
+            ? await Promise.all([
+                db
+                  .select({ orderId: payments.orderId, paymentStatus: payments.paymentStatus })
+                  .from(payments)
+                  .where(inArray(payments.orderId, ordIds)),
+                db
+                  .select({
+                    orderId: orderItems.orderId,
+                    productId: orderItems.productId,
+                    productNameSnapshot: orderItems.productNameSnapshot,
+                    quantity: orderItems.quantity,
+                  })
+                  .from(orderItems)
+                  .where(inArray(orderItems.orderId, ordIds)),
+              ])
+            : [[], []];
         const payStatusMap = new Map(ordPayRows.map((p) => [p.orderId, p.paymentStatus]));
+        const commByOrderId = new Map<string, { status: string; amount: number }>();
+        for (const c of commRows) {
+          if (!commByOrderId.has(c.sourceOrderId)) {
+            commByOrderId.set(c.sourceOrderId, {
+              status: c.status,
+              amount: Number(c.commissionAmount || 0),
+            });
+          }
+        }
+        const itemsByOrderId = new Map<
+          string,
+          Array<{ productId: string; name: string; quantity: number }>
+        >();
+        for (const it of ordItemRows) {
+          const list = itemsByOrderId.get(it.orderId) ?? [];
+          list.push({
+            productId: it.productId,
+            name: it.productNameSnapshot,
+            quantity: Number(it.quantity || 0),
+          });
+          itemsByOrderId.set(it.orderId, list);
+        }
 
         const enrichedOrders = attrOrders.map((o) => {
           let cityLabel = '-';
@@ -2061,6 +2142,15 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           } catch {
             cityLabel = '-';
           }
+          const oItems = itemsByOrderId.get(o.id) ?? [];
+          const totalQuantity = oItems.reduce((sum, item) => sum + item.quantity, 0);
+          const productsSummary =
+            oItems.length === 0
+              ? '-'
+              : oItems.length === 1
+                ? oItems[0].name
+                : `${oItems[0].name} (+${oItems.length - 1} lainnya)`;
+          const commMeta = commByOrderId.get(o.id);
           return {
             id: o.id,
             orderNumber: o.orderNumber,
@@ -2070,6 +2160,12 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             totalAmount: o.totalAmount,
             affiliateCode: o.affiliateCode,
             cityLabel,
+            itemsCount: oItems.length,
+            totalQuantity,
+            productsSummary,
+            primaryProductId: oItems[0]?.productId ?? null,
+            commissionStatus: commMeta?.status ?? null,
+            commissionAmount: commMeta?.amount ?? null,
             createdAt: o.createdAt,
           };
         });
