@@ -128,6 +128,11 @@ export interface ProductRecord {
   tierPrices?: ProductTierPriceSummary[];
   status: string;
   isFeatured: boolean;
+  affiliateEligible?: boolean;
+  commissionRateBps?: number | null;
+  commissionCalculationBasis?: string;
+  commissionEligibilityStatus?: string;
+  verifiedHppAmount?: number | null;
   archivedAt?: string | null;
   createdAt?: string;
 }

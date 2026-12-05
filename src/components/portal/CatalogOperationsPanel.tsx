@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { validateProductAffiliateEligibility } from '../../shared/commissionWallet';
 import {
   formatCurrencyAmount,
   type ProductCategoryRecord,
@@ -73,6 +74,15 @@ interface OperationalProductRow {
   imageUrl: string | null;
   status: ProductStatus;
   isFeatured: boolean;
+  affiliateEligible?: boolean;
+  commissionRateBps?: number | null;
+  commissionCalculationBasis?: string | null;
+  commissionEligibilityStatus?: string | null;
+  verifiedHppAmount?: number | null;
+  effectiveCommissionRateBps?: number;
+  expectedCommissionAmount?: number;
+  grossMarginAmount?: number | null;
+  netMarginAfterCommission?: number | null;
   availableStock: number;
   reservedStock: number;
   incomingStock: number;
@@ -171,6 +181,10 @@ export function CatalogOperationsPanel({
   const [pStorage, setPStorage] = useState('');
   const [pOrigin, setPOrigin] = useState('');
   const [pHalal, setPHalal] = useState('');
+  const [defaultAffiliateRateBps, setDefaultAffiliateRateBps] = useState(500);
+  const [pAffiliateEligible, setPAffiliateEligible] = useState(false);
+  const [pVerifiedHpp, setPVerifiedHpp] = useState('');
+  const [pCustomRatePct, setPCustomRatePct] = useState('');
 
   // Variant sub-form
   const [vName, setVName] = useState('');
@@ -207,6 +221,9 @@ export function CatalogOperationsPanel({
       const catData = await catRes.json();
       setProducts(Array.isArray(prodData.items) ? prodData.items : []);
       if (prodData.counts) setCounts(prodData.counts);
+      if (typeof prodData.defaultAffiliateRateBps === 'number') {
+        setDefaultAffiliateRateBps(prodData.defaultAffiliateRateBps);
+      }
       setCategories(Array.isArray(catData.items) ? catData.items : []);
     } finally {
       setLoading(false);
@@ -249,6 +266,9 @@ export function CatalogOperationsPanel({
     setPStorage('');
     setPOrigin('');
     setPHalal('');
+    setPAffiliateEligible(false);
+    setPVerifiedHpp('');
+    setPCustomRatePct('');
     setEditorOpen(true);
   };
 
@@ -279,6 +299,13 @@ export function CatalogOperationsPanel({
     setPStorage(prod.storageInstructions ?? '');
     setPOrigin(prod.originInfo ?? '');
     setPHalal(prod.halalReference ?? '');
+    setPAffiliateEligible(Boolean(prod.affiliateEligible));
+    setPVerifiedHpp(prod.verifiedHppAmount != null ? String(prod.verifiedHppAmount) : '');
+    setPCustomRatePct(
+      prod.commissionRateBps != null
+        ? String(Number((prod.commissionRateBps / 100).toFixed(2)))
+        : ''
+    );
     setEditorOpen(true);
   };
 
@@ -308,6 +335,10 @@ export function CatalogOperationsPanel({
         storageInstructions: pStorage,
         originInfo: pOrigin,
         halalReference: pHalal,
+        affiliateEligible: pAffiliateEligible,
+        verifiedHppAmount: pVerifiedHpp.trim() !== '' ? Number(pVerifiedHpp) : null,
+        commissionRateBps:
+          pCustomRatePct.trim() !== '' ? Math.round(Number(pCustomRatePct) * 100) : null,
       };
       if (!editingProductId && pInitialStock.trim() !== '') {
         payload.initialStock = Number(pInitialStock);
@@ -896,6 +927,14 @@ export function CatalogOperationsPanel({
                           </p>
                           <p className="text-[11px] text-[#5A695E]">
                             {prod.tierPrices.length} {bi('aturan harga', 'tier rule(s)')}
+                            {' · '}
+                            {prod.affiliateEligible && prod.commissionEligibilityStatus === 'eligible' ? (
+                              <span className="font-semibold text-[#174B3D]">
+                                {`Affiliate ${((prod.effectiveCommissionRateBps ?? prod.commissionRateBps ?? defaultAffiliateRateBps) / 100).toFixed(2).replace(/\.00$/, '')}%`}
+                              </span>
+                            ) : (
+                              <span>{bi('Non-Affiliate', 'Non-Affiliate')}</span>
+                            )}
                           </p>
                         </td>
                         <td className="px-3 py-3 text-right tabular-nums">
@@ -1340,6 +1379,106 @@ export function CatalogOperationsPanel({
                     value={pHalal}
                     onChange={(e) => setPHalal(e.target.value)}
                   />
+
+                  {/* Official Affiliate Commission Eligibility & Margin Verification */}
+                  <div className="sm:col-span-2 rounded-[14px] border border-[#CBE7BA] bg-[#F8FAF8] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-[#174B3D]">
+                          {bi('Program Affiliate & Verifikasi Margin Produk', 'Affiliate Program & Product Margin Check')}
+                        </p>
+                        <p className="text-[11px] text-[#5A695E]">
+                          {bi(
+                            `Tarif standar perusahaan ${(defaultAffiliateRateBps / 100).toFixed(2).replace(/\.00$/, '')}% dari Net Eligible Product Sales. Produk wajib memiliki HPP terverifikasi dan margin positif sebelum diaktifkan.`,
+                            `Corporate default ${(defaultAffiliateRateBps / 100).toFixed(2).replace(/\.00$/, '')}% on Net Eligible Product Sales. Verified HPP and positive net margin are required before enabling.`
+                          )}
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center gap-2 rounded-[9px] border border-[#CBE7BA] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#174B3D] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={pAffiliateEligible}
+                          onChange={(e) => setPAffiliateEligible(e.target.checked)}
+                          className="h-4 w-4 accent-[#174B3D]"
+                        />
+                        <span>{bi('Affiliate Eligible', 'Affiliate Eligible')}</span>
+                      </label>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <TextField
+                        id="ed-prod-hpp"
+                        type="number"
+                        min="0"
+                        label={bi('HPP / Biaya Produk Terverifikasi (IDR)', 'Verified HPP / Product Cost (IDR)')}
+                        placeholder={bi('Masukkan HPP resmi (wajib jika Affiliate aktif)', 'Enter verified cost (required if enabled)')}
+                        value={pVerifiedHpp}
+                        onChange={(e) => setPVerifiedHpp(e.target.value)}
+                      />
+                      <TextField
+                        id="ed-prod-comm-rate"
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max="50"
+                        label={bi('Tarif Komisi Khusus % (Opsional)', 'Custom Rate % (Optional)')}
+                        placeholder={bi(
+                          `Kosongkan untuk standar ${(defaultAffiliateRateBps / 100).toFixed(2).replace(/\.00$/, '')}%`,
+                          `Blank for default ${(defaultAffiliateRateBps / 100).toFixed(2).replace(/\.00$/, '')}%`
+                        )}
+                        value={pCustomRatePct}
+                        onChange={(e) => setPCustomRatePct(e.target.value)}
+                      />
+                    </div>
+
+                    {(() => {
+                      const priceNum = pPrice.trim() !== '' ? Number(pPrice) : null;
+                      const hppNum = pVerifiedHpp.trim() !== '' ? Number(pVerifiedHpp) : null;
+                      const customBps =
+                        pCustomRatePct.trim() !== '' ? Math.round(Number(pCustomRatePct) * 100) : null;
+                      const check = validateProductAffiliateEligibility({
+                        priceAmount: priceNum,
+                        verifiedHppAmount: hppNum,
+                        affiliateEligible: pAffiliateEligible,
+                        commissionRateBps: customBps,
+                        defaultRateBps: defaultAffiliateRateBps,
+                      });
+                      return (
+                        <div
+                          className={`rounded-[10px] border px-3 py-2 text-xs ${
+                            !check.valid
+                              ? 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                              : check.eligibilityStatus === 'eligible'
+                                ? 'border-[#CBE7BA] bg-[#EAF6E5] text-[#174B3D]'
+                                : 'border-[#E7EBE8] bg-[#FFFFFF] text-[#5A695E]'
+                          }`}
+                        >
+                          {!check.valid ? (
+                            <p className="font-semibold">{check.error}</p>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                              <span>
+                                {bi('Status Kelayakan:', 'Eligibility:')}{' '}
+                                <strong>{check.eligibilityStatus}</strong>
+                                {check.grossMarginAmount != null
+                                  ? ` · Gross Margin: ${formatCurrencyAmount(check.grossMarginAmount, 'IDR')}`
+                                  : ''}
+                              </span>
+                              <span>
+                                {bi('Est. Komisi:', 'Est. Comm:')}{' '}
+                                <strong>
+                                  {formatCurrencyAmount(check.expectedCommissionAmount, 'IDR')}
+                                </strong>
+                                {check.netMarginAfterCommission != null
+                                  ? ` · ${bi('Margin Bersih:', 'Net Margin:')} ${formatCurrencyAmount(check.netMarginAfterCommission, 'IDR')}`
+                                  : ''}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
 
                   <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3 border-t border-[#DCE8D0] pt-4">
                     <label className="flex items-center gap-2 text-xs font-medium text-[#17211B] cursor-pointer">

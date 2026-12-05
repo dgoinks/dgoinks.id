@@ -3,6 +3,7 @@ import type { Express, NextFunction, Response } from 'express';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
+  affiliatePayoutRequests,
   affiliateProfiles,
   commissionPolicies,
   commissionPolicyVersions,
@@ -10,14 +11,17 @@ import {
   commissionStatusHistory,
   financialAuditLogs,
   financialReconciliation,
+  orderItems,
   orders,
   partnerProfiles,
   partnerWallets,
   payments,
+  products,
   referralRelationships,
   settlementBatches,
   settlementItems,
   settlementStatusHistory,
+  systemSettings,
   users,
   walletAdjustments,
   walletLedger,
@@ -27,8 +31,11 @@ import {
   canApproveWithSeparation,
   canTransitionSettlementStatus,
   computeCommissionForTransaction,
+  computeNetEligibleAffiliateCommission,
   deriveWalletBalancesFromLedger,
   evaluateReconciliationSummary,
+  mapCommissionLifecycleStatus,
+  OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS,
   validateCommissionPolicyInput,
   validateDirectReferralPair,
   type ApplicablePartnerTier,
@@ -209,33 +216,84 @@ async function recalculateAndSyncWalletInTx(
   return derived;
 }
 
+async function getDefaultAffiliateRateSetting(db: DbInstance): Promise<number> {
+  const rows = await db
+    .select({ valueJson: systemSettings.valueJson })
+    .from(systemSettings)
+    .where(eq(systemSettings.settingKey, 'affiliate.default_commission_rate_bps'))
+    .limit(1);
+  let raw: unknown = OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+  if (rows[0]?.valueJson != null) {
+    try {
+      raw = JSON.parse(rows[0].valueJson);
+    } catch {
+      raw = rows[0].valueJson;
+    }
+  }
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed > 0 && parsed <= 5000) {
+    return parsed;
+  }
+  return OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+}
+
 /**
  * Evaluates verified paid order against ONLY active, approved, non-MLM commission policies.
- * Does NOTHING when no active approved policy exists (zero invented rates).
+ * Enforces Net Eligible Product Sales exclusions (shipping, tax, service fee, transaction fee,
+ * discounts, ineligible products, cancelled/refunded orders) and strictly 1 referral commission per order.
  */
 export async function evaluateAndRecordOrderCommissions(
   db: DbInstance,
   orderId: string,
   actorUserId: string | null
 ): Promise<{ createdCount: number; skippedReason?: string }> {
-  const [orderRows, payRows, activePolicies, existingCommissions] = await Promise.all([
-    db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
-    db.select().from(payments).where(eq(payments.orderId, orderId)),
-    db
-      .select()
-      .from(commissionPolicies)
-      .where(and(eq(commissionPolicies.policyStatus, 'active'), eq(commissionPolicies.mlmProhibited, true))),
-    db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
-  ]);
+  const [orderRows, orderItemRowsWithProd, payRows, activePoliciesRaw, existingCommissions, defaultAffiliateRateBps] =
+    await Promise.all([
+      db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+      db
+        .select({
+          productId: orderItems.productId,
+          productName: orderItems.productNameSnapshot,
+          quantity: orderItems.quantity,
+          lineTotalAmount: orderItems.lineTotalAmount,
+          affiliateEligibleSnapshot: orderItems.affiliateEligibleSnapshot,
+          commissionRateBpsSnapshot: orderItems.commissionRateBpsSnapshot,
+          prodAffiliateEligible: products.affiliateEligible,
+          prodCommissionEligibilityStatus: products.commissionEligibilityStatus,
+          prodCommissionRateBps: products.commissionRateBps,
+        })
+        .from(orderItems)
+        .leftJoin(products, eq(orderItems.productId, products.id))
+        .where(eq(orderItems.orderId, orderId)),
+      db.select().from(payments).where(eq(payments.orderId, orderId)),
+      db
+        .select()
+        .from(commissionPolicies)
+        .where(and(eq(commissionPolicies.policyStatus, 'active'), eq(commissionPolicies.mlmProhibited, true))),
+      db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
+      getDefaultAffiliateRateSetting(db),
+    ]);
 
   if (orderRows.length === 0) {
     return { createdCount: 0, skippedReason: 'Order not found.' };
   }
   const order = orderRows[0];
 
-  if (activePolicies.length === 0) {
+  if (order.orderChannel === 'registration_fee') {
+    return { createdCount: 0, skippedReason: 'Biaya registrasi mitra tidak menghasilkan komisi.' };
+  }
+
+  if (activePoliciesRaw.length === 0) {
     return { createdCount: 0, skippedReason: 'Tidak ada kebijakan komisi aktif yang disetujui.' };
   }
+
+  // Prioritize explicit custom policies over the corporate default policy so custom policies apply cleanly
+  // while preserving strictly 1 direct referral affiliate commission per order.
+  const activePolicies = [...activePoliciesRaw].sort((a, b) => {
+    const aIsDefault = a.code === 'OFFICIAL_AFFILIATE_5PCT' ? 1 : 0;
+    const bIsDefault = b.code === 'OFFICIAL_AFFILIATE_5PCT' ? 1 : 0;
+    return aIsDefault - bIsDefault;
+  });
 
   const paidPayment = payRows.find((p) => p.paymentStatus === 'paid');
   if (!paidPayment) {
@@ -246,6 +304,18 @@ export async function evaluateAndRecordOrderCommissions(
   }
 
   const existingKeys = new Set(existingCommissions.map((c) => c.idempotencyKey));
+  const policyById = new Map(activePolicies.map((p) => [p.id, p]));
+  const directReferralPaidPartners = new Set<string>();
+  for (const existingComm of existingCommissions) {
+    if (existingComm.status === 'cancelled' || existingComm.status === 'rejected') continue;
+    const existingPol = existingComm.policyId ? policyById.get(existingComm.policyId) : null;
+    if (
+      existingComm.policyId === 'comm_policy_affiliate_official_5pct' ||
+      existingPol?.applicableTransactionType === 'direct_referral_sale'
+    ) {
+      directReferralPaidPartners.add(existingComm.partnerId);
+    }
+  }
 
   // Identify up to three legitimate direct attribution relationships (all single-level, zero MLM):
   // 1) Direct Referrer Partner (from referral_relationships / users.referredByMemberId)
@@ -394,6 +464,13 @@ export async function evaluateAndRecordOrderCommissions(
 
   for (const cand of candidates.values()) {
     for (const pol of activePolicies) {
+      if (
+        pol.applicableTransactionType === 'direct_referral_sale' &&
+        directReferralPaidPartners.has(cand.partnerId)
+      ) {
+        continue;
+      }
+
       const decision = computeCommissionForTransaction({
         orderId: order.id,
         orderNumber: order.orderNumber,
@@ -436,6 +513,90 @@ export async function evaluateAndRecordOrderCommissions(
         continue;
       }
 
+      let finalEligibleBaseAmount = decision.eligibleBaseAmount;
+      let finalCommissionAmount = decision.commissionAmount;
+      let finalRateBpsApplied: number | null =
+        pol.commissionType === 'percentage' ? pol.commissionRateBps : null;
+      let finalExcludedAmount =
+        Math.max(0, Number(order.shippingCostAmount || 0)) +
+        Math.max(0, Number(order.taxAmount || 0)) +
+        Math.max(0, Number(order.serviceFeeAmount || 0)) +
+        Math.max(0, Number(order.transactionFeeAmount || 0)) +
+        Math.max(0, Number(order.discountAmount || 0));
+      let breakdownJson: string | null = null;
+
+      if (pol.calculationBasis === 'net_eligible_product_sales') {
+        if (orderItemRowsWithProd.length === 0) {
+          continue;
+        }
+        const effectiveDefaultRate =
+          pol.code === 'OFFICIAL_AFFILIATE_5PCT'
+            ? defaultAffiliateRateBps
+            : Number(pol.commissionRateBps ?? defaultAffiliateRateBps);
+
+        const netCalc = computeNetEligibleAffiliateCommission({
+          items: orderItemRowsWithProd.map((it) => ({
+            productId: it.productId,
+            productName: it.productName,
+            quantity: Number(it.quantity || 0),
+            lineTotalAmount: Number(it.lineTotalAmount || 0),
+            affiliateEligible:
+              it.affiliateEligibleSnapshot != null
+                ? Boolean(it.affiliateEligibleSnapshot)
+                : Boolean(it.prodAffiliateEligible),
+            commissionEligibilityStatus:
+              it.affiliateEligibleSnapshot != null
+                ? it.affiliateEligibleSnapshot
+                  ? 'eligible'
+                  : 'ineligible'
+                : String(it.prodCommissionEligibilityStatus ?? 'not_configured'),
+            productCommissionRateBps:
+              it.commissionRateBpsSnapshot ?? it.prodCommissionRateBps ?? null,
+          })),
+          orderDiscountAmount: order.discountAmount,
+          orderShippingAmount: order.shippingCostAmount,
+          orderTaxAmount: order.taxAmount,
+          orderServiceFeeAmount: order.serviceFeeAmount,
+          orderTransactionFeeAmount: order.transactionFeeAmount,
+          defaultRateBps: effectiveDefaultRate,
+        });
+
+        if (!netCalc.eligible || netCalc.commissionAmount <= 0) {
+          continue;
+        }
+        if (pol.minOrderAmount > 0 && netCalc.eligibleBaseAmount < pol.minOrderAmount) {
+          continue;
+        }
+
+        finalEligibleBaseAmount = netCalc.eligibleBaseAmount;
+        finalExcludedAmount = netCalc.excludedAmount;
+        finalRateBpsApplied = netCalc.effectiveRateBps;
+        finalCommissionAmount =
+          pol.maxLimitAmount != null && pol.maxLimitAmount > 0
+            ? Math.min(netCalc.commissionAmount, pol.maxLimitAmount)
+            : netCalc.commissionAmount;
+        breakdownJson = JSON.stringify(netCalc.lineBreakdowns);
+      } else {
+        // Legacy custom calculationBasis: still exclude items explicitly marked 'ineligible'
+        const explicitIneligibleSum = orderItemRowsWithProd
+          .filter((it) => it.prodCommissionEligibilityStatus === 'ineligible')
+          .reduce((s, it) => s + Math.max(0, Number(it.lineTotalAmount || 0)), 0);
+        if (explicitIneligibleSum > 0 && pol.calculationBasis !== 'order_total') {
+          finalEligibleBaseAmount = Math.max(0, finalEligibleBaseAmount - explicitIneligibleSum);
+          finalExcludedAmount += explicitIneligibleSum;
+          if (finalEligibleBaseAmount <= 0) continue;
+          if (pol.commissionType === 'percentage' && pol.commissionRateBps) {
+            finalCommissionAmount = Math.round(
+              (finalEligibleBaseAmount * pol.commissionRateBps) / 10000
+            );
+            if (pol.maxLimitAmount != null && pol.maxLimitAmount > 0) {
+              finalCommissionAmount = Math.min(finalCommissionAmount, pol.maxLimitAmount);
+            }
+          }
+          if (finalCommissionAmount <= 0) continue;
+        }
+      }
+
       const policyVersions = await db
         .select({ id: commissionPolicyVersions.id })
         .from(commissionPolicyVersions)
@@ -466,11 +627,13 @@ export async function evaluateAndRecordOrderCommissions(
           referralRelationshipId: cand.referralRelationshipId,
           commissionType: pol.commissionType,
           calculationBasis: pol.calculationBasis,
-          eligibleBaseAmount: decision.eligibleBaseAmount,
-          rateBpsApplied: pol.commissionType === 'percentage' ? pol.commissionRateBps : null,
+          eligibleBaseAmount: finalEligibleBaseAmount,
+          excludedAmount: finalExcludedAmount,
+          rateBpsApplied: finalRateBpsApplied,
           fixedAmountApplied: pol.commissionType === 'fixed_amount' ? pol.fixedAmount : null,
-          commissionAmount: decision.commissionAmount,
+          commissionAmount: finalCommissionAmount,
           currency: order.currency,
+          breakdownJson,
           idempotencyKey: decision.idempotencyKey,
           status: 'pending_review',
           calculatedAt: nowIso,
@@ -492,7 +655,7 @@ export async function evaluateAndRecordOrderCommissions(
           await tx
             .update(affiliateProfiles)
             .set({
-              totalCommissionEarned: sql`${affiliateProfiles.totalCommissionEarned} + ${decision.commissionAmount}`,
+              totalCommissionEarned: sql`${affiliateProfiles.totalCommissionEarned} + ${finalCommissionAmount}`,
               updatedAt: nowIso,
             })
             .where(eq(affiliateProfiles.userId, cand.partnerUserId));
@@ -500,6 +663,9 @@ export async function evaluateAndRecordOrderCommissions(
       });
 
       existingKeys.add(decision.idempotencyKey);
+      if (pol.applicableTransactionType === 'direct_referral_sale') {
+        directReferralPaidPartners.add(cand.partnerId);
+      }
       createdCount += 1;
 
       await writeFinancialAuditLog(db, {
@@ -508,7 +674,7 @@ export async function evaluateAndRecordOrderCommissions(
         action: 'commission_calculated',
         targetTable: 'commission_records',
         targetId: commId,
-        amount: decision.commissionAmount,
+        amount: finalCommissionAmount,
         currency: order.currency,
         details: {
           commissionNumber: commNumber,
@@ -516,7 +682,9 @@ export async function evaluateAndRecordOrderCommissions(
           orderNumber: order.orderNumber,
           partnerId: cand.partnerId,
           policyCode: pol.code,
-          eligibleBaseAmount: decision.eligibleBaseAmount,
+          eligibleBaseAmount: finalEligibleBaseAmount,
+          excludedAmount: finalExcludedAmount,
+          rateBpsApplied: finalRateBpsApplied,
         },
       });
 
@@ -526,7 +694,7 @@ export async function evaluateAndRecordOrderCommissions(
         messageGroup: 'transactional',
         notificationType: 'commission_recorded',
         title: `Komisi ${commNumber} Tercatat (${order.orderNumber})`,
-        message: `Komisi senilai Rp ${decision.commissionAmount.toLocaleString('id-ID')} dari pesanan ${order.orderNumber} tercatat berdasarkan kebijakan ${pol.code} (menunggu peninjauan).`,
+        message: `Komisi senilai Rp ${finalCommissionAmount.toLocaleString('id-ID')} dari pesanan ${order.orderNumber} tercatat berdasarkan kebijakan ${pol.code} (menunggu peninjauan).`,
         relatedEntityType: 'commission_records',
         relatedRecordId: commId,
         priority: 'normal',
@@ -536,7 +704,7 @@ export async function evaluateAndRecordOrderCommissions(
         templateVariables: {
           commissionNumber: commNumber,
           orderNumber: order.orderNumber,
-          amount: `Rp ${decision.commissionAmount.toLocaleString('id-ID')}`,
+          amount: `Rp ${finalCommissionAmount.toLocaleString('id-ID')}`,
           status: 'pending_review',
         },
       });
@@ -1369,10 +1537,14 @@ export function registerPrompt6FinanceRoutes(app: Express) {
             commissionType: commissionRecords.commissionType,
             calculationBasis: commissionRecords.calculationBasis,
             eligibleBaseAmount: commissionRecords.eligibleBaseAmount,
+            excludedAmount: commissionRecords.excludedAmount,
             rateBpsApplied: commissionRecords.rateBpsApplied,
             fixedAmountApplied: commissionRecords.fixedAmountApplied,
             commissionAmount: commissionRecords.commissionAmount,
             currency: commissionRecords.currency,
+            breakdownJson: commissionRecords.breakdownJson,
+            paidAt: commissionRecords.paidAt,
+            payoutRequestId: commissionRecords.payoutRequestId,
             status: commissionRecords.status,
             calculatedAt: commissionRecords.calculatedAt,
             approvedAt: commissionRecords.approvedAt,
@@ -1383,8 +1555,21 @@ export function registerPrompt6FinanceRoutes(app: Express) {
           .leftJoin(commissionPolicies, eq(commissionRecords.policyId, commissionPolicies.id))
           .orderBy(desc(commissionRecords.createdAt));
 
-        const filtered = rows.filter((r) => {
-          if (status !== 'all' && r.status !== status) return false;
+        const enriched = rows.map((r) => ({
+          ...r,
+          canonicalStatus: mapCommissionLifecycleStatus(r.status, {
+            isPaidOut: Boolean(r.paidAt),
+          }),
+        }));
+
+        const filtered = enriched.filter((r) => {
+          if (status !== 'all') {
+            if (status === 'Pending' || status === 'Approved' || status === 'Paid' || status === 'Reversed' || status === 'Cancelled') {
+              if (r.canonicalStatus !== status) return false;
+            } else if (r.status !== status) {
+              return false;
+            }
+          }
           if (!q) return true;
           return `${r.commissionNumber} ${r.sourceOrderNumber} ${r.partnerName ?? ''} ${r.partnerCode ?? ''} ${r.policyCode ?? ''}`
             .toLowerCase()
@@ -2968,4 +3153,432 @@ export function registerPrompt6FinanceRoutes(app: Express) {
       }
     }
   );
+
+  // ---------------------------------------------------------------------------
+  // 10. Official Affiliate Policy Config & Affiliate Payout Governance
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/affiliate-policy-config',
+    requireFinancePermission('commissions', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const [defaultRateBps, officialPolicies, productRows] = await Promise.all([
+          getDefaultAffiliateRateSetting(db),
+          db
+            .select()
+            .from(commissionPolicies)
+            .where(eq(commissionPolicies.code, 'OFFICIAL_AFFILIATE_5PCT'))
+            .limit(1),
+          db
+            .select({
+              id: products.id,
+              affiliateEligible: products.affiliateEligible,
+              commissionEligibilityStatus: products.commissionEligibilityStatus,
+            })
+            .from(products)
+            .where(eq(products.status, 'active')),
+        ]);
+
+        return res.json({
+          ok: true,
+          defaultRateBps,
+          defaultRatePercent: Number((defaultRateBps / 100).toFixed(2)),
+          calculationBasis: 'net_eligible_product_sales',
+          officialPolicy: officialPolicies[0] ?? null,
+          productStats: {
+            totalActive: productRows.length,
+            eligible: productRows.filter(
+              (p) => p.affiliateEligible && p.commissionEligibilityStatus === 'eligible'
+            ).length,
+            ineligible: productRows.filter((p) => p.commissionEligibilityStatus === 'ineligible')
+              .length,
+            notConfigured: productRows.filter(
+              (p) => !p.affiliateEligible && p.commissionEligibilityStatus === 'not_configured'
+            ).length,
+          },
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Gagal memuat konfigurasi kebijakan affiliate.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/enterprise/finance/affiliate-policy-config',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const rawBps =
+        req.body?.defaultRateBps !== undefined
+          ? Math.round(Number(req.body.defaultRateBps))
+          : req.body?.defaultRatePercent !== undefined
+            ? Math.round(Number(req.body.defaultRatePercent) * 100)
+            : NaN;
+
+      if (!Number.isInteger(rawBps) || rawBps <= 0 || rawBps > 5000) {
+        return res.status(400).json({
+          ok: false,
+          message:
+            'Tarif komisi default harus antara 0,01% (1 bps) hingga 50,00% (5000 bps).',
+        });
+      }
+
+      try {
+        const nowIso = new Date().toISOString();
+        const prevBps = await getDefaultAffiliateRateSetting(db);
+
+        await db.transaction(async (tx) => {
+          await tx
+            .insert(systemSettings)
+            .values({
+              id: 'set_affiliate_default_rate_bps',
+              settingGroup: 'finance',
+              settingKey: 'affiliate.default_commission_rate_bps',
+              valueJson: JSON.stringify(rawBps),
+              isSensitive: false,
+              updatedByUserId: actor.id,
+              updatedAt: nowIso,
+            })
+            .onConflictDoUpdate({
+              target: systemSettings.settingKey,
+              set: {
+                valueJson: JSON.stringify(rawBps),
+                updatedByUserId: actor.id,
+                updatedAt: nowIso,
+              },
+            });
+
+          await tx
+            .update(commissionPolicies)
+            .set({
+              commissionRateBps: rawBps,
+              updatedByUserId: actor.id,
+              updatedAt: nowIso,
+            })
+            .where(eq(commissionPolicies.id, 'comm_policy_affiliate_official_5pct'));
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'policy',
+          action: 'default_affiliate_rate_updated',
+          targetTable: 'system_settings',
+          targetId: 'affiliate.default_commission_rate_bps',
+          details: {
+            previousRateBps: prevBps,
+            newRateBps: rawBps,
+            historicalRecordsUntouched: true,
+          },
+        });
+
+        return res.json({
+          ok: true,
+          defaultRateBps: rawBps,
+          defaultRatePercent: Number((rawBps / 100).toFixed(2)),
+          message: `Tarif default affiliate diperbarui menjadi ${(rawBps / 100).toFixed(2).replace(/\.00$/, '')}%. Catatan komisi historis tetap tidak berubah.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Gagal memperbarui tarif default affiliate.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/enterprise/finance/affiliate-payouts',
+    requireFinancePermission('finance', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const rows = await db
+          .select({
+            id: affiliatePayoutRequests.id,
+            payoutNumber: affiliatePayoutRequests.payoutNumber,
+            affiliateProfileId: affiliatePayoutRequests.affiliateProfileId,
+            userId: affiliatePayoutRequests.userId,
+            requestedAmount: affiliatePayoutRequests.requestedAmount,
+            currency: affiliatePayoutRequests.currency,
+            bankName: affiliatePayoutRequests.bankName,
+            bankAccountNumber: affiliatePayoutRequests.bankAccountNumber,
+            bankAccountHolder: affiliatePayoutRequests.bankAccountHolder,
+            status: affiliatePayoutRequests.status,
+            paymentReference: affiliatePayoutRequests.paymentReference,
+            notes: affiliatePayoutRequests.notes,
+            processedByUserId: affiliatePayoutRequests.processedByUserId,
+            processedAt: affiliatePayoutRequests.processedAt,
+            createdAt: affiliatePayoutRequests.createdAt,
+            affiliateCode: affiliateProfiles.affiliateCode,
+            fullName: users.fullName,
+            email: users.email,
+          })
+          .from(affiliatePayoutRequests)
+          .leftJoin(
+            affiliateProfiles,
+            eq(affiliatePayoutRequests.affiliateProfileId, affiliateProfiles.id)
+          )
+          .leftJoin(users, eq(affiliatePayoutRequests.userId, users.id))
+          .orderBy(desc(affiliatePayoutRequests.createdAt));
+
+        return res.json({ ok: true, items: rows });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Gagal memuat daftar pengajuan pencairan.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/affiliate-payouts/:id/process',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const result = await processAffiliatePayoutDecision(db, {
+        payoutId: String(req.params.id ?? '').trim(),
+        actorUserId: actor.id,
+        actorRole: actor.roleCode,
+        decision: String(req.body?.decision ?? '').trim(),
+        paymentReference: req.body?.paymentReference
+          ? String(req.body.paymentReference).trim()
+          : null,
+        notes: req.body?.notes ? String(req.body.notes).trim() : null,
+      });
+      return res.status(result.statusCode).json(result.body);
+    }
+  );
+}
+
+export async function processAffiliatePayoutDecision(
+  db: DbInstance,
+  params: {
+    payoutId: string;
+    actorUserId: string;
+    actorRole?: string | null;
+    decision: string;
+    paymentReference: string | null;
+    notes: string | null;
+  }
+): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+  const { payoutId, actorUserId, actorRole, decision, paymentReference, notes } = params;
+  if (!['approved', 'paid', 'rejected'].includes(decision)) {
+    return {
+      statusCode: 400,
+      body: { ok: false, message: 'Status proses payout tidak valid.' },
+    };
+  }
+
+  try {
+    const rows = await db
+      .select()
+      .from(affiliatePayoutRequests)
+      .where(eq(affiliatePayoutRequests.id, payoutId))
+      .limit(1);
+    if (rows.length === 0) {
+      return {
+        statusCode: 404,
+        body: { ok: false, message: 'Permintaan pencairan tidak ditemukan.' },
+      };
+    }
+    const payout = rows[0];
+    if (payout.userId === actorUserId) {
+      return {
+        statusCode: 403,
+        body: {
+          ok: false,
+          message: 'Pemisahan tugas: tidak boleh memproses permintaan pencairan milik sendiri.',
+        },
+      };
+    }
+    if (payout.status === 'paid' || payout.status === 'rejected') {
+      return {
+        statusCode: 400,
+        body: {
+          ok: false,
+          message: `Permintaan pencairan berstatus "${payout.status}" sudah final dan tidak dapat diubah lagi.`,
+        },
+      };
+    }
+    if (decision === 'paid' && !paymentReference) {
+      return {
+        statusCode: 400,
+        body: {
+          ok: false,
+          message: 'Referensi bukti transfer pembayaran wajib diisi sebelum menandai Paid.',
+        },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(affiliatePayoutRequests)
+        .set({
+          status: decision,
+          paymentReference: paymentReference ?? payout.paymentReference,
+          notes: notes ?? payout.notes,
+          processedByUserId: actorUserId,
+          processedAt: nowIso,
+        })
+        .where(eq(affiliatePayoutRequests.id, payoutId));
+
+      if (decision === 'paid') {
+        await tx
+          .update(affiliateProfiles)
+          .set({
+            totalCommissionPaid: sql`${affiliateProfiles.totalCommissionPaid} + ${payout.requestedAmount}`,
+            updatedAt: nowIso,
+          })
+          .where(eq(affiliateProfiles.id, payout.affiliateProfileId));
+
+        // Debit wallet ledger cleanly via paired reservation + debit so derived balances stay consistent
+        const wRows = await tx
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.userId, payout.userId))
+          .limit(1);
+        if (wRows[0] && wRows[0].availableBalance >= payout.requestedAmount) {
+          const wallet = wRows[0];
+          const resAvailAfter = wallet.availableBalance - payout.requestedAmount;
+          const resBalAfter = wallet.reservedBalance + payout.requestedAmount;
+
+          await tx.insert(walletLedger).values({
+            id: crypto.randomUUID(),
+            walletId: wallet.id,
+            partnerId: wallet.partnerId,
+            entryNumber: generateFinanceCode('LDG'),
+            transactionType: 'SETTLEMENT_RESERVATION',
+            direction: 'debit',
+            amount: payout.requestedAmount,
+            balanceBeforeAvailable: wallet.availableBalance,
+            balanceAfterAvailable: resAvailAfter,
+            balanceBeforeReserved: wallet.reservedBalance,
+            balanceAfterReserved: resBalAfter,
+            referenceType: 'affiliate_payout',
+            referenceId: payout.id,
+            idempotencyKey: `AFF_PAY_RES:${payout.id}`,
+            description: `Cadangan pencairan affiliate ${payout.payoutNumber}`,
+            createdByUserId: actorUserId,
+            approvedByUserId: actorUserId,
+          });
+
+          await tx.insert(walletLedger).values({
+            id: crypto.randomUUID(),
+            walletId: wallet.id,
+            partnerId: wallet.partnerId,
+            entryNumber: generateFinanceCode('LDG'),
+            transactionType: 'SETTLEMENT_DEBIT',
+            direction: 'debit',
+            amount: payout.requestedAmount,
+            balanceBeforeAvailable: resAvailAfter,
+            balanceAfterAvailable: resAvailAfter,
+            balanceBeforeReserved: resBalAfter,
+            balanceAfterReserved: wallet.reservedBalance,
+            referenceType: 'affiliate_payout',
+            referenceId: payout.id,
+            idempotencyKey: `AFF_PAY_DEB:${payout.id}`,
+            description: `Pembayaran pencairan affiliate ${payout.payoutNumber} (Ref: ${paymentReference})`,
+            createdByUserId: actorUserId,
+            approvedByUserId: actorUserId,
+          });
+
+          await recalculateAndSyncWalletInTx(tx, wallet.id, wallet.partnerId, nowIso);
+        }
+
+        // Mark oldest unpaid approved/credited commission_records covered by this payout as Paid
+        const unpaidApproved = await tx
+          .select()
+          .from(commissionRecords)
+          .where(
+            and(
+              eq(commissionRecords.partnerUserId, payout.userId),
+              inArray(commissionRecords.status, ['approved', 'credited'])
+            )
+          )
+          .orderBy(asc(commissionRecords.calculatedAt));
+
+        let remainingToMark = payout.requestedAmount;
+        for (const rec of unpaidApproved) {
+          if (rec.paidAt) continue;
+          if (remainingToMark <= 0) break;
+          if (rec.commissionAmount <= remainingToMark) {
+            await tx
+              .update(commissionRecords)
+              .set({
+                paidAt: nowIso,
+                payoutRequestId: payout.id,
+                updatedAt: nowIso,
+              })
+              .where(eq(commissionRecords.id, rec.id));
+            remainingToMark -= rec.commissionAmount;
+          }
+        }
+      }
+    });
+
+    await writeFinancialAuditLog(db, {
+      actorUserId,
+      actorRole: actorRole ?? null,
+      eventType: 'payout',
+      action: `affiliate_payout_${decision}`,
+      targetTable: 'affiliate_payout_requests',
+      targetId: payoutId,
+      amount: payout.requestedAmount,
+      currency: payout.currency,
+      details: {
+        payoutNumber: payout.payoutNumber,
+        paymentReference,
+        notes,
+      },
+    });
+
+    await createAndQueueBusinessNotification(db, {
+      recipientUserId: payout.userId,
+      category: 'finance',
+      messageGroup: 'transactional',
+      notificationType: `affiliate_payout_${decision}`,
+      title: `Pencairan ${payout.payoutNumber}: ${decision.toUpperCase()}`,
+      message:
+        decision === 'paid'
+          ? `Pencairan komisi sebesar Rp ${payout.requestedAmount.toLocaleString('id-ID')} telah dibayarkan (Ref: ${paymentReference}).`
+          : decision === 'approved'
+            ? `Pengajuan pencairan ${payout.payoutNumber} sebesar Rp ${payout.requestedAmount.toLocaleString('id-ID')} telah disetujui dan siap ditransfer.`
+            : `Pengajuan pencairan ${payout.payoutNumber} ditolak${notes ? `: ${notes}` : '.'}`,
+      relatedEntityType: 'affiliate_payout_requests',
+      relatedRecordId: payoutId,
+      priority: 'high',
+      idempotencyKey: `aff_payout:${payoutId}:${decision}`,
+    });
+
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        status: decision,
+        message: `Pencairan ${payout.payoutNumber} diperbarui ke status ${decision}.`,
+      },
+    };
+  } catch (err) {
+    return {
+      statusCode: 500,
+      body: {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memproses pencairan komisi.',
+      },
+    };
+  }
 }

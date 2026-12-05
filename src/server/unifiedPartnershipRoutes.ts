@@ -33,10 +33,15 @@ import {
   roles,
   supplierProductProposals,
   suppliers,
+  systemSettings,
   userProfiles,
   userRoles,
   users,
 } from '../db/schema';
+import {
+  mapCommissionLifecycleStatus,
+  OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS,
+} from '../shared/commissionWallet';
 import type { AuthenticatedUser, PartnershipTierCode, RoleCode } from '../shared/ecosystem';
 import {
   AFFILIATE_RESELLER_AGREEMENT_VERSION,
@@ -69,6 +74,7 @@ import {
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
 import { ensureHubWarehouse, ensureResellerWarehouse } from './inventoryHelpers';
+import { processAffiliatePayoutDecision } from './prompt6FinanceRoutes';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 type AuthedRequest = Request & { authUser?: AuthenticatedUser };
@@ -1978,6 +1984,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           attrOrders,
           activeProductsRaw,
           stockRows,
+          defaultRateRows,
         ] = await Promise.all([
           db
             .select()
@@ -2032,6 +2039,10 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               originInfo: products.originInfo,
               halalReference: products.halalReference,
               categoryName: productCategories.name,
+              affiliateEligible: products.affiliateEligible,
+              commissionRateBps: products.commissionRateBps,
+              commissionCalculationBasis: products.commissionCalculationBasis,
+              commissionEligibilityStatus: products.commissionEligibilityStatus,
             })
             .from(products)
             .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
@@ -2044,17 +2055,50 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             })
             .from(inventoryStocks)
             .groupBy(inventoryStocks.productId),
+          db
+            .select({ valueJson: systemSettings.valueJson })
+            .from(systemSettings)
+            .where(eq(systemSettings.settingKey, 'affiliate.default_commission_rate_bps'))
+            .limit(1),
         ]);
+
+        let rawRate: unknown = OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+        if (defaultRateRows[0]?.valueJson != null) {
+          try {
+            rawRate = JSON.parse(defaultRateRows[0].valueJson);
+          } catch {
+            rawRate = defaultRateRows[0].valueJson;
+          }
+        }
+        const parsedRate = Number(rawRate);
+        const defaultCommissionRateBps =
+          Number.isInteger(parsedRate) && parsedRate > 0 && parsedRate <= 5000
+            ? parsedRate
+            : OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
 
         const stockByProductId = new Map<string, number>();
         for (const row of stockRows) {
           stockByProductId.set(row.productId, Number(row.totalAvailable ?? 0));
         }
 
-        const activeProducts = activeProductsRaw.map((p) => ({
-          ...p,
-          availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id)! : null,
-        }));
+        const activeProducts = activeProductsRaw.map((p) => {
+          const isEligible =
+            Boolean(p.affiliateEligible) && p.commissionEligibilityStatus === 'eligible';
+          const effectiveRateBps = isEligible
+            ? p.commissionRateBps ?? defaultCommissionRateBps
+            : 0;
+          const estimatedCommissionAmount =
+            isEligible && p.priceAmount != null && p.priceAmount > 0
+              ? Math.round((p.priceAmount * effectiveRateBps) / 10000)
+              : 0;
+          return {
+            ...p,
+            affiliateEligible: Boolean(p.affiliateEligible),
+            effectiveCommissionRateBps: effectiveRateBps,
+            estimatedCommissionAmount,
+            availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id)! : null,
+          };
+        });
 
         const linkByCode = new Map(links.map((lnk) => [lnk.linkCode, lnk]));
         const recentClicks = recentClicksRaw.map((c) => {
@@ -2170,40 +2214,47 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           };
         });
 
-        const totalCommissionEarned = commRows.reduce(
-          (sum, c) => sum + Number(c.commissionAmount || 0),
-          0
-        );
-        const approvedCommissionBalance = commRows
-          .filter((c) => c.status === 'approved')
+        const totalCommissionEarned = commRows
+          .filter((c) => c.status !== 'cancelled' && c.status !== 'rejected' && c.status !== 'reversed')
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
-        const walletAvailable = Number(walletRows[0]?.availableBalance ?? 0);
-        const committedPayouts = payoutRows
-          .filter((p) => p.status === 'requested' || p.status === 'approved' || p.status === 'paid')
+        const approvedCommissionBalance = commRows
+          .filter((c) => c.status === 'approved' || c.status === 'credited')
+          .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
+        const totalPaidOut = payoutRows
+          .filter((p) => p.status === 'paid')
           .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
+        const activeReservedPayouts = payoutRows
+          .filter((p) => p.status === 'requested' || p.status === 'approved')
+          .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
+        const walletAvailable = Number(walletRows[0]?.availableBalance ?? 0);
+        const unpaidApprovedCommission = Math.max(0, approvedCommissionBalance - totalPaidOut);
+        const committedPayouts = activeReservedPayouts + totalPaidOut;
         const availableForPayout = Math.max(
           0,
-          Math.max(walletAvailable, approvedCommissionBalance) -
-            payoutRows
-              .filter((p) => p.status === 'requested' || p.status === 'approved')
-              .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0)
+          Math.max(walletAvailable, unpaidApprovedCommission) - activeReservedPayouts
         );
+
+        const enrichedCommissions = commRows.map((c) => ({
+          ...c,
+          canonicalStatus: mapCommissionLifecycleStatus(c.status, {
+            isPaidOut: Boolean(c.paidAt),
+          }),
+        }));
 
         return res.json({
           ok: true,
+          defaultCommissionRateBps,
           profile: {
             ...profile,
             availableForPayout,
             totalCommissionEarned: Math.max(profile.totalCommissionEarned, totalCommissionEarned),
-            totalPaidOut: payoutRows
-              .filter((p) => p.status === 'paid')
-              .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0),
+            totalPaidOut,
             committedPayouts,
           },
           links: linksWithQr,
           recentClicks,
           orders: enrichedOrders,
-          commissions: commRows,
+          commissions: enrichedCommissions,
           payouts: payoutRows,
           catalogProducts: activeProducts,
           promotionalMaterials: [
@@ -2352,7 +2403,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       }
 
       try {
-        const [affRows, commRows, walletRows, pendingPayouts] = await Promise.all([
+        const [affRows, commRows, walletRows, userPayouts] = await Promise.all([
           db
             .select()
             .from(affiliateProfiles)
@@ -2370,12 +2421,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           db
             .select()
             .from(affiliatePayoutRequests)
-            .where(
-              and(
-                eq(affiliatePayoutRequests.userId, user.id),
-                inArray(affiliatePayoutRequests.status, ['requested', 'approved'])
-              )
-            ),
+            .where(eq(affiliatePayoutRequests.userId, user.id)),
         ]);
 
         if (affRows.length === 0) {
@@ -2383,19 +2429,22 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         }
         const profile = affRows[0];
         const approvedCommSum = commRows
-          .filter((c) => c.status === 'approved')
+          .filter((c) => c.status === 'approved' || c.status === 'credited')
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
+        const paidOutSum = userPayouts
+          .filter((p) => p.status === 'paid')
+          .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
+        const committed = userPayouts
+          .filter((p) => p.status === 'requested' || p.status === 'approved')
+          .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
         const walletBalance = Number(walletRows[0]?.availableBalance ?? 0);
-        const committed = pendingPayouts.reduce(
-          (sum, p) => sum + Number(p.requestedAmount || 0),
-          0
-        );
-        const available = Math.max(0, Math.max(walletBalance, approvedCommSum) - committed);
+        const unpaidApproved = Math.max(0, approvedCommSum - paidOutSum);
+        const available = Math.max(0, Math.max(walletBalance, unpaidApproved) - committed);
 
         if (requestedAmount > available) {
           return res.status(400).json({
             ok: false,
-            message: `Saldo komisi tersedia (${available.toLocaleString('id-ID')} IDR) tidak mencukupi untuk pencairan ini.`,
+            message: `Saldo komisi tersedia (${available.toLocaleString('id-ID')} IDR) tidak mencukupi untuk pencairan ini. Komisi Pending tidak dapat dicairkan.`,
           });
         }
 
@@ -3343,72 +3392,15 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     async (req: AuthedRequest, res: Response) => {
       const db = getDb()!;
       const actor = req.authUser!;
-      const payoutId = String(req.params.id ?? '').trim();
-      const decision = String(req.body?.decision ?? '').trim();
-      const paymentReference = String(req.body?.paymentReference ?? '').trim() || null;
-      const notes = String(req.body?.notes ?? '').trim() || null;
-
-      if (!['approved', 'paid', 'rejected'].includes(decision)) {
-        return res.status(400).json({ ok: false, message: 'Status proses payout tidak valid.' });
-      }
-
-      try {
-        const rows = await db
-          .select()
-          .from(affiliatePayoutRequests)
-          .where(eq(affiliatePayoutRequests.id, payoutId))
-          .limit(1);
-        if (rows.length === 0) {
-          return res.status(404).json({ ok: false, message: 'Permintaan pencairan tidak ditemukan.' });
-        }
-        const payout = rows[0];
-        if (payout.userId === actor.id) {
-          return res.status(403).json({
-            ok: false,
-            message: 'Tidak boleh memproses permintaan pencairan milik sendiri.',
-          });
-        }
-
-        const nowIso = new Date().toISOString();
-        await db.transaction(async (tx) => {
-          await tx
-            .update(affiliatePayoutRequests)
-            .set({
-              status: decision,
-              paymentReference: paymentReference ?? payout.paymentReference,
-              notes: notes ?? payout.notes,
-              processedByUserId: actor.id,
-              processedAt: nowIso,
-            })
-            .where(eq(affiliatePayoutRequests.id, payoutId));
-
-          if (decision === 'paid' && payout.status !== 'paid') {
-            await tx
-              .update(affiliateProfiles)
-              .set({
-                totalCommissionPaid: sql`${affiliateProfiles.totalCommissionPaid} + ${payout.requestedAmount}`,
-                updatedAt: nowIso,
-              })
-              .where(eq(affiliateProfiles.id, payout.affiliateProfileId));
-          }
-        });
-
-        await writeAuditLog(
-          db,
-          actor.id,
-          `affiliate_payout_${decision}`,
-          'affiliate_payout_requests',
-          payoutId,
-          { requestedAmount: payout.requestedAmount, paymentReference }
-        );
-
-        return res.json({ ok: true, status: decision });
-      } catch (err) {
-        return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : 'Gagal memproses pencairan komisi.',
-        });
-      }
+      const result = await processAffiliatePayoutDecision(db, {
+        payoutId: String(req.params.id ?? '').trim(),
+        actorUserId: actor.id,
+        actorRole: actor.roleCode,
+        decision: String(req.body?.decision ?? '').trim(),
+        paymentReference: String(req.body?.paymentReference ?? '').trim() || null,
+        notes: String(req.body?.notes ?? '').trim() || null,
+      });
+      return res.status(result.statusCode).json(result.body);
     }
   );
 }

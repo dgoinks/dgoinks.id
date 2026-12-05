@@ -241,6 +241,10 @@ export function registerApiRoutes(
           galleryImagesJson: products.galleryImagesJson,
           status: products.status,
           isFeatured: products.isFeatured,
+          affiliateEligible: products.affiliateEligible,
+          commissionRateBps: products.commissionRateBps,
+          commissionCalculationBasis: products.commissionCalculationBasis,
+          commissionEligibilityStatus: products.commissionEligibilityStatus,
         })
         .from(products)
         .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
@@ -348,6 +352,10 @@ export function registerApiRoutes(
           tierPrices: visibleTiers,
           status: row.status,
           isFeatured: Boolean(row.isFeatured),
+          affiliateEligible: Boolean(row.affiliateEligible),
+          commissionRateBps: row.commissionRateBps ?? null,
+          commissionCalculationBasis: row.commissionCalculationBasis ?? 'net_eligible_product_sales',
+          commissionEligibilityStatus: row.commissionEligibilityStatus ?? 'not_configured',
         };
       });
 
@@ -418,6 +426,10 @@ export function registerApiRoutes(
           galleryImagesJson: products.galleryImagesJson,
           status: products.status,
           isFeatured: products.isFeatured,
+          affiliateEligible: products.affiliateEligible,
+          commissionRateBps: products.commissionRateBps,
+          commissionCalculationBasis: products.commissionCalculationBasis,
+          commissionEligibilityStatus: products.commissionEligibilityStatus,
         })
         .from(products)
         .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
@@ -504,6 +516,10 @@ export function registerApiRoutes(
         tierPrices: visibleTiers,
         status: row.status,
         isFeatured: Boolean(row.isFeatured),
+        affiliateEligible: Boolean(row.affiliateEligible),
+        commissionRateBps: row.commissionRateBps ?? null,
+        commissionCalculationBasis: row.commissionCalculationBasis ?? 'net_eligible_product_sales',
+        commissionEligibilityStatus: row.commissionEligibilityStatus ?? 'not_configured',
       };
 
       return res.json({ item });

@@ -26,7 +26,9 @@ import {
   type AuthenticatedUser,
   type InventoryStockRecord,
   type PartnerApplicationRecord,
+  type ProductCategoryRecord,
   type ProductRecord,
+  type ProductVariantSummary,
 } from '../shared/ecosystem';
 import { hasOperationalCapability } from '../shared/operations';
 import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
@@ -93,8 +95,14 @@ interface PortalPageProps {
   unreadNotifCount?: number;
   onUnreadNotifCountChange?: (count: number) => void;
   products: ProductRecord[];
+  categories?: ProductCategoryRecord[];
   wishlistItems: WishlistItemRecord[];
   wishlistLoading: boolean;
+  cartCount?: number;
+  isWishlisted?: (productId: string, variantId?: string | null) => boolean;
+  onToggleWishlist?: (product: ProductRecord, variant?: ProductVariantSummary | null) => void;
+  onAddToCart?: (product: ProductRecord, qty?: number, variant?: ProductVariantSummary | null) => void;
+  onOpenCart?: () => void;
   onMoveWishlistToCart: (item: WishlistItemRecord) => Promise<void>;
   onRemoveWishlistItem: (productId: string, variantId?: string | null) => Promise<void>;
   onOpenProduct: (productId: string) => void;
@@ -111,8 +119,14 @@ export function PortalPage({
   unreadNotifCount = 0,
   onUnreadNotifCountChange,
   products,
+  categories = [],
   wishlistItems,
   wishlistLoading,
+  cartCount = 0,
+  isWishlisted = () => false,
+  onToggleWishlist = () => {},
+  onAddToCart = () => {},
+  onOpenCart = () => {},
   onMoveWishlistToCart,
   onRemoveWishlistItem,
   onOpenProduct,
@@ -204,11 +218,36 @@ export function PortalPage({
     }
   }, [availableWorkspaces.length, defaultWorkspaceRole, activeWorkspaceRole]);
 
-  const [activeTab, setActiveTab] = useState<PortalTab>(
-    postLoginDestination?.portalTab ?? (isStaffOps ? 'operations_dashboard' : 'role_workspace')
+  const [activeTab, setActiveTab] = useState<PortalTab>(() => {
+    if (!isStaffOps && defaultWorkspaceRole === 'customer_member' && (initialTab === 'kemitraan_saya' || initialTab === 'notifications')) {
+      return 'role_workspace';
+    }
+    return postLoginDestination?.portalTab ?? (isStaffOps ? 'operations_dashboard' : 'role_workspace');
+  });
+  const [memberInitialTab, setMemberInitialTab] = useState<'beranda' | 'belanja' | 'pesanan' | 'favorit' | 'akun'>(() =>
+    initialTab === 'kemitraan_saya' || initialTab === 'notifications' ? 'akun' : 'beranda'
   );
+  const [memberInitialAccountSection, setMemberInitialAccountSection] = useState<
+    'menu' | 'profile' | 'digital_card' | 'addresses' | 'notifications' | 'kemitraan_saya' | 'help' | 'security'
+  >(() => (initialTab === 'kemitraan_saya' ? 'kemitraan_saya' : initialTab === 'notifications' ? 'notifications' : 'menu'));
 
   useEffect(() => {
+    if (!isStaffOps && defaultWorkspaceRole === 'customer_member') {
+      if (initialTab === 'kemitraan_saya') {
+        setActiveWorkspaceRole('customer_member');
+        setActiveTab('role_workspace');
+        setMemberInitialTab('akun');
+        setMemberInitialAccountSection('kemitraan_saya');
+        return;
+      }
+      if (initialTab === 'notifications') {
+        setActiveWorkspaceRole('customer_member');
+        setActiveTab('role_workspace');
+        setMemberInitialTab('akun');
+        setMemberInitialAccountSection('notifications');
+        return;
+      }
+    }
     if (initialTab === 'kemitraan_saya') {
       setActiveTab('kemitraan_saya');
     } else if (initialTab === 'notifications') {
@@ -216,9 +255,13 @@ export function PortalPage({
     } else if (postLoginDestination) {
       setActiveWorkspaceRole(postLoginDestination.workspaceRole);
       setActiveTab(postLoginDestination.portalTab);
+      setMemberInitialTab('beranda');
+      setMemberInitialAccountSection('menu');
     }
-  }, [initialTab, user?.id, defaultWorkspaceRole]);
+  }, [initialTab, user?.id, defaultWorkspaceRole, isStaffOps]);
+
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOverview, setHasLoadedOverview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [addresses, setAddresses] = useState<AddressRecord[]>([]);
   const [myApplications, setMyApplications] = useState<PartnerApplicationRecord[]>([]);
@@ -254,6 +297,7 @@ export function PortalPage({
       setError(bi('Tidak dapat terhubung ke server portal.', 'Unable to connect to portal API.'));
     } finally {
       setLoading(false);
+      setHasLoadedOverview(true);
     }
   }, [user?.id]);
 
@@ -433,11 +477,15 @@ export function PortalPage({
     setActiveTab('role_workspace');
   };
 
-  // Dedicated full-bleed mobile-first Virtual Office shell for Affiliate Reseller
-  if (!isStaffOps && currentTab === 'role_workspace' && activeWorkspaceRole === 'reseller') {
+  // Dedicated full-bleed mobile-first Virtual Office shell for Affiliate Reseller & Customer Member
+  if (
+    !isStaffOps &&
+    currentTab === 'role_workspace' &&
+    (activeWorkspaceRole === 'reseller' || activeWorkspaceRole === 'customer_member')
+  ) {
     return (
       <div className="min-h-screen bg-[#F8FAF8] text-[#171A18]">
-        {loading && myApplications.length === 0 ? (
+        {loading && !hasLoadedOverview ? (
           <div className="mx-auto max-w-6xl px-4 py-10">
             <LoadingState rows={3} />
           </div>
@@ -448,9 +496,25 @@ export function PortalPage({
             primaryWorkspaceRole={primaryWorkspaceRole ?? defaultWorkspaceRole}
             availableWorkspaces={availableWorkspaces}
             products={products}
+            categories={categories}
+            addresses={addresses}
+            wishlistItems={wishlistItems}
+            wishlistLoading={wishlistLoading}
+            cartCount={cartCount}
             unreadNotifCount={unreadNotifCount}
             applications={myApplications}
             partnerInventory={partnerInventory}
+            initialMemberTab={memberInitialTab}
+            initialMemberAccountSection={memberInitialAccountSection}
+            isWishlisted={isWishlisted}
+            onToggleWishlist={onToggleWishlist}
+            onAddToCart={onAddToCart}
+            onMoveWishlistToCart={onMoveWishlistToCart}
+            onRemoveWishlistItem={onRemoveWishlistItem}
+            onOpenProduct={onOpenProduct}
+            onOpenCart={onOpenCart}
+            onUnreadNotifCountChange={onUnreadNotifCountChange}
+            onVerifyNavigate={onVerifyNavigate}
             onNavigate={onNavigate}
             onUserUpdated={(updated) => onUserUpdated(updated)}
             onPublicDataChanged={handlePublicRefresh}
@@ -688,9 +752,25 @@ export function PortalPage({
                     primaryWorkspaceRole={primaryWorkspaceRole ?? defaultWorkspaceRole}
                     availableWorkspaces={availableWorkspaces}
                     products={products}
+                    categories={categories}
+                    addresses={addresses}
+                    wishlistItems={wishlistItems}
+                    wishlistLoading={wishlistLoading}
+                    cartCount={cartCount}
                     unreadNotifCount={unreadNotifCount}
                     applications={myApplications}
                     partnerInventory={partnerInventory}
+                    initialMemberTab={memberInitialTab}
+                    initialMemberAccountSection={memberInitialAccountSection}
+                    isWishlisted={isWishlisted}
+                    onToggleWishlist={onToggleWishlist}
+                    onAddToCart={onAddToCart}
+                    onMoveWishlistToCart={onMoveWishlistToCart}
+                    onRemoveWishlistItem={onRemoveWishlistItem}
+                    onOpenProduct={onOpenProduct}
+                    onOpenCart={onOpenCart}
+                    onUnreadNotifCountChange={onUnreadNotifCountChange}
+                    onVerifyNavigate={onVerifyNavigate}
                     onNavigate={onNavigate}
                     onUserUpdated={(updated) => onUserUpdated(updated)}
                     onPublicDataChanged={handlePublicRefresh}

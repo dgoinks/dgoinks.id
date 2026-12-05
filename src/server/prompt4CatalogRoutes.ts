@@ -12,7 +12,12 @@ import {
   productPrices,
   products,
   productVariants,
+  systemSettings,
 } from '../db/schema';
+import {
+  OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS,
+  validateProductAffiliateEligibility,
+} from '../shared/commissionWallet';
 import {
   PRICE_TIER_TYPES,
   PRODUCT_STATUSES,
@@ -24,6 +29,29 @@ import { uploadMediaAsset } from './cloudinaryService';
 import { recordActivityEvent } from './notificationEngine';
 import { requireCapability } from './rbac';
 import { type AuthedRequest, getRequestClientKey, writeAuditLog } from './stage2Routes';
+
+async function getConfiguredDefaultAffiliateRateBps(
+  db: NonNullable<ReturnType<typeof getDb>>
+): Promise<number> {
+  const rows = await db
+    .select({ valueJson: systemSettings.valueJson })
+    .from(systemSettings)
+    .where(eq(systemSettings.settingKey, 'affiliate.default_commission_rate_bps'))
+    .limit(1);
+  let raw: unknown = OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+  if (rows[0]?.valueJson != null) {
+    try {
+      raw = JSON.parse(rows[0].valueJson);
+    } catch {
+      raw = rows[0].valueJson;
+    }
+  }
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed > 0 && parsed <= 5000) {
+    return parsed;
+  }
+  return OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+}
 
 function detectImageExtension(buffer: Buffer): { ext: string; mime: string } | null {
   if (buffer.length < 12) return null;
@@ -182,6 +210,13 @@ export function registerPrompt4CatalogRoutes(app: Express) {
             galleryImagesJson: products.galleryImagesJson,
             status: products.status,
             isFeatured: products.isFeatured,
+            affiliateEligible: products.affiliateEligible,
+            commissionRateBps: products.commissionRateBps,
+            commissionCalculationBasis: products.commissionCalculationBasis,
+            commissionEligibilityStatus: products.commissionEligibilityStatus,
+            verifiedHppAmount: products.verifiedHppAmount,
+            marginReviewedByUserId: products.marginReviewedByUserId,
+            marginReviewedAt: products.marginReviewedAt,
             archivedAt: products.archivedAt,
             createdAt: products.createdAt,
             updatedAt: products.updatedAt,
@@ -247,16 +282,30 @@ export function registerPrompt4CatalogRoutes(app: Express) {
         imgsByProd.set(img.productId, list);
       }
 
+      const defaultAffiliateRateBps = await getConfiguredDefaultAffiliateRateBps(db);
+
       const allItems = prodRows.map((p) => {
         const b = balMap.get(p.id);
         const avail = b ? b.available : fallbackMap.get(p.id) ?? 0;
         const pImages = imgsByProd.get(p.id) ?? [];
         const primaryImg =
           pImages.find((i) => i.isPrimary)?.imageUrl ?? pImages[0]?.imageUrl ?? p.imageUrl;
+        const marginCheck = validateProductAffiliateEligibility({
+          priceAmount: p.priceAmount,
+          verifiedHppAmount: p.verifiedHppAmount,
+          affiliateEligible: Boolean(p.affiliateEligible),
+          commissionRateBps: p.commissionRateBps,
+          defaultRateBps: defaultAffiliateRateBps,
+        });
         return {
           ...p,
           imageUrl: primaryImg,
           isFeatured: Boolean(p.isFeatured),
+          affiliateEligible: Boolean(p.affiliateEligible),
+          effectiveCommissionRateBps: marginCheck.effectiveRateBps,
+          expectedCommissionAmount: marginCheck.expectedCommissionAmount,
+          grossMarginAmount: marginCheck.grossMarginAmount,
+          netMarginAfterCommission: marginCheck.netMarginAfterCommission,
           availableStock: avail,
           reservedStock: b?.reserved ?? 0,
           incomingStock: b?.incoming ?? 0,
@@ -283,9 +332,10 @@ export function registerPrompt4CatalogRoutes(app: Express) {
         inactive: allItems.filter((i) => i.status === 'inactive').length,
         archived: allItems.filter((i) => i.status === 'archived').length,
         lowStock: allItems.filter((i) => i.status === 'active' && i.availableStock <= 10).length,
+        affiliateEligible: allItems.filter((i) => i.affiliateEligible && i.commissionEligibilityStatus === 'eligible').length,
       };
 
-      return res.json({ items: filtered, counts });
+      return res.json({ items: filtered, counts, defaultAffiliateRateBps });
     } catch (err) {
       return res.status(500).json({
         items: [],
@@ -334,6 +384,32 @@ export function registerPrompt4CatalogRoutes(app: Express) {
       return res.status(400).json({ ok: false, message: 'Price must be a valid integer amount.' });
     }
 
+    const affiliateEligible = Boolean(req.body?.affiliateEligible);
+    const verifiedHppRaw = req.body?.verifiedHppAmount;
+    const verifiedHppAmount =
+      verifiedHppRaw !== null && verifiedHppRaw !== undefined && String(verifiedHppRaw).trim() !== ''
+        ? Math.round(Number(verifiedHppRaw))
+        : null;
+    if (verifiedHppAmount !== null && (!Number.isFinite(verifiedHppAmount) || verifiedHppAmount < 0)) {
+      return res.status(400).json({ ok: false, message: 'HPP/biaya produk harus bernilai angka >= 0.' });
+    }
+    const rateBpsRaw = req.body?.commissionRateBps;
+    const commissionRateBps =
+      rateBpsRaw !== null && rateBpsRaw !== undefined && String(rateBpsRaw).trim() !== ''
+        ? Math.round(Number(rateBpsRaw))
+        : null;
+    const defaultAffiliateRateBps = await getConfiguredDefaultAffiliateRateBps(db);
+    const marginCheck = validateProductAffiliateEligibility({
+      priceAmount,
+      verifiedHppAmount,
+      affiliateEligible,
+      commissionRateBps,
+      defaultRateBps: defaultAffiliateRateBps,
+    });
+    if (!marginCheck.valid) {
+      return res.status(400).json({ ok: false, message: marginCheck.error });
+    }
+
     const imageUrl = String(req.body?.imageUrl ?? '').trim() || null;
     const id = crypto.randomUUID();
     const nowIso = new Date().toISOString();
@@ -364,6 +440,15 @@ export function registerPrompt4CatalogRoutes(app: Express) {
           galleryImagesJson: null,
           status: statusRaw,
           isFeatured: Boolean(req.body?.isFeatured),
+          affiliateEligible,
+          commissionRateBps,
+          commissionCalculationBasis:
+            String(req.body?.commissionCalculationBasis ?? 'net_eligible_product_sales').trim() ||
+            'net_eligible_product_sales',
+          commissionEligibilityStatus: marginCheck.eligibilityStatus,
+          verifiedHppAmount,
+          marginReviewedByUserId: verifiedHppAmount !== null ? actor.id : null,
+          marginReviewedAt: verifiedHppAmount !== null ? nowIso : null,
           archivedAt: statusRaw === 'archived' ? nowIso : null,
         });
 
@@ -517,6 +602,64 @@ export function registerPrompt4CatalogRoutes(app: Express) {
         updates.isFeatured = req.body.isFeatured;
       }
 
+      const touchesAffiliateOrMargin =
+        req.body?.affiliateEligible !== undefined ||
+        req.body?.verifiedHppAmount !== undefined ||
+        req.body?.commissionRateBps !== undefined ||
+        req.body?.commissionCalculationBasis !== undefined ||
+        req.body?.priceAmount !== undefined;
+
+      if (touchesAffiliateOrMargin) {
+        const existingProd = existingRows[0];
+        const nextPrice =
+          updates.priceAmount !== undefined
+            ? (updates.priceAmount as number | null)
+            : existingProd.priceAmount;
+        const nextEligible =
+          typeof req.body?.affiliateEligible === 'boolean'
+            ? req.body.affiliateEligible
+            : Boolean(existingProd.affiliateEligible);
+        const nextHpp =
+          req.body?.verifiedHppAmount !== undefined
+            ? req.body.verifiedHppAmount === null || String(req.body.verifiedHppAmount).trim() === ''
+              ? null
+              : Math.round(Number(req.body.verifiedHppAmount))
+            : existingProd.verifiedHppAmount;
+        if (nextHpp !== null && (!Number.isFinite(nextHpp) || nextHpp < 0)) {
+          return res.status(400).json({ ok: false, message: 'HPP/biaya produk harus bernilai angka >= 0.' });
+        }
+        const nextRateBps =
+          req.body?.commissionRateBps !== undefined
+            ? req.body.commissionRateBps === null || String(req.body.commissionRateBps).trim() === ''
+              ? null
+              : Math.round(Number(req.body.commissionRateBps))
+            : existingProd.commissionRateBps;
+
+        const defaultAffiliateRateBps = await getConfiguredDefaultAffiliateRateBps(db);
+        const marginCheck = validateProductAffiliateEligibility({
+          priceAmount: nextPrice,
+          verifiedHppAmount: nextHpp,
+          affiliateEligible: nextEligible,
+          commissionRateBps: nextRateBps,
+          defaultRateBps: defaultAffiliateRateBps,
+        });
+        if (!marginCheck.valid) {
+          return res.status(400).json({ ok: false, message: marginCheck.error });
+        }
+
+        updates.affiliateEligible = nextEligible;
+        updates.verifiedHppAmount = nextHpp;
+        updates.commissionRateBps = nextRateBps;
+        updates.commissionEligibilityStatus = marginCheck.eligibilityStatus;
+        if (typeof req.body?.commissionCalculationBasis === 'string' && req.body.commissionCalculationBasis.trim()) {
+          updates.commissionCalculationBasis = req.body.commissionCalculationBasis.trim();
+        }
+        if (req.body?.verifiedHppAmount !== undefined && nextHpp !== null) {
+          updates.marginReviewedByUserId = actor.id;
+          updates.marginReviewedAt = nowIso;
+        }
+      }
+
       await db.update(products).set(updates).where(eq(products.id, productId));
       await writeAuditLog(db, actor.id, 'product_updated', 'products', productId, updates);
       return res.json({ ok: true, message: 'Product updated cleanly.' });
@@ -524,6 +667,95 @@ export function registerPrompt4CatalogRoutes(app: Express) {
       return res.status(500).json({
         ok: false,
         message: err instanceof Error ? err.message : 'Unable to update product.',
+      });
+    }
+  });
+
+  app.patch('/api/operations/products/:id/affiliate-policy', canCatalog, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const productId = String(req.params.id ?? '').trim();
+
+    try {
+      const existingRows = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Produk tidak ditemukan.' });
+      }
+      const prod = existingRows[0];
+      const nextEligible =
+        typeof req.body?.affiliateEligible === 'boolean'
+          ? req.body.affiliateEligible
+          : Boolean(prod.affiliateEligible);
+      const nextHpp =
+        req.body?.verifiedHppAmount !== undefined
+          ? req.body.verifiedHppAmount === null || String(req.body.verifiedHppAmount).trim() === ''
+            ? null
+            : Math.round(Number(req.body.verifiedHppAmount))
+          : prod.verifiedHppAmount;
+      if (nextHpp !== null && (!Number.isFinite(nextHpp) || nextHpp < 0)) {
+        return res.status(400).json({ ok: false, message: 'HPP/biaya produk harus bernilai angka >= 0.' });
+      }
+      const nextRateBps =
+        req.body?.commissionRateBps !== undefined
+          ? req.body.commissionRateBps === null || String(req.body.commissionRateBps).trim() === ''
+            ? null
+            : Math.round(Number(req.body.commissionRateBps))
+          : prod.commissionRateBps;
+
+      const defaultAffiliateRateBps = await getConfiguredDefaultAffiliateRateBps(db);
+      const marginCheck = validateProductAffiliateEligibility({
+        priceAmount: prod.priceAmount,
+        verifiedHppAmount: nextHpp,
+        affiliateEligible: nextEligible,
+        commissionRateBps: nextRateBps,
+        defaultRateBps: defaultAffiliateRateBps,
+      });
+      if (!marginCheck.valid) {
+        return res.status(400).json({ ok: false, message: marginCheck.error });
+      }
+
+      const nowIso = new Date().toISOString();
+      await db
+        .update(products)
+        .set({
+          affiliateEligible: nextEligible,
+          verifiedHppAmount: nextHpp,
+          commissionRateBps: nextRateBps,
+          commissionCalculationBasis: 'net_eligible_product_sales',
+          commissionEligibilityStatus: marginCheck.eligibilityStatus,
+          marginReviewedByUserId: nextHpp !== null ? actor.id : prod.marginReviewedByUserId,
+          marginReviewedAt: nextHpp !== null ? nowIso : prod.marginReviewedAt,
+          updatedAt: nowIso,
+        })
+        .where(eq(products.id, productId));
+
+      await writeAuditLog(db, actor.id, 'product_affiliate_policy_updated', 'products', productId, {
+        affiliateEligible: nextEligible,
+        verifiedHppAmount: nextHpp,
+        commissionRateBps: nextRateBps,
+        eligibilityStatus: marginCheck.eligibilityStatus,
+        effectiveRateBps: marginCheck.effectiveRateBps,
+        netMarginAfterCommission: marginCheck.netMarginAfterCommission,
+      });
+
+      return res.json({
+        ok: true,
+        affiliateEligible: nextEligible,
+        commissionRateBps: nextRateBps,
+        commissionEligibilityStatus: marginCheck.eligibilityStatus,
+        verifiedHppAmount: nextHpp,
+        effectiveCommissionRateBps: marginCheck.effectiveRateBps,
+        expectedCommissionAmount: marginCheck.expectedCommissionAmount,
+        grossMarginAmount: marginCheck.grossMarginAmount,
+        netMarginAfterCommission: marginCheck.netMarginAfterCommission,
+        message: nextEligible
+          ? `Produk "${prod.name}" diaktifkan dalam program affiliate (${(marginCheck.effectiveRateBps / 100).toFixed(2).replace(/\.00$/, '')}%).`
+          : `Kelayakan affiliate produk "${prod.name}" diperbarui (${marginCheck.eligibilityStatus}).`,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memperbarui kelayakan affiliate produk.',
       });
     }
   });

@@ -625,6 +625,37 @@ export async function bootstrapTursoDatabase(options?: {
       ],
     });
 
+    // Seed Official Affiliate Reseller Commission Policy: 5% of Net Eligible Product Sales (Level-1 physical products only)
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO commission_policies
+            (id, code, name, description, policy_status, applicable_partner_tier, applicable_transaction_type, calculation_basis, commission_type, commission_rate_bps, min_order_amount, mlm_prohibited, rules_json, approved_by_user_id, approved_at)
+            VALUES (?, ?, ?, ?, 'active', 'reseller', 'direct_referral_sale', 'net_eligible_product_sales', 'percentage', 500, 0, 1, ?, 'system_corporate_policy', datetime('now'))`,
+      args: [
+        'comm_policy_affiliate_official_5pct',
+        'OFFICIAL_AFFILIATE_5PCT',
+        'Kebijakan Komisi Resmi Affiliate Reseller (5% Penjualan Bersih Produk Eligible)',
+        'Komisi resmi Affiliate Reseller = 5% dari Net Eligible Product Sales (produk fisik yang lolos pemeriksaan HPP & margin), tidak termasuk ongkos kirim, pajak, biaya layanan, biaya transaksi, produk tidak eligible, dan biaya pendaftaran.',
+        JSON.stringify({
+          defaultRateBps: 500,
+          calculationBasis: 'net_eligible_product_sales',
+          mlmProhibited: true,
+          excludesShippingTaxFees: true,
+          requiresVerifiedProductMargin: true,
+        }),
+      ],
+    });
+
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+            VALUES (?, 'finance', 'affiliate.default_commission_rate_bps', ?, 0)`,
+      args: ['set_affiliate_default_commission_rate_bps', JSON.stringify(500)],
+    });
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+            VALUES (?, 'finance', 'affiliate.calculation_basis', ?, 0)`,
+      args: ['set_affiliate_calculation_basis', JSON.stringify('net_eligible_product_sales')],
+    });
+
     const financePrepModules: Array<[string, string, string, string, string]> = [
       ['financial_overview', 'Ringkasan Keuangan', 'operational', 'manual_review', 'Melacak pendapatan kotor vs terverifikasi dan kesehatan dompet ledger dari transaksi nyata.'],
       ['partner_wallet', 'Dompet Mitra', 'operational', 'ledger_verified', 'Aktif berbasis ledger immutabel. Saldo hanya berubah melalui entri kredit/debit terotorisasi.'],

@@ -54,6 +54,7 @@ export function AffiliateCatalogLinksView({
   const [campaignTitle, setCampaignTitle] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [detailProduct, setDetailProduct] = useState<AffiliateCatalogProductItem | null>(null);
+  const [failedImgIds, setFailedImgIds] = useState<Record<string, boolean>>({});
 
   const mergedProducts = useMemo(
     () => mergeCatalogProducts(data.catalogProducts, publicProducts),
@@ -166,8 +167,8 @@ export function AffiliateCatalogLinksView({
               </h2>
               <p className="text-xs text-[#68716B]">
                 {bi(
-                  'Pilih produk resmi PT AINK JAYA SEJAHTERA, buat link pelacakan affiliate, lalu bagikan kepada pembeli.',
-                  'Pick any official PT AINK JAYA SEJAHTERA product, generate a tracking link, and share with buyers.'
+                  `Komisi resmi ${((data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}% dari Net Eligible Product Sales hanya berlaku pada produk berstatus Eligible (di luar ongkir, pajak, dan biaya layanan).`,
+                  `Official ${((data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}% commission on Net Eligible Product Sales applies only to Eligible products (excluding shipping, tax, and fees).`
                 )}
               </p>
             </div>
@@ -257,10 +258,14 @@ export function AffiliateCatalogLinksView({
                 >
                   <div className="p-3.5 flex gap-3.5">
                     <div className="h-20 w-20 shrink-0 overflow-hidden rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] flex items-center justify-center">
-                      {product.imageUrl ? (
+                      {product.imageUrl && !failedImgIds[product.id] ? (
                         <img
                           src={product.imageUrl}
                           alt={product.name}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedImgIds((prev) => ({ ...prev, [product.id]: true }))
+                          }
                           className="h-full w-full object-cover"
                         />
                       ) : (
@@ -280,7 +285,22 @@ export function AffiliateCatalogLinksView({
                       <p className="mt-1 font-display text-base font-bold tabular-nums text-[#174B3D]">
                         {formatRp(product.priceAmount)}
                       </p>
-                      <div className="mt-0.5">{renderStockInfo(product.availableStock)}</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        {renderStockInfo(product.availableStock)}
+                        <span className="text-[#CBD2CD]">·</span>
+                        {product.affiliateEligible && product.commissionEligibilityStatus === 'eligible' ? (
+                          <span className="text-[11px] font-bold text-[#174B3D] tabular-nums">
+                            {bi(
+                              `Komisi ${((product.effectiveCommissionRateBps ?? product.commissionRateBps ?? data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}% (${formatRp(product.estimatedCommissionAmount ?? Math.round(((product.priceAmount ?? 0) * (product.effectiveCommissionRateBps ?? product.commissionRateBps ?? data.defaultCommissionRateBps ?? 500)) / 10000))})`,
+                              `${((product.effectiveCommissionRateBps ?? product.commissionRateBps ?? data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}% Comm (${formatRp(product.estimatedCommissionAmount ?? Math.round(((product.priceAmount ?? 0) * (product.effectiveCommissionRateBps ?? product.commissionRateBps ?? data.defaultCommissionRateBps ?? 500)) / 10000))})`
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#68716B]">
+                            {bi('Belum Eligible Komisi', 'Commission Not Eligible')}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -377,11 +397,15 @@ export function AffiliateCatalogLinksView({
                 </button>
               </div>
 
-              {detailProduct.imageUrl ? (
+              {detailProduct.imageUrl && !failedImgIds[detailProduct.id] ? (
                 <div className="aspect-[16/9] w-full overflow-hidden rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8]">
                   <img
                     src={detailProduct.imageUrl}
                     alt={detailProduct.name}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedImgIds((prev) => ({ ...prev, [detailProduct.id]: true }))
+                    }
                     className="h-full w-full object-cover"
                   />
                 </div>
@@ -393,6 +417,18 @@ export function AffiliateCatalogLinksView({
                   <p className="font-display text-xl font-bold tabular-nums text-[#174B3D]">
                     {formatRp(detailProduct.priceAmount)}
                   </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] text-[#68716B]">{bi('Komisi Affiliate', 'Affiliate Commission')}</p>
+                  {detailProduct.affiliateEligible && detailProduct.commissionEligibilityStatus === 'eligible' ? (
+                    <p className="text-xs font-bold tabular-nums text-[#174B3D]">
+                      {`${((detailProduct.effectiveCommissionRateBps ?? detailProduct.commissionRateBps ?? data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}% · Est. ${formatRp(detailProduct.estimatedCommissionAmount ?? Math.round(((detailProduct.priceAmount ?? 0) * (detailProduct.effectiveCommissionRateBps ?? detailProduct.commissionRateBps ?? data.defaultCommissionRateBps ?? 500)) / 10000))}`}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-semibold text-[#68716B]">
+                      {bi('Produk Non-Eligible', 'Not Commission Eligible')}
+                    </p>
+                  )}
                 </div>
                 <div className="text-right">
                   <p className="text-[11px] text-[#68716B]">

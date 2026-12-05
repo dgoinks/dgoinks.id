@@ -1,33 +1,28 @@
-import {
-  Building2,
-  ClipboardCheck,
-  Clock3,
-  Package,
-  ShoppingBag,
-  Store,
-  Users,
-} from 'lucide-react';
+import { Building2, Package } from 'lucide-react';
+import type { WishlistItemRecord } from '../../shared/commerce';
 import {
   formatPartnerTierLabel,
-  formatRoleLabel,
+  type AddressRecord,
   type AppRoute,
   type AuthenticatedUser,
   type InventoryStockRecord,
   type PartnerApplicationRecord,
+  type ProductCategoryRecord,
   type ProductRecord,
+  type ProductVariantSummary,
 } from '../../shared/ecosystem';
-import {
-  formatReviewStatusLabel,
-  resolveActivePartnerDashboardKind,
-} from '../../shared/portal';
+import { resolveActivePartnerDashboardKind } from '../../shared/portal';
 import type { WorkspaceMembershipOption } from '../../shared/unifiedPartnership';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { StatusBadge } from '../ui/StatusBadge';
 import { AffiliateResellerWorkspace } from './AffiliateResellerWorkspace';
+import { CustomerMemberWorkspace } from './CustomerMemberWorkspace';
 import { DgoinksHubWorkspace } from './DgoinksHubWorkspace';
 import { SupplierWorkspace } from './SupplierWorkspace';
+import type { CustomerAccountSection } from './member/CustomerAccountHubView';
+import type { CustomerMemberTabKey } from './member/CustomerHomeView';
 
 interface RoleDashboardsProps {
   user: AuthenticatedUser;
@@ -35,9 +30,25 @@ interface RoleDashboardsProps {
   primaryWorkspaceRole?: string;
   availableWorkspaces?: WorkspaceMembershipOption[];
   products?: ProductRecord[];
+  categories?: ProductCategoryRecord[];
+  addresses?: AddressRecord[];
+  wishlistItems?: WishlistItemRecord[];
+  wishlistLoading?: boolean;
+  cartCount?: number;
   unreadNotifCount?: number;
   applications: PartnerApplicationRecord[];
   partnerInventory: InventoryStockRecord[];
+  initialMemberTab?: CustomerMemberTabKey;
+  initialMemberAccountSection?: CustomerAccountSection;
+  isWishlisted?: (productId: string, variantId?: string | null) => boolean;
+  onToggleWishlist?: (product: ProductRecord, variant?: ProductVariantSummary | null) => void;
+  onAddToCart?: (product: ProductRecord, qty?: number, variant?: ProductVariantSummary | null) => void;
+  onMoveWishlistToCart?: (item: WishlistItemRecord) => Promise<void>;
+  onRemoveWishlistItem?: (productId: string, variantId?: string | null) => Promise<void>;
+  onOpenProduct?: (productId: string) => void;
+  onOpenCart?: () => void;
+  onUnreadNotifCountChange?: (count: number) => void;
+  onVerifyNavigate?: (verificationToken: string) => void;
   onNavigate: (route: AppRoute) => void;
   onUserUpdated?: (user: AuthenticatedUser) => void;
   onPublicDataChanged?: () => Promise<void>;
@@ -62,9 +73,25 @@ export function RoleDashboardView({
   primaryWorkspaceRole,
   availableWorkspaces = [],
   products = [],
+  categories = [],
+  addresses = [],
+  wishlistItems = [],
+  wishlistLoading = false,
+  cartCount = 0,
   unreadNotifCount = 0,
   applications,
   partnerInventory,
+  initialMemberTab = 'beranda',
+  initialMemberAccountSection = 'menu',
+  isWishlisted = () => false,
+  onToggleWishlist = () => {},
+  onAddToCart = () => {},
+  onMoveWishlistToCart = async () => {},
+  onRemoveWishlistItem = async () => {},
+  onOpenProduct = () => {},
+  onOpenCart = () => {},
+  onUnreadNotifCountChange,
+  onVerifyNavigate,
   onNavigate,
   onUserUpdated,
   onPublicDataChanged,
@@ -78,8 +105,6 @@ export function RoleDashboardView({
   const resolvedKind = activeWorkspaceRole
     ? activeWorkspaceRole
     : resolveActivePartnerDashboardKind(user.roleCode, user.partnerProfile?.verificationStatus);
-
-  const latestApp = applications[0] ?? null;
 
   if (resolvedKind === 'reseller') {
     return (
@@ -249,135 +274,35 @@ export function RoleDashboardView({
     );
   }
 
-  // Default: Registered Customer Dashboard (with live pending partnership status card when applicable)
-  const hasPendingPartnership = Boolean(
-    latestApp && !['approved', 'rejected', 'cancelled'].includes(latestApp.reviewStatus)
-  );
-
+  // Default: Redesigned Mobile-First Customer Member Dashboard
   return (
-    <div className="space-y-5" data-testid="dashboard-customer">
-      <Card padding="lg" className="border-[#E7EBE8] bg-[#FFFFFF]">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold text-[#174B3D]">
-              {bi('Dashboard Pelanggan DGOINKS', 'DGOINKS Customer Dashboard')} ·{' '}
-              <span className="font-mono tabular-nums">{user.memberId}</span>
-            </p>
-            <h2 className="mt-1 font-display text-2xl font-bold text-[#171A18]">{user.fullName}</h2>
-            <p className="mt-1 text-xs text-[#68716B]">
-              {bi(
-                'Akun pelanggan resmi PT AINK JAYA SEJAHTERA. Anda dapat berbelanja langsung atau mengajukan kemitraan melalui menu Kemitraan Saya.',
-                'Official PT AINK JAYA SEJAHTERA customer account. Shop directly or apply for partnerships in My Partnerships.'
-              )}
-            </p>
-          </div>
-          <StatusBadge
-            tone="success"
-            label={formatRoleLabel(user.roleCode, user.roleLabel, language)}
-          />
-        </div>
-
-        {hasPendingPartnership && latestApp ? (
-          <div
-            data-testid="customer-pending-application-banner"
-            className="mt-5 flex flex-col gap-3 rounded-[14px] border border-[#F0AD55]/45 bg-[#FEF7EC] p-4 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#FFFFFF] text-[#F0AD55] border border-[#F0AD55]/30">
-                <Clock3 className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-sm font-bold text-[#171A18]">
-                  {bi(
-                    `Pengajuan ${formatPartnerTierLabel(latestApp.partnershipTier, language)} Sedang Diproses`,
-                    `${formatPartnerTierLabel(latestApp.partnershipTier, language)} Application In Progress`
-                  )}
-                </p>
-                <p className="mt-0.5 text-xs text-[#68716B]">
-                  {bi('Status saat ini:', 'Current status:')}{' '}
-                  <span className="font-semibold text-[#8F5810]">
-                    {formatReviewStatusLabel(latestApp.reviewStatus, language)}
-                  </span>
-                  {latestApp.companyOrStoreName ? ` · ${latestApp.companyOrStoreName}` : ''}
-                </p>
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onSwitchPortalTab('kemitraan_saya')}
-            >
-              {bi('Lihat Detail Pengajuan', 'View Application Status')}
-            </Button>
-          </div>
-        ) : null}
-
-        <div className="mt-6 grid gap-3.5 sm:grid-cols-3">
-          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4">
-            <p className="text-xs text-[#68716B]">
-              {bi('Status Pengajuan Kemitraan', 'Partner Application Status')}
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#171A18]">
-              {latestApp
-                ? formatReviewStatusLabel(latestApp.reviewStatus, language)
-                : bi('Belum Mengajukan', 'Not Applied')}
-            </p>
-            <p className="mt-1 text-xs text-[#68716B]">
-              {latestApp
-                ? `${bi('Kategori:', 'Tier:')} ${formatPartnerTierLabel(latestApp.partnershipTier, language)}`
-                : bi(
-                    'Ajukan Affiliate Reseller, Hub, Distributor, atau Supplier di Kemitraan Saya.',
-                    'Apply for Affiliate Reseller, Hub, Distributor, or Supplier in My Partnerships.'
-                  )}
-            </p>
-          </div>
-          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4">
-            <p className="text-xs text-[#68716B]">
-              {bi('Referral Member Langsung', 'Direct Member Referrals')}
-            </p>
-            <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#174B3D]">
-              {user.directReferralCount}
-            </p>
-            <p className="mt-1 text-xs text-[#68716B]">
-              {user.referredByMemberId
-                ? `${bi('Direferensikan oleh', 'Referred by')} ${user.referredByMemberId}`
-                : bi('ID Member resmi Anda aktif', 'Your official Member ID is active')}
-            </p>
-          </div>
-          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4">
-            <p className="text-xs text-[#68716B]">{bi('Status Akun', 'Account Status')}</p>
-            <p className="mt-1 font-display text-lg font-bold text-[#171A18]">
-              {user.emailVerified
-                ? bi('Email Terverifikasi', 'Email Verified')
-                : bi('Akun Member Aktif', 'Active Member Account')}
-            </p>
-            <p className="mt-1 text-xs text-[#68716B]">
-              {user.emailVerified
-                ? bi('Email akun telah dikonfirmasi', 'Account email confirmed')
-                : bi('Siap belanja & mengajukan kemitraan', 'Ready for shopping & partnership applications')}
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-6 flex flex-wrap gap-2.5">
-          <Button variant="primary" size="sm" onClick={() => onSwitchPortalTab('kemitraan_saya')}>
-            <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Kemitraan Saya', 'My Partnerships')}</span>
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('products')}>
-            <Store className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Belanja Produk Alami', 'Shop Natural Products')}</span>
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onSwitchPortalTab('orders')}>
-            <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Pesanan Saya', 'My Orders')}</span>
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onSwitchPortalTab('overview')}>
-            <Users className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Kartu Anggota Digital', 'Digital Member Card')}</span>
-          </Button>
-        </div>
-      </Card>
-    </div>
+    <CustomerMemberWorkspace
+      user={user}
+      products={products}
+      categories={categories}
+      addresses={addresses}
+      applications={applications}
+      wishlistItems={wishlistItems}
+      wishlistLoading={wishlistLoading}
+      cartCount={cartCount}
+      unreadNotifCount={unreadNotifCount}
+      availableWorkspaces={availableWorkspaces}
+      initialTab={initialMemberTab}
+      initialAccountSection={initialMemberAccountSection}
+      isWishlisted={isWishlisted}
+      onToggleWishlist={onToggleWishlist}
+      onAddToCart={onAddToCart}
+      onMoveWishlistToCart={onMoveWishlistToCart}
+      onRemoveWishlistItem={onRemoveWishlistItem}
+      onOpenProduct={onOpenProduct}
+      onOpenCart={onOpenCart}
+      onUnreadNotifCountChange={onUnreadNotifCountChange}
+      onSwitchWorkspace={onSwitchWorkspace}
+      onUserUpdated={(updated) => onUserUpdated?.(updated)}
+      onVerifyNavigate={onVerifyNavigate}
+      onNavigate={onNavigate}
+      onPublicDataChanged={onPublicDataChanged ?? (async () => {})}
+      onLogout={onLogout ?? (async () => {})}
+    />
   );
 }

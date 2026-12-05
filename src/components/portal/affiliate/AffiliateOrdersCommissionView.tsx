@@ -1,5 +1,6 @@
 import { Coins, CreditCard, Info, Receipt } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { mapCommissionLifecycleStatus } from '../../../shared/commissionWallet';
 import type { AuthenticatedUser } from '../../../shared/ecosystem';
 import {
   filterReferralOrders,
@@ -42,17 +43,23 @@ function getOrderStatusLabel(status: string, lang: 'id' | 'en'): {
   return { label: lang === 'id' ? 'Menunggu Pembayaran' : 'Awaiting Payment', tone: 'warning' };
 }
 
-function getCommissionStatusBadge(status: string | null | undefined, lang: 'id' | 'en'): {
+function getCommissionStatusBadge(
+  status: string | null | undefined,
+  lang: 'id' | 'en',
+  isPaidOut = false
+): {
   label: string;
   tone: 'success' | 'info' | 'warning' | 'error' | 'neutral';
 } {
-  const s = (status || '').toLowerCase();
-  if (s === 'paid') return { label: 'Paid', tone: 'success' };
-  if (s === 'approved') return { label: 'Approved', tone: 'info' };
-  if (s === 'reversed') return { label: 'Reversed', tone: 'error' };
-  if (s === 'cancelled') return { label: 'Cancelled', tone: 'error' };
-  if (s === 'pending' || s === 'pending_review') return { label: 'Pending', tone: 'warning' };
-  return { label: lang === 'id' ? 'Menunggu Lunas' : 'Pending Order', tone: 'neutral' };
+  if (!status) {
+    return { label: lang === 'id' ? 'Menunggu Lunas' : 'Pending Order', tone: 'neutral' };
+  }
+  const canonical = mapCommissionLifecycleStatus(status, { isPaidOut });
+  if (canonical === 'Paid') return { label: 'Paid', tone: 'success' };
+  if (canonical === 'Approved') return { label: 'Approved', tone: 'info' };
+  if (canonical === 'Reversed') return { label: 'Reversed', tone: 'error' };
+  if (canonical === 'Cancelled') return { label: 'Cancelled', tone: 'error' };
+  return { label: 'Pending', tone: 'warning' };
 }
 
 export function AffiliateOrdersCommissionView({
@@ -370,6 +377,30 @@ export function AffiliateOrdersCommissionView({
         </div>
       </div>
 
+      {/* Official Affiliate Commission Policy Notice */}
+      <section className="rounded-[18px] border border-[#CBE7BA] bg-[#EAF6E5] p-4 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#174B3D]">
+            <Coins className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+            <span>
+              {bi(
+                'Kebijakan Komisi Resmi Affiliate Reseller DGOINKS',
+                'Official DGOINKS Affiliate Commission Policy'
+              )}
+            </span>
+          </div>
+          <span className="rounded-[8px] bg-[#174B3D] px-2.5 py-0.5 text-[11px] font-bold tabular-nums text-[#8FD85B]">
+            {`${((data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}% Net Eligible Sales`}
+          </span>
+        </div>
+        <p className="text-xs leading-relaxed text-[#174B3D]">
+          {bi(
+            'Rumus: Net Eligible Product Sales × Tarif Komisi (standar 5%). Nilai bersih produk dihitung setelah diskon dan secara otomatis mengecualikan ongkos kirim, pajak, biaya layanan/transaksi, produk non-eligible, pesanan dibatalkan/refund, pembelian akun sendiri, serta biaya pendaftaran Rp50.000.',
+            'Formula: Net Eligible Product Sales × Commission Rate (5% default). Net product value deducts company discounts and strictly excludes shipping, taxes, service/transaction fees, ineligible products, cancelled/refunded orders, self-purchases, and the Rp50,000 registration fee.'
+          )}
+        </p>
+      </section>
+
       {/* Transparent Commission Status Explanation */}
       <section className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-2.5">
         <div className="flex items-center gap-2 text-xs font-bold text-[#171A18]">
@@ -562,27 +593,82 @@ export function AffiliateOrdersCommissionView({
             ) : (
               <div className="divide-y divide-[#E7EBE8] rounded-[12px] border border-[#E7EBE8]">
                 {data.commissions.map((c) => {
-                  const cs = getCommissionStatusBadge(c.status, language);
+                  const cs = getCommissionStatusBadge(c.canonicalStatus || c.status, language, Boolean(c.paidAt));
+                  const rateLabel = c.rateBpsApplied
+                    ? `${(c.rateBpsApplied / 100).toFixed(2).replace(/\.00$/, '')}%`
+                    : `${((data.defaultCommissionRateBps ?? 500) / 100).toFixed(2).replace(/\.00$/, '')}%`;
+                  let itemLines: Array<{
+                    productName?: string;
+                    eligible?: boolean;
+                    netSalesAmount?: number;
+                    appliedRateBps?: number;
+                    commissionAmount?: number;
+                    ineligibleReason?: string | null;
+                  }> = [];
+                  if (c.breakdownJson) {
+                    try {
+                      const parsed = JSON.parse(c.breakdownJson) as { items?: typeof itemLines };
+                      if (Array.isArray(parsed.items)) itemLines = parsed.items;
+                    } catch {
+                      itemLines = [];
+                    }
+                  }
                   return (
-                    <div
-                      key={c.id}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
-                    >
-                      <div>
-                        <p className="font-mono font-semibold text-[#171A18]">
-                          {c.commissionNumber}
-                        </p>
-                        <p className="text-[11px] text-[#68716B]">
-                          {bi('Pesanan:', 'Order:')} {c.sourceOrderNumber} ·{' '}
-                          {formatShortDate(c.calculatedAt, language)}
-                        </p>
+                    <div key={c.id} className="px-3.5 py-3 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-mono font-semibold text-[#171A18]">
+                            {c.commissionNumber} ·{' '}
+                            <span className="text-[#174B3D]">{rateLabel}</span>
+                          </p>
+                          <p className="text-[11px] text-[#68716B]">
+                            {bi('Pesanan:', 'Order:')} {c.sourceOrderNumber} ·{' '}
+                            {formatShortDate(c.calculatedAt, language)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-[#68716B] tabular-nums">
+                            {bi('Dasar Net Eligible:', 'Net Eligible Base:')}{' '}
+                            <strong className="text-[#171A18]">
+                              {formatRp(c.eligibleBaseAmount)}
+                            </strong>
+                            {(c.excludedAmount ?? 0) > 0
+                              ? ` · ${bi('Dikecualikan (ongkir/biaya/non-eligible):', 'Excluded:')} ${formatRp(c.excludedAmount)}`
+                              : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <span className="font-display text-sm font-bold tabular-nums text-[#174B3D]">
+                            {formatRp(c.commissionAmount)}
+                          </span>
+                          <StatusBadge tone={cs.tone} label={cs.label} />
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2.5">
-                        <span className="font-display text-sm font-bold tabular-nums text-[#174B3D]">
-                          {formatRp(c.commissionAmount)}
-                        </span>
-                        <StatusBadge tone={cs.tone} label={cs.label} />
-                      </div>
+                      {itemLines.length > 0 ? (
+                        <div className="rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 py-2 space-y-1">
+                          {itemLines.map((line, idx) => (
+                            <div
+                              key={`${c.id}-ln-${idx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                            >
+                              <span className="text-[#171A18] truncate max-w-[260px]">
+                                {line.productName || bi('Item Produk', 'Product Item')}
+                              </span>
+                              {line.eligible ? (
+                                <span className="tabular-nums text-[#174B3D] font-medium">
+                                  {formatRp(line.netSalesAmount)} ×{' '}
+                                  {((line.appliedRateBps ?? c.rateBpsApplied ?? 500) / 100)
+                                    .toFixed(2)
+                                    .replace(/\.00$/, '')}
+                                  % = <strong>{formatRp(line.commissionAmount)}</strong>
+                                </span>
+                              ) : (
+                                <span className="text-[#68716B]">
+                                  {line.ineligibleReason || bi('Produk Non-Eligible (Rp0)', 'Not Eligible (Rp0)')}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}

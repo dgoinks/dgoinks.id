@@ -5,10 +5,13 @@ import {
   canApproveWithSeparation,
   canTransitionSettlementStatus,
   computeCommissionForTransaction,
+  computeNetEligibleAffiliateCommission,
   deriveWalletBalancesFromLedger,
   evaluateReconciliationSummary,
+  mapCommissionLifecycleStatus,
   validateCommissionPolicyInput,
   validateDirectReferralPair,
+  validateProductAffiliateEligibility,
   type CommissionPolicyRule,
 } from './commissionWallet';
 
@@ -293,5 +296,184 @@ describe('Prompt 6 Commission Engine & Partner Wallet Domain Logic', () => {
     });
     assert.equal(mismatch.status, 'mismatch_detected');
     assert.equal(mismatch.mismatchCount, 2);
+  });
+
+  test('validates product affiliate eligibility & HPP margin safeguards strictly', () => {
+    // Disabled without HPP -> not_configured
+    const disabledNoHpp = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: null,
+      affiliateEligible: false,
+    });
+    assert.equal(disabledNoHpp.valid, true);
+    assert.equal(disabledNoHpp.eligibilityStatus, 'not_configured');
+    assert.equal(disabledNoHpp.expectedCommissionAmount, 5000);
+
+    // Disabled with HPP -> ineligible
+    const disabledWithHpp = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: 80000,
+      affiliateEligible: false,
+    });
+    assert.equal(disabledWithHpp.valid, true);
+    assert.equal(disabledWithHpp.eligibilityStatus, 'ineligible');
+
+    // Enabling without verified HPP (> 0) fails
+    const missingHpp = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: null,
+      affiliateEligible: true,
+    });
+    assert.equal(missingHpp.valid, false);
+    assert.equal(missingHpp.eligibilityStatus, 'not_configured');
+
+    const zeroHpp = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: 0,
+      affiliateEligible: true,
+    });
+    assert.equal(zeroHpp.valid, false);
+
+    // Enabling when margin after commission is zero or negative fails
+    const insufficientMargin = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: 95000, // 100k - 95k - 5k = 0 <= 0
+      affiliateEligible: true,
+    });
+    assert.equal(insufficientMargin.valid, false);
+    assert.equal(insufficientMargin.eligibilityStatus, 'ineligible');
+    assert.equal(insufficientMargin.netMarginAfterCommission, 0);
+
+    // Custom rate exceeding positive net margin fails
+    const customRateLoss = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: 90000,
+      affiliateEligible: true,
+      commissionRateBps: 1200, // 12% = 12,000 -> net = -2,000
+    });
+    assert.equal(customRateLoss.valid, false);
+    assert.equal(customRateLoss.netMarginAfterCommission, -2000);
+
+    // Valid configuration passes with exact figures
+    const okDefault = validateProductAffiliateEligibility({
+      priceAmount: 100000,
+      verifiedHppAmount: 65000,
+      affiliateEligible: true,
+    });
+    assert.equal(okDefault.valid, true);
+    assert.equal(okDefault.eligibilityStatus, 'eligible');
+    assert.equal(okDefault.effectiveRateBps, 500);
+    assert.equal(okDefault.expectedCommissionAmount, 5000);
+    assert.equal(okDefault.grossMarginAmount, 35000);
+    assert.equal(okDefault.netMarginAfterCommission, 30000);
+
+    // Valid custom rate override (8% = 800 bps)
+    const okCustom = validateProductAffiliateEligibility({
+      priceAmount: 200000,
+      verifiedHppAmount: 120000,
+      affiliateEligible: true,
+      commissionRateBps: 800,
+      defaultRateBps: 500,
+    });
+    assert.equal(okCustom.valid, true);
+    assert.equal(okCustom.effectiveRateBps, 800);
+    assert.equal(okCustom.expectedCommissionAmount, 16000);
+  });
+
+  test('computes Net Eligible Product Sales commissions (Rp100k->5k, Rp200k->10k, Rp500k->25k) excluding fees/discounts/ineligible items', () => {
+    const c100 = computeNetEligibleAffiliateCommission({
+      items: [
+        {
+          productId: 'p1',
+          productName: 'Madu Murni',
+          quantity: 1,
+          lineTotalAmount: 100000,
+          affiliateEligible: true,
+          commissionEligibilityStatus: 'eligible',
+        },
+      ],
+    });
+    assert.equal(c100.eligible, true);
+    assert.equal(c100.eligibleBaseAmount, 100000);
+    assert.equal(c100.commissionAmount, 5000);
+
+    const c200 = computeNetEligibleAffiliateCommission({
+      items: [
+        {
+          productId: 'p1',
+          productName: 'Madu Murni',
+          quantity: 2,
+          lineTotalAmount: 200000,
+          affiliateEligible: true,
+          commissionEligibilityStatus: 'eligible',
+        },
+      ],
+      orderShippingAmount: 22000,
+      orderTaxAmount: 11000,
+      orderServiceFeeAmount: 2500,
+      orderTransactionFeeAmount: 4500,
+    });
+    assert.equal(c200.eligibleBaseAmount, 200000);
+    assert.equal(c200.commissionAmount, 10000);
+    assert.equal(c200.excludedAmount, 40000); // shipping + tax + serviceFee + txFee
+
+    const c500 = computeNetEligibleAffiliateCommission({
+      items: [
+        {
+          productId: 'p1',
+          productName: 'Paket Herbal',
+          quantity: 5,
+          lineTotalAmount: 500000,
+          affiliateEligible: true,
+          commissionEligibilityStatus: 'eligible',
+        },
+      ],
+    });
+    assert.equal(c500.eligibleBaseAmount, 500000);
+    assert.equal(c500.commissionAmount, 25000);
+
+    // Mixed eligible + ineligible + prorated discount
+    const mixed = computeNetEligibleAffiliateCommission({
+      items: [
+        {
+          productId: 'p-elig',
+          productName: 'Produk Eligible',
+          quantity: 1,
+          lineTotalAmount: 200000,
+          affiliateEligible: true,
+          commissionEligibilityStatus: 'eligible',
+        },
+        {
+          productId: 'p-inelig',
+          productName: 'Produk Margin Tipis',
+          quantity: 1,
+          lineTotalAmount: 100000,
+          affiliateEligible: false,
+          commissionEligibilityStatus: 'ineligible',
+        },
+      ],
+      orderDiscountAmount: 30000, // Prorated: 200k/300k * 30k = 20k on eligible item -> net 180k -> 5% = 9k
+      orderShippingAmount: 15000,
+      orderServiceFeeAmount: 5000,
+    });
+    assert.equal(mixed.eligible, true);
+    assert.equal(mixed.eligibleItemsCount, 1);
+    assert.equal(mixed.ineligibleItemsCount, 1);
+    assert.equal(mixed.eligibleBaseAmount, 180000);
+    assert.equal(mixed.commissionAmount, 9000);
+    assert.equal(mixed.excludedAmount, 100000 + 20000 + 15000 + 5000); // 140000
+    assert.equal(mixed.lineBreakdowns[1].eligible, false);
+    assert.ok(mixed.lineBreakdowns[1].exclusionReason);
+  });
+
+  test('maps raw commission & payout statuses to canonical 5-state lifecycle', () => {
+    assert.equal(mapCommissionLifecycleStatus('pending_review'), 'Pending');
+    assert.equal(mapCommissionLifecycleStatus('approved'), 'Approved');
+    assert.equal(mapCommissionLifecycleStatus('credited'), 'Approved');
+    assert.equal(mapCommissionLifecycleStatus('credited', { isPaidOut: true }), 'Paid');
+    assert.equal(mapCommissionLifecycleStatus('paid'), 'Paid');
+    assert.equal(mapCommissionLifecycleStatus('reversed'), 'Reversed');
+    assert.equal(mapCommissionLifecycleStatus('cancelled'), 'Cancelled');
+    assert.equal(mapCommissionLifecycleStatus('rejected'), 'Cancelled');
   });
 });

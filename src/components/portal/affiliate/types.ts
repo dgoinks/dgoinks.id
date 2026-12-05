@@ -66,8 +66,15 @@ export interface AffiliateCommissionItem {
   commissionNumber: string;
   sourceOrderNumber: string;
   eligibleBaseAmount: number;
+  excludedAmount?: number | null;
+  rateBpsApplied?: number | null;
+  calculationBasis?: string | null;
+  breakdownJson?: string | null;
   commissionAmount: number;
   status: string;
+  canonicalStatus?: string | null;
+  paidAt?: string | null;
+  payoutRequestId?: string | null;
   calculatedAt: string;
 }
 
@@ -79,9 +86,11 @@ export interface AffiliatePayoutItem {
   bankAccountNumber: string;
   bankAccountHolder: string;
   status: string;
+  paymentReference?: string | null;
   notes: string | null;
   createdAt: string;
   paidAt: string | null;
+  processedAt?: string | null;
 }
 
 export interface AffiliateCatalogProductItem {
@@ -101,6 +110,12 @@ export interface AffiliateCatalogProductItem {
   halalReference: string | null;
   categoryName?: string | null;
   availableStock?: number | null;
+  affiliateEligible?: boolean;
+  commissionRateBps?: number | null;
+  commissionCalculationBasis?: string | null;
+  commissionEligibilityStatus?: string | null;
+  effectiveCommissionRateBps?: number;
+  estimatedCommissionAmount?: number;
 }
 
 export interface AffiliatePromoMaterialItem {
@@ -111,6 +126,7 @@ export interface AffiliatePromoMaterialItem {
 }
 
 export interface AffiliateOverviewData {
+  defaultCommissionRateBps?: number;
   profile: AffiliateProfileSummary;
   links: AffiliateLinkItem[];
   recentClicks: AffiliateClickItem[];
@@ -155,6 +171,14 @@ export function mergeCatalogProducts(
       intendedUse: item.intendedUse || pub?.intendedUse || null,
       originInfo: item.originInfo || pub?.originInfo || null,
       halalReference: item.halalReference || pub?.halalReference || null,
+      affiliateEligible:
+        typeof item.affiliateEligible === 'boolean'
+          ? item.affiliateEligible
+          : Boolean(pub?.affiliateEligible),
+      commissionRateBps:
+        item.commissionRateBps !== undefined ? item.commissionRateBps : pub?.commissionRateBps ?? null,
+      commissionEligibilityStatus:
+        item.commissionEligibilityStatus || pub?.commissionEligibilityStatus || null,
       availableStock:
         typeof item.availableStock === 'number'
           ? item.availableStock

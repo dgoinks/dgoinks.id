@@ -20,6 +20,7 @@ import {
   products,
   productVariants,
   stockReservations,
+  systemSettings,
   users,
   warehouses,
 } from '../db/schema';
@@ -45,6 +46,7 @@ import {
   type ShippingSnapshot,
 } from '../shared/commerce';
 import type { PartnershipTierCode } from '../shared/ecosystem';
+import { OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS } from '../shared/commissionWallet';
 import { isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
 import { resolveEffectiveUnitPrice } from '../shared/operations';
 import { isAdminRole } from './auth';
@@ -435,6 +437,25 @@ export function registerStage3Routes(app: Express) {
       const isApprovedPartner = user?.partnerProfile?.verificationStatus === 'approved';
       let resolvedTierUsed = 'retail';
 
+      const defaultRateSettingRows = await db
+        .select({ valueJson: systemSettings.valueJson })
+        .from(systemSettings)
+        .where(eq(systemSettings.settingKey, 'affiliate.default_commission_rate_bps'))
+        .limit(1);
+      let rawDefaultRate: unknown = OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+      if (defaultRateSettingRows[0]?.valueJson != null) {
+        try {
+          rawDefaultRate = JSON.parse(defaultRateSettingRows[0].valueJson);
+        } catch {
+          rawDefaultRate = defaultRateSettingRows[0].valueJson;
+        }
+      }
+      const parsedDefaultRate = Number(rawDefaultRate);
+      const defaultRateBps =
+        Number.isInteger(parsedDefaultRate) && parsedDefaultRate > 0 && parsedDefaultRate <= 5000
+          ? parsedDefaultRate
+          : OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+
       const pricedLines: {
         productId: string;
         variantId: string | null;
@@ -444,6 +465,9 @@ export function registerStage3Routes(app: Express) {
         unitPriceAmount: number;
         quantity: number;
         lineTotalAmount: number;
+        affiliateEligibleSnapshot: boolean;
+        commissionRateBpsSnapshot: number | null;
+        eligibleLineAmountSnapshot: number;
       }[] = [];
 
       for (const reqItem of normalizedItems) {
@@ -472,6 +496,10 @@ export function registerStage3Routes(app: Express) {
         }
         resolvedTierUsed = resolved.resolvedTier;
         const variantRec = reqItem.variantId ? variantMap.get(reqItem.variantId) : undefined;
+        const lineTotal = resolved.priceAmount * reqItem.quantity;
+        const lineEligible =
+          Boolean(prod.affiliateEligible) && prod.commissionEligibilityStatus === 'eligible';
+        const lineRateBps = lineEligible ? (prod.commissionRateBps ?? defaultRateBps) : null;
         pricedLines.push({
           productId: prod.id,
           variantId: variantRec?.id ?? null,
@@ -480,7 +508,10 @@ export function registerStage3Routes(app: Express) {
           name: prod.name,
           unitPriceAmount: resolved.priceAmount,
           quantity: reqItem.quantity,
-          lineTotalAmount: resolved.priceAmount * reqItem.quantity,
+          lineTotalAmount: lineTotal,
+          affiliateEligibleSnapshot: lineEligible,
+          commissionRateBpsSnapshot: lineRateBps,
+          eligibleLineAmountSnapshot: lineEligible ? lineTotal : 0,
         });
       }
 
@@ -699,11 +730,15 @@ export function registerStage3Routes(app: Express) {
           subtotalAmount: totals.subtotalAmount,
           shippingCostAmount: totals.shippingCostAmount,
           discountAmount: totals.discountAmount,
+          taxAmount: 0,
+          serviceFeeAmount: 0,
+          transactionFeeAmount: 0,
           totalAmount: totals.totalAmount,
           currency: 'IDR',
           affiliateCode: resolvedAffiliateCode,
           affiliateUserId: resolvedAffiliateUserId,
           affiliateLinkId: resolvedAffiliateLinkId,
+          affiliateAttributedAt: resolvedAffiliateUserId ? new Date().toISOString() : null,
           idempotencyKey,
           notes,
         });
@@ -820,6 +855,9 @@ export function registerStage3Routes(app: Express) {
             unitPriceAmount: line.unitPriceAmount,
             quantity: line.quantity,
             lineTotalAmount: line.lineTotalAmount,
+            affiliateEligibleSnapshot: line.affiliateEligibleSnapshot,
+            commissionRateBpsSnapshot: line.commissionRateBpsSnapshot,
+            eligibleLineAmountSnapshot: line.eligibleLineAmountSnapshot,
           });
         }
 

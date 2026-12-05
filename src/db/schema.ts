@@ -284,6 +284,17 @@ export const products = sqliteTable('products', {
   galleryImagesJson: text('gallery_images_json'),
   status: text('status').notNull().default('active'), // active | draft | inactive | archived
   isFeatured: integer('is_featured', { mode: 'boolean' }).notNull().default(false),
+  affiliateEligible: integer('affiliate_eligible', { mode: 'boolean' }).notNull().default(false),
+  commissionRateBps: integer('commission_rate_bps'), // nullable: uses corporate default 500 bps (5%) when approved
+  commissionCalculationBasis: text('commission_calculation_basis')
+    .notNull()
+    .default('net_eligible_product_sales'),
+  commissionEligibilityStatus: text('commission_eligibility_status')
+    .notNull()
+    .default('not_configured'), // not_configured | eligible | ineligible
+  verifiedHppAmount: integer('verified_hpp_amount'),
+  marginReviewedByUserId: text('margin_reviewed_by_user_id'),
+  marginReviewedAt: text('margin_reviewed_at'),
   archivedAt: text('archived_at'),
   createdAt: text('created_at')
     .notNull()
@@ -672,6 +683,9 @@ export const orders = sqliteTable('orders', {
   priceTierSnapshot: text('price_tier_snapshot'),
   subtotalAmount: integer('subtotal_amount').notNull().default(0),
   shippingCostAmount: integer('shipping_cost_amount').notNull().default(0),
+  taxAmount: integer('tax_amount').notNull().default(0),
+  serviceFeeAmount: integer('service_fee_amount').notNull().default(0),
+  transactionFeeAmount: integer('transaction_fee_amount').notNull().default(0),
   discountAmount: integer('discount_amount').notNull().default(0),
   totalAmount: integer('total_amount').notNull().default(0),
   currency: text('currency').notNull().default('IDR'),
@@ -685,6 +699,7 @@ export const orders = sqliteTable('orders', {
   affiliateCode: text('affiliate_code'),
   affiliateUserId: text('affiliate_user_id'),
   affiliateLinkId: text('affiliate_link_id'),
+  affiliateAttributedAt: text('affiliate_attributed_at'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -708,6 +723,9 @@ export const orderItems = sqliteTable('order_items', {
   unitPriceAmount: integer('unit_price_amount').notNull(),
   quantity: integer('quantity').notNull(),
   lineTotalAmount: integer('line_total_amount').notNull(),
+  affiliateEligibleSnapshot: integer('affiliate_eligible_snapshot', { mode: 'boolean' }),
+  commissionRateBpsSnapshot: integer('commission_rate_bps_snapshot'),
+  eligibleLineAmountSnapshot: integer('eligible_line_amount_snapshot'),
   fulfillmentSourceType: text('fulfillment_source_type'), // reseller_own_stock | dropship_hub | dropship_central
   fulfillmentWarehouseId: text('fulfillment_warehouse_id'),
   fulfillmentPartnerId: text('fulfillment_partner_id'),
@@ -1113,9 +1131,11 @@ export const commissionRecords = sqliteTable(
     commissionType: text('commission_type').notNull(),
     calculationBasis: text('calculation_basis').notNull(),
     eligibleBaseAmount: integer('eligible_base_amount').notNull(),
+    excludedAmount: integer('excluded_amount').notNull().default(0),
     rateBpsApplied: integer('rate_bps_applied'),
     fixedAmountApplied: integer('fixed_amount_applied'),
     commissionAmount: integer('commission_amount').notNull(),
+    breakdownJson: text('breakdown_json'),
     currency: text('currency').notNull().default('IDR'),
     idempotencyKey: text('idempotency_key').notNull().unique(),
     status: text('status').notNull().default('pending_review'),
@@ -1126,6 +1146,8 @@ export const commissionRecords = sqliteTable(
     reviewedAt: text('reviewed_at'),
     approvedByUserId: text('approved_by_user_id'),
     approvedAt: text('approved_at'),
+    paidAt: text('paid_at'),
+    payoutRequestId: text('payout_request_id'),
     creditedLedgerId: text('credited_ledger_id'),
     decisionNotes: text('decision_notes'),
     createdAt: text('created_at')

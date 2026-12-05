@@ -11,8 +11,34 @@ export type CommissionPolicyStatus = (typeof COMMISSION_POLICY_STATUSES)[number]
 export const COMMISSION_TYPES = ['percentage', 'fixed_amount'] as const;
 export type CommissionType = (typeof COMMISSION_TYPES)[number];
 
-export const CALCULATION_BASES = ['subtotal_excluding_shipping', 'order_total'] as const;
+export const CALCULATION_BASES = [
+  'net_eligible_product_sales',
+  'subtotal_excluding_shipping',
+  'order_total',
+] as const;
 export type CalculationBasis = (typeof CALCULATION_BASES)[number];
+
+export const OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS = 500; // 5.00%
+
+export type CanonicalCommissionStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'Paid'
+  | 'Reversed'
+  | 'Cancelled';
+
+export function mapCommissionLifecycleStatus(
+  rawStatus: string | null | undefined,
+  options?: { isPaidOut?: boolean }
+): CanonicalCommissionStatus {
+  if (options?.isPaidOut) return 'Paid';
+  const s = String(rawStatus ?? '').toLowerCase();
+  if (s === 'paid') return 'Paid';
+  if (s === 'approved' || s === 'credited') return 'Approved';
+  if (s === 'reversed') return 'Reversed';
+  if (s === 'cancelled' || s === 'rejected') return 'Cancelled';
+  return 'Pending';
+}
 
 export const APPLICABLE_PARTNER_TIERS = [
   'all',
@@ -484,6 +510,298 @@ export function computeCommissionForTransaction(
   };
 }
 
+export interface ProductMarginValidationInput {
+  priceAmount: number | null | undefined;
+  verifiedHppAmount: number | null | undefined;
+  affiliateEligible: boolean;
+  commissionRateBps?: number | null;
+  defaultRateBps?: number;
+}
+
+export interface ProductMarginValidationResult {
+  valid: boolean;
+  error?: string;
+  eligibilityStatus: 'not_configured' | 'eligible' | 'ineligible';
+  effectiveRateBps: number;
+  expectedCommissionAmount: number;
+  grossMarginAmount: number | null;
+  netMarginAfterCommission: number | null;
+}
+
+export function validateProductAffiliateEligibility(
+  input: ProductMarginValidationInput
+): ProductMarginValidationResult {
+  const defaultRate = Math.max(
+    1,
+    Math.min(5000, Math.round(Number(input.defaultRateBps ?? OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS)))
+  );
+  const customRate =
+    input.commissionRateBps != null && Number.isFinite(Number(input.commissionRateBps))
+      ? Math.round(Number(input.commissionRateBps))
+      : null;
+
+  if (customRate !== null && (customRate <= 0 || customRate > 5000)) {
+    return {
+      valid: false,
+      error: 'Tarif komisi khusus produk harus antara 0,01% (1 bps) hingga 50,00% (5000 bps).',
+      eligibilityStatus: 'ineligible',
+      effectiveRateBps: defaultRate,
+      expectedCommissionAmount: 0,
+      grossMarginAmount: null,
+      netMarginAfterCommission: null,
+    };
+  }
+
+  const effectiveRateBps = customRate ?? defaultRate;
+  const price =
+    input.priceAmount != null && Number.isFinite(Number(input.priceAmount))
+      ? Math.round(Number(input.priceAmount))
+      : 0;
+  const hpp =
+    input.verifiedHppAmount != null && Number.isFinite(Number(input.verifiedHppAmount))
+      ? Math.round(Number(input.verifiedHppAmount))
+      : null;
+
+  const expectedCommissionAmount =
+    price > 0 ? Math.round((price * effectiveRateBps) / 10000) : 0;
+  const grossMarginAmount = hpp != null && price > 0 ? price - hpp : null;
+  const netMarginAfterCommission =
+    grossMarginAmount != null ? grossMarginAmount - expectedCommissionAmount : null;
+
+  if (!input.affiliateEligible) {
+    return {
+      valid: true,
+      eligibilityStatus: hpp != null ? 'ineligible' : 'not_configured',
+      effectiveRateBps,
+      expectedCommissionAmount,
+      grossMarginAmount,
+      netMarginAfterCommission,
+    };
+  }
+
+  if (price <= 0) {
+    return {
+      valid: false,
+      error:
+        'Harga jual produk harus lebih dari Rp0 sebelum produk dapat diaktifkan dalam program affiliate.',
+      eligibilityStatus: 'not_configured',
+      effectiveRateBps,
+      expectedCommissionAmount,
+      grossMarginAmount,
+      netMarginAfterCommission,
+    };
+  }
+
+  if (hpp == null || hpp <= 0) {
+    return {
+      valid: false,
+      error:
+        'HPP/biaya produk yang terverifikasi wajib diisi dan lebih dari Rp0 sebelum produk dapat diaktifkan untuk komisi affiliate.',
+      eligibilityStatus: 'not_configured',
+      effectiveRateBps,
+      expectedCommissionAmount,
+      grossMarginAmount,
+      netMarginAfterCommission,
+    };
+  }
+
+  if (netMarginAfterCommission == null || netMarginAfterCommission <= 0) {
+    return {
+      valid: false,
+      error: `Margin produk tidak mencukupi setelah dipotong komisi ${(effectiveRateBps / 100).toFixed(2).replace(/\.00$/, '')}% (Harga Rp${price.toLocaleString('id-ID')} - HPP Rp${hpp.toLocaleString('id-ID')} - Komisi Rp${expectedCommissionAmount.toLocaleString('id-ID')} <= 0).`,
+      eligibilityStatus: 'ineligible',
+      effectiveRateBps,
+      expectedCommissionAmount,
+      grossMarginAmount,
+      netMarginAfterCommission,
+    };
+  }
+
+  return {
+    valid: true,
+    eligibilityStatus: 'eligible',
+    effectiveRateBps,
+    expectedCommissionAmount,
+    grossMarginAmount,
+    netMarginAfterCommission,
+  };
+}
+
+export interface NetEligibleOrderLineInput {
+  productId: string;
+  productName: string;
+  quantity: number;
+  lineTotalAmount: number;
+  affiliateEligible: boolean;
+  commissionEligibilityStatus: string;
+  productCommissionRateBps?: number | null;
+}
+
+export interface NetEligibleLineBreakdown {
+  productId: string;
+  productName: string;
+  quantity: number;
+  grossLineAmount: number;
+  discountAllocated: number;
+  netEligibleLineAmount: number;
+  eligible: boolean;
+  rateBpsApplied: number;
+  commissionAmount: number;
+  exclusionReason?: string;
+}
+
+export interface NetEligibleCommissionComputation {
+  eligible: boolean;
+  eligibleBaseAmount: number;
+  commissionAmount: number;
+  excludedAmount: number;
+  effectiveRateBps: number;
+  eligibleItemsCount: number;
+  ineligibleItemsCount: number;
+  lineBreakdowns: NetEligibleLineBreakdown[];
+}
+
+export function computeNetEligibleAffiliateCommission(params: {
+  items: NetEligibleOrderLineInput[];
+  orderDiscountAmount?: number;
+  orderShippingAmount?: number;
+  orderTaxAmount?: number;
+  orderServiceFeeAmount?: number;
+  orderTransactionFeeAmount?: number;
+  defaultRateBps?: number;
+}): NetEligibleCommissionComputation {
+  const defaultRate = Math.max(
+    1,
+    Math.min(5000, Math.round(Number(params.defaultRateBps ?? OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS)))
+  );
+  const discount = Math.max(0, Math.round(Number(params.orderDiscountAmount ?? 0)));
+  const shipping = Math.max(0, Math.round(Number(params.orderShippingAmount ?? 0)));
+  const tax = Math.max(0, Math.round(Number(params.orderTaxAmount ?? 0)));
+  const serviceFee = Math.max(0, Math.round(Number(params.orderServiceFeeAmount ?? 0)));
+  const transactionFee = Math.max(0, Math.round(Number(params.orderTransactionFeeAmount ?? 0)));
+
+  const totalGrossProducts = params.items.reduce(
+    (s, it) => s + Math.max(0, Math.round(Number(it.lineTotalAmount || 0))),
+    0
+  );
+
+  const eligibleFlags = params.items.map(
+    (it) => Boolean(it.affiliateEligible) && it.commissionEligibilityStatus === 'eligible'
+  );
+
+  let eligibleGrossTotal = 0;
+  let ineligibleGrossTotal = 0;
+  params.items.forEach((it, idx) => {
+    const gross = Math.max(0, Math.round(Number(it.lineTotalAmount || 0)));
+    if (eligibleFlags[idx]) eligibleGrossTotal += gross;
+    else ineligibleGrossTotal += gross;
+  });
+
+  // Prorate company-borne discount strictly across gross product lines
+  const eligibleDiscountTotal =
+    totalGrossProducts > 0 && eligibleGrossTotal > 0 && discount > 0
+      ? Math.min(eligibleGrossTotal, Math.round((discount * eligibleGrossTotal) / totalGrossProducts))
+      : 0;
+
+  let remainingDiscountForEligible = eligibleDiscountTotal;
+  const eligibleIndices = eligibleFlags
+    .map((ok, idx) => (ok ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const lastEligibleIdx =
+    eligibleIndices.length > 0 ? eligibleIndices[eligibleIndices.length - 1] : -1;
+
+  let totalEligibleNetBase = 0;
+  let totalCommission = 0;
+  let eligibleItemsCount = 0;
+  let ineligibleItemsCount = 0;
+
+  const lineBreakdowns: NetEligibleLineBreakdown[] = params.items.map((it, idx) => {
+    const gross = Math.max(0, Math.round(Number(it.lineTotalAmount || 0)));
+    const isOk = eligibleFlags[idx] && gross > 0;
+    if (!isOk) {
+      ineligibleItemsCount += 1;
+      return {
+        productId: it.productId,
+        productName: it.productName,
+        quantity: it.quantity,
+        grossLineAmount: gross,
+        discountAllocated: 0,
+        netEligibleLineAmount: 0,
+        eligible: false,
+        rateBpsApplied: 0,
+        commissionAmount: 0,
+        exclusionReason:
+          it.commissionEligibilityStatus === 'ineligible'
+            ? 'Produk ditandai tidak memenuhi syarat komisi (margin tidak mencukupi / dinonaktifkan).'
+            : 'Produk belum diperiksa margin & HPP untuk program affiliate.',
+      };
+    }
+
+    let lineDisc = 0;
+    if (eligibleDiscountTotal > 0 && eligibleGrossTotal > 0) {
+      if (idx === lastEligibleIdx) {
+        lineDisc = remainingDiscountForEligible;
+      } else {
+        lineDisc = Math.min(
+          gross,
+          Math.round((eligibleDiscountTotal * gross) / eligibleGrossTotal)
+        );
+        remainingDiscountForEligible = Math.max(0, remainingDiscountForEligible - lineDisc);
+      }
+    }
+
+    const netLine = Math.max(0, gross - lineDisc);
+    const rateBps =
+      it.productCommissionRateBps != null &&
+      Number.isInteger(it.productCommissionRateBps) &&
+      it.productCommissionRateBps > 0 &&
+      it.productCommissionRateBps <= 5000
+        ? it.productCommissionRateBps
+        : defaultRate;
+    const lineComm = Math.round((netLine * rateBps) / 10000);
+
+    eligibleItemsCount += 1;
+    totalEligibleNetBase += netLine;
+    totalCommission += lineComm;
+
+    return {
+      productId: it.productId,
+      productName: it.productName,
+      quantity: it.quantity,
+      grossLineAmount: gross,
+      discountAllocated: lineDisc,
+      netEligibleLineAmount: netLine,
+      eligible: true,
+      rateBpsApplied: rateBps,
+      commissionAmount: lineComm,
+    };
+  });
+
+  const effectiveRateBps =
+    totalEligibleNetBase > 0
+      ? Math.round((totalCommission * 10000) / totalEligibleNetBase)
+      : defaultRate;
+
+  const excludedAmount =
+    ineligibleGrossTotal +
+    eligibleDiscountTotal +
+    shipping +
+    tax +
+    serviceFee +
+    transactionFee;
+
+  return {
+    eligible: totalEligibleNetBase > 0 && totalCommission > 0,
+    eligibleBaseAmount: totalEligibleNetBase,
+    commissionAmount: totalCommission,
+    excludedAmount,
+    effectiveRateBps,
+    eligibleItemsCount,
+    ineligibleItemsCount,
+    lineBreakdowns,
+  };
+}
+
 export interface WalletLedgerSummaryInput {
   transactionType: string;
   amount: number;
@@ -710,8 +1028,13 @@ export function formatTransactionTypeLabel(type: string, lang: 'id' | 'en' = 'id
 }
 
 export function formatCalculationBasisLabel(basis: string, lang: 'id' | 'en' = 'id'): string {
-  if (lang === 'en') return basis.replace(/_/g, ' ');
+  if (lang === 'en') {
+    if (basis === 'net_eligible_product_sales') return 'Net Eligible Product Sales';
+    return basis.replace(/_/g, ' ');
+  }
   switch (basis) {
+    case 'net_eligible_product_sales':
+      return 'Penjualan Bersih Produk Eligible (Tanpa Ongkir/Pajak/Biaya)';
     case 'subtotal_excluding_shipping':
       return 'Subtotal (Tanpa Ongkir)';
     case 'order_total':

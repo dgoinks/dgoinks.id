@@ -1,4 +1,5 @@
 import {
+  ArrowRightLeft,
   BadgeCheck,
   BarChart2,
   Bell,
@@ -261,8 +262,8 @@ export function AffiliateResellerWorkspace({
       className="min-h-screen bg-[#F8FAF8] text-[#171A18] pb-[78px] lg:pb-10"
       data-testid="dashboard-reseller"
     >
-      {/* Mobile-First Sticky Top App Bar (Clean reference style: D + DGOINKS on left, Bell + Account on right) */}
-      <div className="sticky top-0 z-30 bg-[#F8FAF8]/95 backdrop-blur-md">
+      {/* Mobile-First Sticky Top App Bar (desktop uses single global Header) */}
+      <div className="sticky top-0 z-30 bg-[#F8FAF8]/95 backdrop-blur-md lg:hidden">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -397,6 +398,25 @@ export function AffiliateResellerWorkspace({
               ))}
 
               <div className="border-t border-[#E7EBE8] pt-3 space-y-1.5">
+                {availableWorkspaces.length > 1 && onSwitchWorkspace ? (
+                  <div className="space-y-1 pb-1.5">
+                    {availableWorkspaces
+                      .filter((w) => w.roleCode !== activeWorkspaceRole)
+                      .map((ws) => (
+                        <button
+                          key={ws.roleCode}
+                          type="button"
+                          onClick={() => onSwitchWorkspace(ws.roleCode)}
+                          className="flex w-full min-h-[38px] items-center gap-2.5 rounded-[11px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 py-2 text-xs font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+                        >
+                          <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">
+                            {language === 'id' ? ws.labelId : ws.labelEn}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                ) : null}
                 {onOpenPortalTab ? (
                   <button
                     type="button"

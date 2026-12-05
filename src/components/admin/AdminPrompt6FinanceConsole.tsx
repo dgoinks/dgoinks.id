@@ -21,6 +21,7 @@ import {
   formatFinanceStatusLabel,
   formatTransactionTypeLabel,
   formatWalletLedgerTypeLabel,
+  mapCommissionLifecycleStatus,
 } from '../../shared/commissionWallet';
 import { formatCurrencyAmount, formatPartnerTierLabel } from '../../shared/ecosystem';
 import { useLocalizedCopy } from '../../utils/languageContext';
@@ -45,12 +46,16 @@ function mapStatusTone(status: string): 'success' | 'warning' | 'error' | 'info'
     case 'active':
     case 'credited':
     case 'applied':
+    case 'paid':
     case 'PAID':
+    case 'Paid':
     case 'RECONCILED':
     case 'matched':
       return 'success';
+    case 'requested':
     case 'pending_approval':
     case 'pending_review':
+    case 'Pending':
     case 'PENDING_APPROVAL':
     case 'PROCESSING':
     case 'disabled_pending_approval':
@@ -58,12 +63,15 @@ function mapStatusTone(status: string): 'success' | 'warning' | 'error' | 'info'
     case 'rejected':
     case 'cancelled':
     case 'reversed':
+    case 'Reversed':
+    case 'Cancelled':
     case 'FAILED':
     case 'CANCELLED':
     case 'frozen':
     case 'mismatch_detected':
       return 'error';
     case 'approved':
+    case 'Approved':
     case 'APPROVED':
       return 'info';
     default:
@@ -97,9 +105,19 @@ export function AdminPrompt6FinanceConsole({
   const [settlementsData, setSettlementsData] = useState<any>(null);
   const [reconciliations, setReconciliations] = useState<any[]>([]);
   const [finAuditLogs, setFinAuditLogs] = useState<any[]>([]);
+  const [affPolicyConfig, setAffPolicyConfig] = useState<{
+    defaultRateBps: number;
+    defaultRatePercent: number;
+    productStats?: { totalActive: number; eligible: number; ineligible: number; notConfigured: number };
+  } | null>(null);
+  const [affRatePctInput, setAffRatePctInput] = useState('5');
+  const [savingAffRate, setSavingAffRate] = useState(false);
+  const [affiliatePayouts, setAffiliatePayouts] = useState<any[]>([]);
+  const [payingPayoutId, setPayingPayoutId] = useState<string | null>(null);
+  const [payingPayoutRef, setPayingPayoutRef] = useState('');
 
   // Sub-tabs & drawers
-  const [commTab, setCommTab] = useState<'queue' | 'policies' | 'referrals'>('queue');
+  const [commTab, setCommTab] = useState<'queue' | 'policies' | 'referrals' | 'payouts'>('queue');
   const [commFilter, setCommFilter] = useState('all');
   const [commSearch, setCommSearch] = useState('');
   const [selectedWalletId, setSelectedWalletId] = useState<string | null>(null);
@@ -156,15 +174,30 @@ export function AdminPrompt6FinanceConsole({
       setOverview(ovJson);
 
       if (mode === 'commissions') {
-        const [pRes, cRes, rRes] = await Promise.all([
+        const [pRes, cRes, rRes, cfgRes, payRes] = await Promise.all([
           apiFetch('/api/enterprise/finance/policies', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/commissions', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/referrals', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/affiliate-policy-config', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/affiliate-payouts', { credentials: 'same-origin' }),
         ]);
-        const [pJson, cJson, rJson] = await Promise.all([pRes.json(), cRes.json(), rRes.json()]);
+        const [pJson, cJson, rJson, cfgJson, payJson] = await Promise.all([
+          pRes.json(),
+          cRes.json(),
+          rRes.json(),
+          cfgRes.ok ? cfgRes.json() : Promise.resolve(null),
+          payRes.ok ? payRes.json() : Promise.resolve(null),
+        ]);
         setPolicies(Array.isArray(pJson.items) ? pJson.items : []);
         setCommissions(Array.isArray(cJson.items) ? cJson.items : []);
         setReferrals(Array.isArray(rJson.items) ? rJson.items : []);
+        if (cfgJson?.ok) {
+          setAffPolicyConfig(cfgJson);
+          setAffRatePctInput(String(cfgJson.defaultRatePercent ?? 5));
+        }
+        if (payJson?.items) {
+          setAffiliatePayouts(Array.isArray(payJson.items) ? payJson.items : []);
+        }
       } else if (mode === 'partner_wallet') {
         const wRes = await apiFetch('/api/enterprise/finance/wallets', { credentials: 'same-origin' });
         const wJson = await wRes.json();
@@ -172,15 +205,24 @@ export function AdminPrompt6FinanceConsole({
         const firstWallet = wJson?.wallets?.[0]?.id;
         if (firstWallet && !adjWalletId) setAdjWalletId(firstWallet);
       } else if (mode === 'settlements') {
-        const [sRes, wRes, recRes] = await Promise.all([
+        const [sRes, wRes, recRes, payRes] = await Promise.all([
           apiFetch('/api/enterprise/finance/settlements', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/wallets', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/reconciliations', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/affiliate-payouts', { credentials: 'same-origin' }),
         ]);
-        const [sJson, wJson, recJson] = await Promise.all([sRes.json(), wRes.json(), recRes.json()]);
+        const [sJson, wJson, recJson, payJson] = await Promise.all([
+          sRes.json(),
+          wRes.json(),
+          recRes.json(),
+          payRes.ok ? payRes.json() : Promise.resolve(null),
+        ]);
         setSettlementsData(sJson);
         setWalletsData(wJson);
         setReconciliations(Array.isArray(recJson.items) ? recJson.items : []);
+        if (payJson?.items) {
+          setAffiliatePayouts(Array.isArray(payJson.items) ? payJson.items : []);
+        }
         const firstWallet = wJson?.wallets?.[0]?.id;
         if (firstWallet && !stlWalletId) setStlWalletId(firstWallet);
       } else {
@@ -338,6 +380,61 @@ export function AdminPrompt6FinanceConsole({
       setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
       if (res.ok) {
         setEvalOrderId('');
+        await loadAll();
+      }
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
+  const handleSaveDefaultAffiliateRate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    setSavingAffRate(true);
+    try {
+      const pct = Number(affRatePctInput);
+      const res = await apiFetch('/api/enterprise/finance/affiliate-policy-config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ defaultRatePercent: pct }),
+      });
+      const json = await res.json();
+      setBanner({ type: res.ok ? 'success' : 'error', text: json.message ?? 'Konfigurasi tarif diperbarui.' });
+      if (res.ok) await loadAll();
+    } finally {
+      setSavingAffRate(false);
+    }
+  };
+
+  const handleAffiliatePayoutDecision = async (
+    payoutId: string,
+    decision: 'approved' | 'paid' | 'rejected',
+    paymentReference?: string
+  ) => {
+    setBanner(null);
+    setDecisionBusyId(`payout-${payoutId}`);
+    try {
+      const res = await apiFetch(`/api/enterprise/finance/affiliate-payouts/${encodeURIComponent(payoutId)}/process`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          decision,
+          paymentReference: paymentReference || undefined,
+          notes:
+            decision === 'rejected'
+              ? 'Ditolak oleh Admin Keuangan'
+              : decision === 'paid'
+                ? `Dibayarkan (Ref: ${paymentReference})`
+                : 'Disetujui oleh Admin Keuangan',
+        }),
+      });
+      const json = await res.json();
+      setBanner({ type: res.ok ? 'success' : 'error', text: json.message ?? 'Status pencairan diperbarui.' });
+      if (res.ok) {
+        setPayingPayoutId(null);
+        setPayingPayoutRef('');
         await loadAll();
       }
     } finally {
@@ -685,12 +782,64 @@ export function AdminPrompt6FinanceConsole({
             </Card>
           </div>
 
+          {/* Official Corporate Default Affiliate Rate Config Card */}
+          <Card className="border-[#B9DBA0] bg-[#EAF6E5]/55">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-sm sm:text-base font-bold text-[#17211B]">
+                    {bi('Kebijakan Tarif Standar Affiliate Reseller', 'Corporate Default Affiliate Commission Rate')}
+                  </h3>
+                  <StatusBadge
+                    tone="success"
+                    label={`${affPolicyConfig?.defaultRatePercent ?? 5}% Net Eligible Sales`}
+                  />
+                </div>
+                <p className="text-xs text-[#355E51]">
+                  {bi(
+                    'Mengubah tarif default hanya berlaku untuk transaksi komisi baru setelah perubahan. Riwayat commission_records sebelumnya tidak pernah ditimpa.',
+                    'Changing default rate only applies to new commission calculations. Historical commission_records remain immutable.'
+                  )}
+                </p>
+                {affPolicyConfig?.productStats ? (
+                  <p className="text-[11px] font-medium text-[#28643B] tabular-nums">
+                    {bi('Produk Aktif:', 'Active Products:')} {affPolicyConfig.productStats.totalActive} ·{' '}
+                    {bi('Eligible:', 'Eligible:')} {affPolicyConfig.productStats.eligible} ·{' '}
+                    {bi('Belum Dikonfigurasi:', 'Unconfigured:')} {affPolicyConfig.productStats.notConfigured}
+                  </p>
+                ) : null}
+              </div>
+
+              {canApprove ? (
+                <form onSubmit={handleSaveDefaultAffiliateRate} className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label htmlFor="admin-aff-default-rate" className="text-xs font-semibold text-[#17211B]">
+                    {bi('Tarif (%)', 'Rate (%)')}
+                  </label>
+                  <input
+                    id="admin-aff-default-rate"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max="50"
+                    value={affRatePctInput}
+                    onChange={(e) => setAffRatePctInput(e.target.value)}
+                    className="h-9 w-24 rounded-[10px] border border-[#B9DBA0] bg-[#FFFFFF] px-2.5 text-xs font-bold tabular-nums text-[#17211B]"
+                  />
+                  <Button type="submit" size="sm" variant="primary" disabled={savingAffRate}>
+                    {savingAffRate ? bi('Menyimpan...', 'Saving...') : bi('Simpan Tarif Default', 'Update Default Rate')}
+                  </Button>
+                </form>
+              ) : null}
+            </div>
+          </Card>
+
           {/* Sub-tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE8D0] pb-3">
             <div className="flex flex-wrap gap-2">
               {(
                 [
                   { id: 'queue', label: bi(`Antrean Komisi (${commissions.length})`, `Commission Queue (${commissions.length})`) },
+                  { id: 'payouts', label: bi(`Pencairan Affiliate (${affiliatePayouts.length})`, `Affiliate Payouts (${affiliatePayouts.length})`) },
                   { id: 'policies', label: bi(`Kebijakan Komisi (${policies.length})`, `Commission Policies (${policies.length})`) },
                   { id: 'referrals', label: bi(`Referral Langsung (${referrals.length})`, `Direct Referrals (${referrals.length})`) },
                 ] as const
@@ -905,18 +1054,21 @@ export function AdminPrompt6FinanceConsole({
                     className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
                   >
                     <option value="all">{bi('Semua Status', 'All Statuses')}</option>
-                    <option value="pending_review">{formatFinanceStatusLabel('pending_review', language)}</option>
-                    <option value="credited">{formatFinanceStatusLabel('credited', language)}</option>
-                    <option value="rejected">{formatFinanceStatusLabel('rejected', language)}</option>
-                    <option value="cancelled">{formatFinanceStatusLabel('cancelled', language)}</option>
-                    <option value="reversed">{formatFinanceStatusLabel('reversed', language)}</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Approved">Approved</option>
+                    <option value="Paid">Paid</option>
+                    <option value="Reversed">Reversed</option>
+                    <option value="Cancelled">Cancelled</option>
                   </select>
                 </div>
               </div>
 
               {(() => {
                 const filtered = commissions.filter((c) => {
-                  if (commFilter !== 'all' && c.status !== commFilter) return false;
+                  const canonical = mapCommissionLifecycleStatus(c.status, {
+                    isPaidOut: Boolean(c.paidAt),
+                  });
+                  if (commFilter !== 'all' && canonical !== commFilter && c.status !== commFilter) return false;
                   if (!commSearch.trim()) return true;
                   const q = commSearch.toLowerCase();
                   return `${c.commissionNumber} ${c.sourceOrderNumber} ${c.partnerName ?? ''} ${c.policyCode ?? ''}`
@@ -944,15 +1096,19 @@ export function AdminPrompt6FinanceConsole({
                           <th className="py-2 pr-3 font-semibold">{bi('No. Komisi', 'Commission')}</th>
                           <th className="py-2 pr-3 font-semibold">{bi('Mitra', 'Partner')}</th>
                           <th className="py-2 pr-3 font-semibold">{bi('Order', 'Order')}</th>
-                          <th className="py-2 pr-3 font-semibold">{bi('Kebijakan', 'Policy')}</th>
-                          <th className="py-2 pr-3 font-semibold text-right">{bi('Dasar Nilai', 'Base')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Kebijakan & Tarif', 'Policy & Rate')}</th>
+                          <th className="py-2 pr-3 font-semibold text-right">{bi('Dasar Net Eligible', 'Eligible Base')}</th>
                           <th className="py-2 pr-3 font-semibold text-right">{bi('Komisi', 'Amount')}</th>
                           <th className="py-2 pr-3 font-semibold">{bi('Status', 'Status')}</th>
                           <th className="py-2 font-semibold text-right">{bi('Aksi', 'Action')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0F2F0]">
-                        {filtered.map((c) => (
+                        {filtered.map((c) => {
+                          const canonical = mapCommissionLifecycleStatus(c.status, {
+                            isPaidOut: Boolean(c.paidAt),
+                          });
+                          return (
                           <tr key={c.id}>
                             <td className="py-2.5 pr-3 font-mono font-semibold text-[#17211B]">{c.commissionNumber}</td>
                             <td className="py-2.5 pr-3">
@@ -960,7 +1116,15 @@ export function AdminPrompt6FinanceConsole({
                               <p className="text-[11px] text-[#5A695E]">{formatPartnerTierLabel(String(c.partnerTier), language)}</p>
                             </td>
                             <td className="py-2.5 pr-3 font-mono text-[#28643B]">{c.sourceOrderNumber}</td>
-                            <td className="py-2.5 pr-3 font-mono text-[11px] text-[#5A695E]">{c.policyCode}</td>
+                            <td className="py-2.5 pr-3 text-[11px] text-[#5A695E]">
+                              <p className="font-mono font-semibold text-[#17211B]">{c.policyCode}</p>
+                              <p className="tabular-nums">
+                                {c.rateBpsApplied ? `${(c.rateBpsApplied / 100).toFixed(2).replace(/\.00$/, '')}%` : '5%'}
+                                {Number(c.excludedAmount || 0) > 0
+                                  ? ` · Excl: ${formatCurrencyAmount(Number(c.excludedAmount), c.currency)}`
+                                  : ''}
+                              </p>
+                            </td>
                             <td className="py-2.5 pr-3 text-right tabular-nums text-[#5A695E]">
                               {formatCurrencyAmount(c.eligibleBaseAmount, c.currency)}
                             </td>
@@ -968,7 +1132,7 @@ export function AdminPrompt6FinanceConsole({
                               {formatCurrencyAmount(c.commissionAmount, c.currency)}
                             </td>
                             <td className="py-2.5 pr-3">
-                              <StatusBadge tone={mapStatusTone(c.status)} label={formatFinanceStatusLabel(c.status, language)} />
+                              <StatusBadge tone={mapStatusTone(canonical)} label={canonical} />
                             </td>
                             <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
                               {c.status === 'pending_review' && canApprove ? (
@@ -1021,12 +1185,113 @@ export function AdminPrompt6FinanceConsole({
                               ) : null}
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
                 );
               })()}
+            </Card>
+          ) : null}
+
+          {/* Affiliate Commission Payout Requests Queue */}
+          {commTab === 'payouts' ? (
+            <Card>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-bold text-[#17211B]">
+                    {bi('Antrean Pencairan Komisi Affiliate', 'Affiliate Commission Payout Queue')}
+                  </h3>
+                  <p className="text-xs text-[#5A695E]">
+                    {bi(
+                      'Verifikasi pengajuan pencairan saldo Approved dari Affiliate Reseller dan catat referensi transfer bank.',
+                      'Verify Approved commission payout requests from Affiliate Resellers and record bank transfer references.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              {affiliatePayouts.length === 0 ? (
+                <div className="mt-4">
+                  <EmptyState
+                    title={bi('Belum Ada Pengajuan Pencairan', 'No Payout Requests Yet')}
+                    description={bi(
+                      'Permintaan pencairan dari Affiliate Reseller akan muncul di sini untuk disetujui dan dibayarkan.',
+                      'Payout requests submitted by Affiliate Resellers appear here for approval and payment.'
+                    )}
+                  />
+                </div>
+              ) : (
+                <div className="mt-4 space-y-2.5">
+                  {affiliatePayouts.map((p: any) => (
+                    <div
+                      key={p.id}
+                      className="flex flex-col gap-3 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-[#17211B]">{p.payoutNumber}</span>
+                          <StatusBadge tone={mapStatusTone(p.status)} label={String(p.status).toUpperCase()} />
+                        </div>
+                        <p className="text-xs font-semibold text-[#28643B]">
+                          {p.fullName || '-'} ({p.affiliateCode || '-'}) · {p.bankName} {p.bankAccountNumber} ({p.bankAccountHolder})
+                        </p>
+                        <p className="text-[11px] text-[#5A695E]">
+                          {formatCurrencyAmount(p.requestedAmount, p.currency || 'IDR')}
+                          {p.paymentReference ? ` · Ref: ${p.paymentReference}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {p.status === 'requested' && canApprove ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={decisionBusyId === `payout-${p.id}`}
+                            onClick={() => handleAffiliatePayoutDecision(p.id, 'approved')}
+                          >
+                            {bi('Setujui', 'Approve')}
+                          </Button>
+                        ) : null}
+                        {(p.status === 'requested' || p.status === 'approved') && canApprove ? (
+                          payingPayoutId === p.id ? (
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={payingPayoutRef}
+                                onChange={(e) => setPayingPayoutRef(e.target.value)}
+                                placeholder={bi('Ref Transfer Bank...', 'Bank Transfer Ref...')}
+                                className="h-8 rounded border border-[#DCE8D0] bg-[#FFFFFF] px-2 text-xs"
+                              />
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={!payingPayoutRef.trim() || decisionBusyId === `payout-${p.id}`}
+                                onClick={() => handleAffiliatePayoutDecision(p.id, 'paid', payingPayoutRef.trim())}
+                              >
+                                {bi('Konfirmasi Paid', 'Mark Paid')}
+                              </Button>
+                            </span>
+                          ) : (
+                            <Button size="sm" variant="primary" onClick={() => setPayingPayoutId(p.id)}>
+                              {bi('Tandai Paid', 'Mark Paid')}
+                            </Button>
+                          )
+                        ) : null}
+                        {(p.status === 'requested' || p.status === 'approved') && canReject ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={decisionBusyId === `payout-${p.id}`}
+                            onClick={() => handleAffiliatePayoutDecision(p.id, 'rejected')}
+                          >
+                            {bi('Tolak', 'Reject')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Card>
           ) : null}
 
@@ -1658,6 +1923,88 @@ export function AdminPrompt6FinanceConsole({
               )}
             </Card>
           </div>
+
+          {/* Affiliate Commission Payout Requests in Settlements Mode */}
+          <Card>
+            <h3 className="font-display text-base font-bold text-[#17211B]">
+              {bi('Antrean Pencairan Komisi Affiliate', 'Affiliate Commission Payout Queue')}
+            </h3>
+            {affiliatePayouts.length === 0 ? (
+              <p className="mt-3 text-xs text-[#5A695E]">
+                {bi('Belum ada pengajuan pencairan dari Affiliate Reseller.', 'No affiliate payout requests yet.')}
+              </p>
+            ) : (
+              <div className="mt-3 space-y-2.5">
+                {affiliatePayouts.map((p: any) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-col gap-3 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-[#17211B]">{p.payoutNumber}</span>
+                        <StatusBadge tone={mapStatusTone(p.status)} label={String(p.status).toUpperCase()} />
+                      </div>
+                      <p className="text-xs font-semibold text-[#28643B]">
+                        {p.fullName || '-'} ({p.affiliateCode || '-'}) · {p.bankName} {p.bankAccountNumber} ({p.bankAccountHolder})
+                      </p>
+                      <p className="text-[11px] text-[#5A695E]">
+                        {formatCurrencyAmount(p.requestedAmount, p.currency || 'IDR')}
+                        {p.paymentReference ? ` · Ref: ${p.paymentReference}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {p.status === 'requested' && canApprove ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={decisionBusyId === `payout-${p.id}`}
+                          onClick={() => handleAffiliatePayoutDecision(p.id, 'approved')}
+                        >
+                          {bi('Setujui', 'Approve')}
+                        </Button>
+                      ) : null}
+                      {(p.status === 'requested' || p.status === 'approved') && canApprove ? (
+                        payingPayoutId === p.id ? (
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={payingPayoutRef}
+                              onChange={(e) => setPayingPayoutRef(e.target.value)}
+                              placeholder={bi('Ref Transfer Bank...', 'Bank Transfer Ref...')}
+                              className="h-8 rounded border border-[#DCE8D0] bg-[#FFFFFF] px-2 text-xs"
+                            />
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={!payingPayoutRef.trim() || decisionBusyId === `payout-${p.id}`}
+                              onClick={() => handleAffiliatePayoutDecision(p.id, 'paid', payingPayoutRef.trim())}
+                            >
+                              {bi('Konfirmasi Paid', 'Mark Paid')}
+                            </Button>
+                          </span>
+                        ) : (
+                          <Button size="sm" variant="primary" onClick={() => setPayingPayoutId(p.id)}>
+                            {bi('Tandai Paid', 'Mark Paid')}
+                          </Button>
+                        )
+                      ) : null}
+                      {(p.status === 'requested' || p.status === 'approved') && canReject ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={decisionBusyId === `payout-${p.id}`}
+                          onClick={() => handleAffiliatePayoutDecision(p.id, 'rejected')}
+                        >
+                          {bi('Tolak', 'Reject')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
 
           {/* Reconciliation History */}
           <Card>

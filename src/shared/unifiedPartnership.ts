@@ -993,7 +993,7 @@ export function filterReferralOrders<
 }
 
 export function summarizeAffiliateCommissions(
-  commissions: Array<{ status: string; commissionAmount: number }>,
+  commissions: Array<{ status: string; commissionAmount: number; payoutRequestId?: string | null }>,
   payouts: Array<{ status: string; requestedAmount: number }>,
   serverAvailableForPayout: number
 ): {
@@ -1013,16 +1013,16 @@ export function summarizeAffiliateCommissions(
   for (const c of commissions) {
     const amt = Number(c.commissionAmount || 0);
     const st = (c.status || '').toLowerCase();
-    if (st === 'pending') {
+    if (st === 'pending' || st === 'pending_review') {
       pendingAmount += amt;
       totalRecorded += amt;
-    } else if (st === 'approved') {
+    } else if (st === 'approved' || st === 'credited') {
       approvedAmount += amt;
       totalRecorded += amt;
     } else if (st === 'paid') {
       paidCommissionRows += amt;
       totalRecorded += amt;
-    } else if (st === 'reversed' || st === 'cancelled') {
+    } else if (st === 'reversed' || st === 'cancelled' || st === 'rejected') {
       reversedOrCancelledAmount += amt;
     }
   }

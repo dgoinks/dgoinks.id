@@ -1001,8 +1001,14 @@ export default function App() {
             unreadNotifCount={unreadNotifCount}
             onUnreadNotifCountChange={setUnreadNotifCount}
             products={products}
+            categories={categories}
             wishlistItems={wishlistItems}
             wishlistLoading={wishlistLoading}
+            cartCount={cartCount}
+            isWishlisted={isWishlisted}
+            onToggleWishlist={handleToggleWishlist}
+            onAddToCart={handleAddToCart}
+            onOpenCart={() => setCartDrawerOpen(true)}
             onMoveWishlistToCart={handleMoveWishlistToCart}
             onRemoveWishlistItem={handleRemoveWishlistItem}
             onOpenProduct={handleOpenProductById}
