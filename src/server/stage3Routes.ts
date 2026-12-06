@@ -71,26 +71,12 @@ import {
 } from './inventoryHelpers';
 import { buildHubPickupQrPayload, formatHubPickupCode } from '../shared/dgoinksHub';
 import { validateAffiliateAttribution } from '../shared/unifiedPartnership';
+import {
+  getAffiliateAttributionSettings,
+  verifyAffiliateContextCookie,
+} from './affiliateAttributionHelpers';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
-
-function readCookieParam(cookieHeader: string | undefined, name: string): string | null {
-  if (!cookieHeader) return null;
-  const parts = cookieHeader.split(';');
-  for (const part of parts) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    const k = part.slice(0, idx).trim();
-    if (k === name) {
-      try {
-        return decodeURIComponent(part.slice(idx + 1).trim());
-      } catch {
-        return part.slice(idx + 1).trim();
-      }
-    }
-  }
-  return null;
-}
 
 function safeParseShippingSnapshot(raw: string | null): ShippingSnapshot | null {
   if (!raw) return null;
@@ -131,6 +117,11 @@ async function hydrateOrders(
     resellerPartnerId?: string | null;
     fulfillmentMode?: string | null;
     estimatedGrossProfit?: number | null;
+    customerType?: string | null;
+    affiliateCode?: string | null;
+    affiliateClickId?: string | null;
+    affiliateAttributionSource?: string | null;
+    affiliateAttributedAt?: string | null;
     createdAt: string;
     updatedAt: string;
   }>
@@ -221,6 +212,15 @@ async function hydrateOrders(
     resellerPartnerId: row.resellerPartnerId ?? null,
     fulfillmentMode: row.fulfillmentMode ?? null,
     estimatedGrossProfit: row.estimatedGrossProfit ?? null,
+    customerType: (row.customerType === 'guest' || row.customerType === 'member'
+      ? row.customerType
+      : row.buyerUserId
+        ? 'member'
+        : 'guest') as 'guest' | 'member',
+    affiliateCode: row.affiliateCode ?? null,
+    affiliateClickId: row.affiliateClickId ?? null,
+    affiliateAttributionSource: row.affiliateAttributionSource ?? null,
+    affiliateAttributedAt: row.affiliateAttributedAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     items: itemsByOrder.get(row.id) ?? [],
@@ -643,11 +643,62 @@ export function registerStage3Routes(app: Express) {
         };
       }
 
-      // Resolve Level-1 Affiliate Attribution (explicit body.affiliateCode or dgoinks_aff cookie)
-      const rawAffiliateCode =
+      // Resolve Level-1 Affiliate Attribution (signed HttpOnly cookie / explicit body code / legacy cookie)
+      const [attrPolicy, verifiedCookie] = await Promise.all([
+        getAffiliateAttributionSettings(db),
+        Promise.resolve(verifyAffiliateContextCookie(req.headers.cookie)),
+      ]);
+
+      const explicitBodyCode =
         typeof req.body?.affiliateCode === 'string' && req.body.affiliateCode.trim()
           ? req.body.affiliateCode.trim()
-          : readCookieParam(req.headers.cookie, 'dgoinks_aff');
+          : null;
+      const explicitBodyClickId =
+        typeof req.body?.affiliateClickId === 'string' && req.body.affiliateClickId.trim()
+          ? req.body.affiliateClickId.trim()
+          : null;
+
+      let rawAffiliateCode: string | null = null;
+      let resolvedAffiliateClickId: string | null = null;
+      let resolvedAttributionSource: string | null = null;
+
+      const hasValidSignedCookie = Boolean(
+        verifiedCookie.valid && !verifiedCookie.expired && verifiedCookie.payload
+      );
+      const signedExpiredIgnored = Boolean(
+        verifiedCookie.valid &&
+          verifiedCookie.expired &&
+          attrPolicy.expiredReferralHandling === 'ignore'
+      );
+
+      if (hasValidSignedCookie && verifiedCookie.payload) {
+        const signedCode = verifiedCookie.payload.linkCode || verifiedCookie.payload.code;
+        if (
+          explicitBodyCode &&
+          attrPolicy.model === 'last_click' &&
+          explicitBodyCode !== verifiedCookie.payload.code &&
+          explicitBodyCode !== verifiedCookie.payload.linkCode
+        ) {
+          rawAffiliateCode = explicitBodyCode;
+          resolvedAffiliateClickId = explicitBodyClickId;
+          resolvedAttributionSource = 'explicit_code';
+        } else {
+          rawAffiliateCode = signedCode;
+          resolvedAffiliateClickId = verifiedCookie.payload.clickId ?? explicitBodyClickId ?? null;
+          resolvedAttributionSource = 'signed_cookie';
+        }
+      } else if (explicitBodyCode) {
+        rawAffiliateCode = explicitBodyCode;
+        resolvedAffiliateClickId = explicitBodyClickId;
+        resolvedAttributionSource = 'explicit_code';
+      } else if (!signedExpiredIgnored && verifiedCookie.legacyCode) {
+        const cleanLegacy = verifiedCookie.legacyCode.split('|')[0]?.trim() || null;
+        if (cleanLegacy) {
+          rawAffiliateCode = cleanLegacy;
+          resolvedAffiliateClickId = explicitBodyClickId;
+          resolvedAttributionSource = 'legacy_cookie';
+        }
+      }
 
       let resolvedAffiliateCode: string | null = null;
       let resolvedAffiliateUserId: string | null = null;
@@ -684,7 +735,7 @@ export function registerStage3Routes(app: Express) {
         if (matchedAffProfile) {
           const attrCheck = validateAffiliateAttribution({
             affiliateUserId: matchedAffProfile.userId,
-            affiliateActivationStatus: matchedAffProfile.activationStatus,
+            affiliateActivationStatus: String(matchedAffProfile.activationStatus ?? '').toUpperCase(),
             buyerUserId: user?.id ?? null,
           });
           if (attrCheck.eligible) {
@@ -693,10 +744,16 @@ export function registerStage3Routes(app: Express) {
             resolvedAffiliateProfileId = matchedAffProfile.id;
           } else {
             resolvedAffiliateLinkId = null;
+            resolvedAffiliateClickId = null;
+            resolvedAttributionSource = null;
           }
+        } else {
+          resolvedAffiliateClickId = null;
+          resolvedAttributionSource = null;
         }
       }
 
+      const customerType: 'guest' | 'member' = user ? 'member' : 'guest';
       const orderId = crypto.randomUUID();
       const orderNumber = generateOrderNumber(new Date(), crypto.randomBytes(3).toString('hex'));
       const initialOrderStatus: OrderStatus =
@@ -738,6 +795,9 @@ export function registerStage3Routes(app: Express) {
           affiliateCode: resolvedAffiliateCode,
           affiliateUserId: resolvedAffiliateUserId,
           affiliateLinkId: resolvedAffiliateLinkId,
+          affiliateClickId: resolvedAffiliateUserId ? resolvedAffiliateClickId : null,
+          affiliateAttributionSource: resolvedAffiliateUserId ? resolvedAttributionSource : null,
+          customerType,
           affiliateAttributedAt: resolvedAffiliateUserId ? new Date().toISOString() : null,
           idempotencyKey,
           notes,
@@ -1024,6 +1084,11 @@ export function registerStage3Routes(app: Express) {
           totalAmount: orders.totalAmount,
           currency: orders.currency,
           notes: orders.notes,
+          customerType: orders.customerType,
+          affiliateCode: orders.affiliateCode,
+          affiliateClickId: orders.affiliateClickId,
+          affiliateAttributionSource: orders.affiliateAttributionSource,
+          affiliateAttributedAt: orders.affiliateAttributedAt,
           createdAt: orders.createdAt,
           updatedAt: orders.updatedAt,
         })
@@ -1117,6 +1182,11 @@ export function registerStage3Routes(app: Express) {
           totalAmount: orders.totalAmount,
           currency: orders.currency,
           notes: orders.notes,
+          customerType: orders.customerType,
+          affiliateCode: orders.affiliateCode,
+          affiliateClickId: orders.affiliateClickId,
+          affiliateAttributionSource: orders.affiliateAttributionSource,
+          affiliateAttributedAt: orders.affiliateAttributedAt,
           createdAt: orders.createdAt,
           updatedAt: orders.updatedAt,
         })
@@ -1167,6 +1237,11 @@ export function registerStage3Routes(app: Express) {
           totalAmount: orders.totalAmount,
           currency: orders.currency,
           notes: orders.notes,
+          customerType: orders.customerType,
+          affiliateCode: orders.affiliateCode,
+          affiliateClickId: orders.affiliateClickId,
+          affiliateAttributionSource: orders.affiliateAttributionSource,
+          affiliateAttributedAt: orders.affiliateAttributedAt,
           createdAt: orders.createdAt,
           updatedAt: orders.updatedAt,
         })
@@ -1185,6 +1260,141 @@ export function registerStage3Routes(app: Express) {
       return res.status(500).json({
         ok: false,
         message: err instanceof Error ? err.message : 'Unable to load order tracking details.',
+      });
+    }
+  });
+
+  app.patch('/api/orders/track/payment-reference', async (req: AuthedRequest, res: Response) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.status(503).json({ ok: false, message: config.message });
+    }
+
+    const { orderNumber, contact, normalizedEmail, normalizedDigits } = normalizeOrderLookupInput(
+      typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : '',
+      typeof req.body?.contact === 'string' ? req.body.contact : ''
+    );
+    const paymentReference = String(req.body?.paymentReference ?? '').trim();
+
+    if (orderNumber.length < 6) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Mohon masukkan Nomor Pesanan yang valid.',
+      });
+    }
+    if (paymentReference.length < 3 || paymentReference.length > 120) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Mohon masukkan referensi bukti transfer yang valid (3–120 karakter).',
+      });
+    }
+
+    try {
+      const sessionUser = await resolveSessionUser(req);
+      const foundRows = await db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          orderStatus: orders.orderStatus,
+          buyerUserId: orders.buyerUserId,
+          buyerEmail: users.email,
+          userPhone: users.phoneWhatsapp,
+          guestName: orders.guestName,
+          guestEmail: orders.guestEmail,
+          guestPhone: orders.guestPhone,
+          shippingSnapshotJson: orders.shippingSnapshotJson,
+        })
+        .from(orders)
+        .leftJoin(users, eq(orders.buyerUserId, users.id))
+        .where(sql`upper(${orders.orderNumber}) = ${orderNumber}`)
+        .limit(1);
+
+      if (foundRows.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          message: 'Pesanan tidak ditemukan atau kontak verifikasi tidak sesuai.',
+        });
+      }
+
+      const order = foundRows[0];
+      const isPrivilegedSession = Boolean(
+        sessionUser &&
+          (sessionUser.id === order.buyerUserId ||
+            isEnterpriseConsoleRole(sessionUser.roleCode, sessionUser.secondaryRoles))
+      );
+
+      if (!isPrivilegedSession) {
+        if (contact.length < 4) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Masukkan No. HP / WhatsApp atau Email pemesanan untuk verifikasi.',
+          });
+        }
+        const snap = safeParseShippingSnapshot(order.shippingSnapshotJson);
+        const candidateEmails = [order.guestEmail, order.buyerEmail]
+          .filter((v): v is string => Boolean(v && v.trim()))
+          .map((v) => v.trim().toLowerCase());
+        const candidatePhones = [order.guestPhone, snap?.phoneWhatsapp, order.userPhone]
+          .filter((v): v is string => Boolean(v && v.trim()))
+          .map((v) => normalizeOrderLookupInput('', v).normalizedDigits)
+          .filter((d) => d.length >= 8);
+
+        const emailMatches =
+          normalizedEmail.includes('@') && candidateEmails.includes(normalizedEmail);
+        const phoneMatches =
+          normalizedDigits.length >= 8 && candidatePhones.includes(normalizedDigits);
+
+        if (!emailMatches && !phoneMatches) {
+          return res.status(404).json({
+            ok: false,
+            message: 'Pesanan tidak ditemukan atau kontak verifikasi tidak sesuai.',
+          });
+        }
+      }
+
+      if (order.orderStatus === 'cancelled') {
+        return res.status(400).json({
+          ok: false,
+          message: 'Tidak dapat mengunggah bukti pembayaran untuk pesanan yang dibatalkan.',
+        });
+      }
+
+      await db
+        .update(payments)
+        .set({
+          paymentReference,
+          paymentStatus: 'pending_verification',
+        })
+        .where(eq(payments.orderId, order.id));
+
+      await writeAuditLog(db, sessionUser?.id ?? null, 'guest_payment_reference_submitted', 'payments', order.id, {
+        orderNumber: order.orderNumber,
+        paymentReference,
+        isGuest: !order.buyerUserId,
+      });
+
+      await notifyAdminsDirectInAppOnly(db, {
+        category: 'payment',
+        notificationType: 'payment_verification_needed',
+        title: `Verifikasi Pembayaran Diperlukan (${order.orderNumber})`,
+        message: `${order.guestName ?? 'Pembeli'} mengunggah referensi pembayaran "${paymentReference}" untuk ${order.orderNumber}.`,
+        relatedEntityType: 'orders',
+        relatedRecordId: order.id,
+        priority: 'high',
+        roleCodes: ['super_admin', 'admin', 'finance_controller', 'operations_manager'],
+      });
+
+      return res.json({
+        ok: true,
+        paymentReference,
+        paymentStatus: 'pending_verification',
+        message: 'Referensi pembayaran berhasil dikirim dan menunggu verifikasi Finance.',
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal mengirim referensi pembayaran.',
       });
     }
   });

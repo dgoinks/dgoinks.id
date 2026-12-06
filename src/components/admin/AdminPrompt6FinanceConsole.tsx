@@ -112,6 +112,20 @@ export function AdminPrompt6FinanceConsole({
   } | null>(null);
   const [affRatePctInput, setAffRatePctInput] = useState('5');
   const [savingAffRate, setSavingAffRate] = useState(false);
+  const [attrSettings, setAttrSettings] = useState<{
+    model: 'last_click' | 'first_click';
+    cookieTtlDays: number;
+    repeatPurchaseRule: 'use_active_referral' | 'link_only';
+    expiredReferralHandling: 'ignore' | 'allow_direct';
+    autoApproveOnDelivery: boolean;
+  }>({
+    model: 'last_click',
+    cookieTtlDays: 30,
+    repeatPurchaseRule: 'use_active_referral',
+    expiredReferralHandling: 'ignore',
+    autoApproveOnDelivery: true,
+  });
+  const [savingAttrSettings, setSavingAttrSettings] = useState(false);
   const [affiliatePayouts, setAffiliatePayouts] = useState<any[]>([]);
   const [payingPayoutId, setPayingPayoutId] = useState<string | null>(null);
   const [payingPayoutRef, setPayingPayoutRef] = useState('');
@@ -119,7 +133,15 @@ export function AdminPrompt6FinanceConsole({
   // Sub-tabs & drawers
   const [commTab, setCommTab] = useState<'queue' | 'policies' | 'referrals' | 'payouts'>('queue');
   const [commFilter, setCommFilter] = useState('all');
+  const [commCustomerFilter, setCommCustomerFilter] = useState<'all' | 'guest' | 'member'>('all');
+  const [commResellerFilter, setCommResellerFilter] = useState('all');
+  const [commDateFrom, setCommDateFrom] = useState('');
+  const [commDateTo, setCommDateTo] = useState('');
   const [commSearch, setCommSearch] = useState('');
+  const [adjustTargetId, setAdjustTargetId] = useState<string | null>(null);
+  const [adjustNewCommAmount, setAdjustNewCommAmount] = useState('');
+  const [adjustNewBaseAmount, setAdjustNewBaseAmount] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
   const [selectedWalletId, setSelectedWalletId] = useState<string | null>(null);
   const [walletLedger, setWalletLedger] = useState<any[]>([]);
   const [ledgerLoading, setLedgerLoading] = useState(false);
@@ -174,19 +196,21 @@ export function AdminPrompt6FinanceConsole({
       setOverview(ovJson);
 
       if (mode === 'commissions') {
-        const [pRes, cRes, rRes, cfgRes, payRes] = await Promise.all([
+        const [pRes, cRes, rRes, cfgRes, payRes, attrRes] = await Promise.all([
           apiFetch('/api/enterprise/finance/policies', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/commissions', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/referrals', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/affiliate-policy-config', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/affiliate-payouts', { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/attribution-settings', { credentials: 'same-origin' }),
         ]);
-        const [pJson, cJson, rJson, cfgJson, payJson] = await Promise.all([
+        const [pJson, cJson, rJson, cfgJson, payJson, attrJson] = await Promise.all([
           pRes.json(),
           cRes.json(),
           rRes.json(),
           cfgRes.ok ? cfgRes.json() : Promise.resolve(null),
           payRes.ok ? payRes.json() : Promise.resolve(null),
+          attrRes.ok ? attrRes.json() : Promise.resolve(null),
         ]);
         setPolicies(Array.isArray(pJson.items) ? pJson.items : []);
         setCommissions(Array.isArray(cJson.items) ? cJson.items : []);
@@ -197,6 +221,9 @@ export function AdminPrompt6FinanceConsole({
         }
         if (payJson?.items) {
           setAffiliatePayouts(Array.isArray(payJson.items) ? payJson.items : []);
+        }
+        if (attrJson?.ok && attrJson.settings) {
+          setAttrSettings(attrJson.settings);
         }
       } else if (mode === 'partner_wallet') {
         const wRes = await apiFetch('/api/enterprise/finance/wallets', { credentials: 'same-origin' });
@@ -404,6 +431,66 @@ export function AdminPrompt6FinanceConsole({
       if (res.ok) await loadAll();
     } finally {
       setSavingAffRate(false);
+    }
+  };
+
+  const handleSaveAttributionSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    setSavingAttrSettings(true);
+    try {
+      const res = await apiFetch('/api/enterprise/finance/attribution-settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(attrSettings),
+      });
+      const json = await res.json();
+      setBanner({
+        type: res.ok ? 'success' : 'error',
+        text: json.message ?? bi('Kebijakan atribusi affiliate diperbarui.', 'Attribution settings saved.'),
+      });
+      if (res.ok && json.settings) {
+        setAttrSettings(json.settings);
+      }
+    } finally {
+      setSavingAttrSettings(false);
+    }
+  };
+
+  const handleManualAdjustCommission = async (commId: string) => {
+    setBanner(null);
+    setDecisionBusyId(`adjust-${commId}`);
+    try {
+      const res = await apiFetch(
+        `/api/enterprise/finance/commissions/${encodeURIComponent(commId)}/adjust`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            newCommissionAmount: Number(adjustNewCommAmount),
+            newEligibleBaseAmount: adjustNewBaseAmount.trim()
+              ? Number(adjustNewBaseAmount)
+              : undefined,
+            reason: adjustReason.trim(),
+          }),
+        }
+      );
+      const json = await res.json();
+      setBanner({
+        type: res.ok ? 'success' : 'error',
+        text: json.message ?? bi('Penyesuaian komisi disimpan.', 'Commission adjustment saved.'),
+      });
+      if (res.ok) {
+        setAdjustTargetId(null);
+        setAdjustNewCommAmount('');
+        setAdjustNewBaseAmount('');
+        setAdjustReason('');
+        await loadAll();
+      }
+    } finally {
+      setDecisionBusyId(null);
     }
   };
 
@@ -833,6 +920,139 @@ export function AdminPrompt6FinanceConsole({
             </div>
           </Card>
 
+          {/* Affiliate Attribution Policy & Guest Tracking Config */}
+          <Card data-testid="admin-attribution-settings-card" className="border-[#DCE8D0] bg-[#FFFFFF]">
+            <form onSubmit={handleSaveAttributionSettings} className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm sm:text-base font-bold text-[#17211B]">
+                    {bi('Kebijakan Atribusi Affiliate (Tamu & Member)', 'Affiliate Attribution Policy (Guest & Member)')}
+                  </h3>
+                  <p className="text-xs text-[#5A695E]">
+                    {bi(
+                      'Atur model atribusi klik, masa berlaku cookie tracking bertanda tangan, serta persetujuan otomatis saat pesanan diterima.',
+                      'Configure click attribution priority, signed tracking cookie TTL, and auto-approval on delivery.'
+                    )}
+                  </p>
+                </div>
+                {canApprove ? (
+                  <Button type="submit" size="sm" variant="primary" disabled={savingAttrSettings}>
+                    {savingAttrSettings
+                      ? bi('Menyimpan...', 'Saving...')
+                      : bi('Simpan Aturan Atribusi', 'Save Attribution Policy')}
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+                <div>
+                  <label htmlFor="attr-model" className="block font-semibold text-[#17211B]">
+                    {bi('Model Atribusi', 'Attribution Model')}
+                  </label>
+                  <select
+                    id="attr-model"
+                    disabled={!canApprove}
+                    value={attrSettings.model}
+                    onChange={(e) =>
+                      setAttrSettings((s) => ({
+                        ...s,
+                        model: e.target.value === 'first_click' ? 'first_click' : 'last_click',
+                      }))
+                    }
+                    className="mt-1 h-9 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs"
+                  >
+                    <option value="last_click">{bi('Last-Click (Klik Terakhir)', 'Last-Click')}</option>
+                    <option value="first_click">{bi('First-Click (Klik Pertama)', 'First-Click')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="attr-ttl" className="block font-semibold text-[#17211B]">
+                    {bi('Masa Cookie (Hari)', 'Cookie TTL (Days)')}
+                  </label>
+                  <input
+                    id="attr-ttl"
+                    type="number"
+                    min={1}
+                    max={365}
+                    disabled={!canApprove}
+                    value={attrSettings.cookieTtlDays}
+                    onChange={(e) =>
+                      setAttrSettings((s) => ({
+                        ...s,
+                        cookieTtlDays: Math.max(1, Math.min(365, Number(e.target.value) || 30)),
+                      }))
+                    }
+                    className="mt-1 h-9 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="attr-repeat" className="block font-semibold text-[#17211B]">
+                    {bi('Order Berulang Member', 'Repeat Purchase Rule')}
+                  </label>
+                  <select
+                    id="attr-repeat"
+                    disabled={!canApprove}
+                    value={attrSettings.repeatPurchaseRule}
+                    onChange={(e) =>
+                      setAttrSettings((s) => ({
+                        ...s,
+                        repeatPurchaseRule:
+                          e.target.value === 'link_only' ? 'link_only' : 'use_active_referral',
+                      }))
+                    }
+                    className="mt-1 h-9 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs"
+                  >
+                    <option value="use_active_referral">
+                      {bi('Ikuti Referral Aktif / Link', 'Active Referral or Link')}
+                    </option>
+                    <option value="link_only">
+                      {bi('Wajib Melalui Link Affiliate', 'Affiliate Link Click Only')}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="attr-expired" className="block font-semibold text-[#17211B]">
+                    {bi('Saat Cookie Kedaluwarsa', 'Expired Cookie Handling')}
+                  </label>
+                  <select
+                    id="attr-expired"
+                    disabled={!canApprove}
+                    value={attrSettings.expiredReferralHandling}
+                    onChange={(e) =>
+                      setAttrSettings((s) => ({
+                        ...s,
+                        expiredReferralHandling:
+                          e.target.value === 'allow_direct' ? 'allow_direct' : 'ignore',
+                      }))
+                    }
+                    className="mt-1 h-9 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs"
+                  >
+                    <option value="ignore">{bi('Abaikan (Order Direct)', 'Ignore (Direct Order)')}</option>
+                    <option value="allow_direct">{bi('Izinkan Kode Manual', 'Allow Explicit Code')}</option>
+                  </select>
+                </div>
+
+                <div className="flex items-end pb-1">
+                  <label className="flex items-center gap-2 font-semibold text-[#17211B] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canApprove}
+                      checked={attrSettings.autoApproveOnDelivery}
+                      onChange={(e) =>
+                        setAttrSettings((s) => ({ ...s, autoApproveOnDelivery: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-[#28643B]"
+                    />
+                    <span>{bi('Auto-Approve saat Delivered', 'Auto-Approve on Delivery')}</span>
+                  </label>
+                </div>
+              </div>
+            </form>
+          </Card>
+
           {/* Sub-tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE8D0] pb-3">
             <div className="flex flex-wrap gap-2">
@@ -1036,19 +1256,20 @@ export function AdminPrompt6FinanceConsole({
           {/* Commission Queue */}
           {commTab === 'queue' ? (
             <Card>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3">
                 <h3 className="font-display text-base font-bold text-[#17211B]">
                   {bi('Daftar Pemeriksaan & Persetujuan Komisi', 'Commission Calculation & Approval Queue')}
                 </h3>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
                     value={commSearch}
                     onChange={(e) => setCommSearch(e.target.value)}
-                    placeholder={bi('Cari no. komisi, order, mitra...', 'Search commission, order, partner...')}
-                    className="h-9 rounded-[10px] border border-[#DCE8D0] px-3 text-xs"
+                    placeholder={bi('Cari no. komisi, order, kode aff...', 'Search commission, order, ref...')}
+                    className="h-9 min-w-[220px] flex-1 sm:flex-initial rounded-[10px] border border-[#DCE8D0] px-3 text-xs"
                   />
                   <select
+                    aria-label={bi('Filter status komisi', 'Filter commission status')}
                     value={commFilter}
                     onChange={(e) => setCommFilter(e.target.value)}
                     className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
@@ -1060,6 +1281,58 @@ export function AdminPrompt6FinanceConsole({
                     <option value="Reversed">Reversed</option>
                     <option value="Cancelled">Cancelled</option>
                   </select>
+                  <select
+                    aria-label={bi('Filter tipe pelanggan', 'Filter customer type')}
+                    value={commCustomerFilter}
+                    onChange={(e) =>
+                      setCommCustomerFilter(
+                        e.target.value === 'guest'
+                          ? 'guest'
+                          : e.target.value === 'member'
+                            ? 'member'
+                            : 'all'
+                      )
+                    }
+                    className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
+                  >
+                    <option value="all">{bi('Tamu & Member', 'All Customers')}</option>
+                    <option value="guest">{bi('Pembeli Tamu (Guest)', 'Guest Only')}</option>
+                    <option value="member">{bi('Customer Member', 'Member Only')}</option>
+                  </select>
+                  <select
+                    aria-label={bi('Filter mitra reseller', 'Filter reseller partner')}
+                    value={commResellerFilter}
+                    onChange={(e) => setCommResellerFilter(e.target.value)}
+                    className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
+                  >
+                    <option value="all">{bi('Semua Mitra', 'All Partners')}</option>
+                    {Array.from(
+                      new Map(
+                        commissions.map((c) => [
+                          c.partnerId,
+                          `${c.partnerName ?? c.partnerCode ?? c.partnerId}${c.affiliateCode ? ` (${c.affiliateCode})` : ''}`,
+                        ])
+                      ).entries()
+                    ).map(([pid, label]) => (
+                      <option key={pid} value={pid}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="date"
+                    aria-label={bi('Dari tanggal', 'From date')}
+                    value={commDateFrom}
+                    onChange={(e) => setCommDateFrom(e.target.value)}
+                    className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs"
+                  />
+                  <input
+                    type="date"
+                    aria-label={bi('Sampai tanggal', 'To date')}
+                    value={commDateTo}
+                    onChange={(e) => setCommDateTo(e.target.value)}
+                    className="h-9 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 text-xs"
+                  />
                 </div>
               </div>
 
@@ -1069,9 +1342,21 @@ export function AdminPrompt6FinanceConsole({
                     isPaidOut: Boolean(c.paidAt),
                   });
                   if (commFilter !== 'all' && canonical !== commFilter && c.status !== commFilter) return false;
+                  if (commCustomerFilter !== 'all' && (c.customerType ?? 'member') !== commCustomerFilter) {
+                    return false;
+                  }
+                  if (commResellerFilter !== 'all' && c.partnerId !== commResellerFilter) {
+                    return false;
+                  }
+                  if (commDateFrom && String(c.calculatedAt ?? '').slice(0, 10) < commDateFrom) {
+                    return false;
+                  }
+                  if (commDateTo && String(c.calculatedAt ?? '').slice(0, 10) > commDateTo) {
+                    return false;
+                  }
                   if (!commSearch.trim()) return true;
                   const q = commSearch.toLowerCase();
-                  return `${c.commissionNumber} ${c.sourceOrderNumber} ${c.partnerName ?? ''} ${c.policyCode ?? ''}`
+                  return `${c.commissionNumber} ${c.sourceOrderNumber} ${c.partnerName ?? ''} ${c.policyCode ?? ''} ${c.affiliateCode ?? ''}`
                     .toLowerCase()
                     .includes(q);
                 });
@@ -1094,8 +1379,8 @@ export function AdminPrompt6FinanceConsole({
                       <thead>
                         <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
                           <th className="py-2 pr-3 font-semibold">{bi('No. Komisi', 'Commission')}</th>
-                          <th className="py-2 pr-3 font-semibold">{bi('Mitra', 'Partner')}</th>
-                          <th className="py-2 pr-3 font-semibold">{bi('Order', 'Order')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Mitra & Atribusi', 'Partner & Trace')}</th>
+                          <th className="py-2 pr-3 font-semibold">{bi('Order & Tipe', 'Order & Buyer')}</th>
                           <th className="py-2 pr-3 font-semibold">{bi('Kebijakan & Tarif', 'Policy & Rate')}</th>
                           <th className="py-2 pr-3 font-semibold text-right">{bi('Dasar Net Eligible', 'Eligible Base')}</th>
                           <th className="py-2 pr-3 font-semibold text-right">{bi('Komisi', 'Amount')}</th>
@@ -1108,14 +1393,50 @@ export function AdminPrompt6FinanceConsole({
                           const canonical = mapCommissionLifecycleStatus(c.status, {
                             isPaidOut: Boolean(c.paidAt),
                           });
+                          const flags: string[] = Array.isArray(c.anomalyFlags) ? c.anomalyFlags : [];
                           return (
-                          <tr key={c.id}>
+                          <Fragment key={c.id}>
+                          <tr>
                             <td className="py-2.5 pr-3 font-mono font-semibold text-[#17211B]">{c.commissionNumber}</td>
                             <td className="py-2.5 pr-3">
                               <p className="font-semibold text-[#17211B]">{c.partnerName ?? c.partnerCode}</p>
-                              <p className="text-[11px] text-[#5A695E]">{formatPartnerTierLabel(String(c.partnerTier), language)}</p>
+                              <p className="text-[11px] text-[#5A695E]">
+                                {formatPartnerTierLabel(String(c.partnerTier), language)}
+                                {c.affiliateCode ? ` · ${c.affiliateCode}` : ''}
+                              </p>
+                              {c.affiliateAttributionSource || c.clickCreatedAt ? (
+                                <p className="text-[10px] text-[#5A695E]">
+                                  {c.affiliateAttributionSource || 'click'}
+                                  {c.clickCreatedAt ? ` · Klik ${String(c.clickCreatedAt).slice(0, 16).replace('T', ' ')}` : ''}
+                                </p>
+                              ) : null}
+                              {flags.length > 0 ? (
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {flags.map((flg) => (
+                                    <StatusBadge
+                                      key={flg}
+                                      tone="warning"
+                                      label={
+                                        flg === 'no_click_trace'
+                                          ? bi('Tanpa Trace Klik', 'No Click Trace')
+                                          : flg === 'negative_wallet_balance'
+                                            ? bi('Saldo Negatif', 'Neg Wallet')
+                                            : bi('Eksklusi Tinggi', 'High Excl.')
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              ) : null}
                             </td>
-                            <td className="py-2.5 pr-3 font-mono text-[#28643B]">{c.sourceOrderNumber}</td>
+                            <td className="py-2.5 pr-3">
+                              <p className="font-mono text-[#28643B]">{c.sourceOrderNumber}</p>
+                              <div className="mt-0.5">
+                                <StatusBadge
+                                  tone={c.customerType === 'guest' ? 'info' : 'neutral'}
+                                  label={c.customerType === 'guest' ? bi('Guest', 'Guest') : bi('Member', 'Member')}
+                                />
+                              </div>
+                            </td>
                             <td className="py-2.5 pr-3 text-[11px] text-[#5A695E]">
                               <p className="font-mono font-semibold text-[#17211B]">{c.policyCode}</p>
                               <p className="tabular-nums">
@@ -1143,6 +1464,27 @@ export function AdminPrompt6FinanceConsole({
                                   onClick={() => handleCommissionDecision(c.id, 'approve')}
                                 >
                                   {bi('Setujui & Kredit', 'Approve')}
+                                </Button>
+                              ) : null}
+                              {(c.status === 'pending_review' || c.status === 'approved') &&
+                              !c.paidAt &&
+                              canApprove ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={decisionBusyId === `adjust-${c.id}`}
+                                  onClick={() => {
+                                    if (adjustTargetId === c.id) {
+                                      setAdjustTargetId(null);
+                                    } else {
+                                      setAdjustTargetId(c.id);
+                                      setAdjustNewCommAmount(String(c.commissionAmount ?? 0));
+                                      setAdjustNewBaseAmount(String(c.eligibleBaseAmount ?? 0));
+                                      setAdjustReason('');
+                                    }
+                                  }}
+                                >
+                                  {bi('Sesuaikan', 'Adjust')}
                                 </Button>
                               ) : null}
                               {c.status === 'pending_review' && canReject ? (
@@ -1185,6 +1527,69 @@ export function AdminPrompt6FinanceConsole({
                               ) : null}
                             </td>
                           </tr>
+                          {adjustTargetId === c.id ? (
+                            <tr className="bg-[#FAFFF4]">
+                              <td colSpan={8} className="px-3 py-3">
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-[#17211B]">
+                                      {bi('Dasar Net Eligible Baru (Rp)', 'New Eligible Base (IDR)')}
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={adjustNewBaseAmount}
+                                      onChange={(e) => setAdjustNewBaseAmount(e.target.value)}
+                                      className="mt-1 h-8 w-36 rounded border border-[#DCE8D0] bg-[#FFFFFF] px-2 text-xs tabular-nums"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-[#17211B]">
+                                      {bi('Nominal Komisi Baru (Rp)', 'New Commission Amount (IDR)')}
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={adjustNewCommAmount}
+                                      onChange={(e) => setAdjustNewCommAmount(e.target.value)}
+                                      className="mt-1 h-8 w-36 rounded border border-[#DCE8D0] bg-[#FFFFFF] px-2 text-xs tabular-nums"
+                                    />
+                                  </div>
+                                  <div className="flex-1 min-w-[200px]">
+                                    <label className="block text-[11px] font-semibold text-[#17211B]">
+                                      {bi('Alasan Penyesuaian Audit', 'Audit Reason')}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={adjustReason}
+                                      onChange={(e) => setAdjustReason(e.target.value)}
+                                      placeholder={bi('Minimal 5 karakter...', 'Min 5 characters...')}
+                                      className="mt-1 h-8 w-full rounded border border-[#DCE8D0] bg-[#FFFFFF] px-2 text-xs"
+                                    />
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant="primary"
+                                    disabled={
+                                      decisionBusyId === `adjust-${c.id}` ||
+                                      adjustReason.trim().length < 5
+                                    }
+                                    onClick={() => handleManualAdjustCommission(c.id)}
+                                  >
+                                    {bi('Simpan Penyesuaian', 'Save Adjustment')}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setAdjustTargetId(null)}
+                                  >
+                                    {bi('Batal', 'Cancel')}
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          ) : null}
+                          </Fragment>
                           );
                         })}
                       </tbody>

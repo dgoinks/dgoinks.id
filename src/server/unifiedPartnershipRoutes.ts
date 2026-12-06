@@ -69,12 +69,18 @@ import { generatePartnerCode, isAdminRole, normalizeSlug } from './auth';
 import {
   requireAuth,
   requireSameOriginForCookieMutation,
+  resolveSessionUser,
   writeAuditLog,
 } from './stage2Routes';
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
 import { ensureHubWarehouse, ensureResellerWarehouse } from './inventoryHelpers';
 import { processAffiliatePayoutDecision } from './prompt6FinanceRoutes';
+import {
+  buildAffiliateCookieHeaders,
+  getAffiliateAttributionSettings,
+  verifyAffiliateContextCookie,
+} from './affiliateAttributionHelpers';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 type AuthedRequest = Request & { authUser?: AuthenticatedUser };
@@ -368,8 +374,8 @@ async function requireActiveAffiliateReseller(
         .limit(1),
     ]);
 
-    const membershipActive = membershipRows[0]?.activationStatus === 'ACTIVE';
-    const affActive = affRows[0]?.activationStatus === 'ACTIVE';
+    const membershipActive = String(membershipRows[0]?.activationStatus ?? '').toUpperCase() === 'ACTIVE';
+    const affActive = String(affRows[0]?.activationStatus ?? '').toUpperCase() === 'ACTIVE';
     const legacyActive =
       (user.roleCode === 'reseller' || user.secondaryRoles?.includes('reseller')) &&
       user.partnerProfile?.partnerTier === 'reseller' &&
@@ -1820,6 +1826,9 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     const trimmedCode = code.trim();
     if (!trimmedCode) return null;
 
+    const policy = await getAffiliateAttributionSettings(db);
+    const existingCookie = verifyAffiliateContextCookie(req.headers.cookie);
+
     const linkRows = await db
       .select()
       .from(affiliateLinks)
@@ -1853,10 +1862,16 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       }
     }
 
-    if (!profile || profile.activationStatus !== 'ACTIVE' || !link || !link.isActive) {
+    if (
+      !profile ||
+      String(profile.activationStatus ?? '').toUpperCase() !== 'ACTIVE' ||
+      !link ||
+      !link.isActive
+    ) {
       return null;
     }
 
+    const sessionUser = await resolveSessionUser(req).catch(() => null);
     const ipRaw =
       (typeof req.headers['x-forwarded-for'] === 'string'
         ? req.headers['x-forwarded-for'].split(',')[0]
@@ -1865,22 +1880,69 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     const referer = String(req.headers.referer ?? '').slice(0, 240) || null;
     const ipHash = hashValue(ipRaw);
 
+    if (
+      policy.model === 'first_click' &&
+      existingCookie.valid &&
+      !existingCookie.expired &&
+      existingCookie.payload
+    ) {
+      const existingProfiles = await db
+        .select()
+        .from(affiliateProfiles)
+        .where(eq(affiliateProfiles.id, existingCookie.payload.resellerId))
+        .limit(1);
+      if (
+        existingProfiles[0] &&
+        String(existingProfiles[0].activationStatus ?? '').toUpperCase() === 'ACTIVE'
+      ) {
+        return {
+          affiliateCode: existingCookie.payload.code,
+          linkCode: existingCookie.payload.linkCode,
+          linkId: existingCookie.payload.linkId,
+          clickId: existingCookie.payload.clickId,
+          productId: link.productId,
+          targetPath: link.targetPath,
+          preservedFirstClick: true,
+        };
+      }
+    }
+
+    const clickId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + policy.cookieTtlDays * 24 * 60 * 60 * 1000).toISOString();
+    const sessionId = hashValue(`${ipRaw}|${ua}|${trimmedCode}`);
+    const cookiePayload = {
+      code: profile.affiliateCode,
+      linkCode: link.linkCode,
+      linkId: link.id,
+      clickId,
+      resellerId: profile.id,
+      userId: profile.userId,
+      attributedAt: nowIso,
+      expiresAt,
+    };
+    const cookieTokenHash = hashValue(`${clickId}:${profile.affiliateCode}:${nowIso}`);
+
     await db.transaction(async (tx) => {
       await tx.insert(affiliateClickEvents).values({
-        id: crypto.randomUUID(),
+        id: clickId,
         affiliateLinkId: link!.id,
         affiliateProfileId: profile!.id,
         linkCode: link!.linkCode,
         ipHash,
         userAgent: ua,
         refererUrl: referer,
+        sessionId,
+        cookieTokenHash,
+        expiresAt,
+        attributedUserId: sessionUser?.id ?? null,
       });
 
       await tx
         .update(affiliateLinks)
         .set({
           clicksCount: sql`${affiliateLinks.clicksCount} + 1`,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         })
         .where(eq(affiliateLinks.id, link!.id));
 
@@ -1888,22 +1950,24 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         .update(affiliateProfiles)
         .set({
           totalClicks: sql`${affiliateProfiles.totalClicks} + 1`,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         })
         .where(eq(affiliateProfiles.id, profile!.id));
     });
 
-    res.cookie('dgoinks_aff', `${profile.affiliateCode}|${link.id}`, {
-      httpOnly: false,
-      sameSite: 'lax',
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    const isHttps =
+      Boolean(req.secure) ||
+      String(req.headers['x-forwarded-proto'] ?? '').toLowerCase().includes('https');
+    res.setHeader(
+      'Set-Cookie',
+      buildAffiliateCookieHeaders(cookiePayload, policy.cookieTtlDays, isHttps)
+    );
 
     return {
       affiliateCode: profile.affiliateCode,
       linkCode: link.linkCode,
       linkId: link.id,
+      clickId,
       productId: link.productId,
       targetPath: link.targetPath,
     };
@@ -1916,7 +1980,9 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     try {
       const tracked = await recordAffiliateClick(db, code, req, res);
       if (!tracked) return res.redirect('/#products');
-      return res.redirect(tracked.targetPath || `/#products?ref=${encodeURIComponent(tracked.affiliateCode)}`);
+      return res.redirect(
+        tracked.targetPath || `/#products?ref=${encodeURIComponent(tracked.linkCode || tracked.affiliateCode)}`
+      );
     } catch {
       return res.redirect('/#products');
     }
@@ -1938,6 +2004,111 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         ok: false,
         message: err instanceof Error ? err.message : 'Failed to track click.',
       });
+    }
+  });
+
+  app.get('/api/affiliate/attribution-status', async (req: Request, res: Response) => {
+    const db = getDb();
+    if (!db) return res.json({ ok: true, attributed: false });
+    try {
+      const policy = await getAffiliateAttributionSettings(db);
+      const verified = verifyAffiliateContextCookie(req.headers.cookie);
+      const queryRef = typeof req.query.ref === 'string' ? req.query.ref.trim() : '';
+
+      if (verified.valid && verified.expired && policy.expiredReferralHandling === 'ignore') {
+        if (!queryRef) {
+          return res.json({ ok: true, attributed: false, reason: 'expired' });
+        }
+      }
+
+      let lookupCode = '';
+      let clickId: string | null = null;
+      let linkId: string | null = null;
+
+      if (
+        verified.valid &&
+        verified.payload &&
+        (!verified.expired || policy.expiredReferralHandling !== 'ignore')
+      ) {
+        lookupCode = verified.payload.linkCode || verified.payload.code;
+        clickId = verified.payload.clickId;
+        linkId = verified.payload.linkId;
+      } else if (verified.legacyCode && !(verified.valid && verified.expired)) {
+        lookupCode = verified.legacyCode.split('|')[0]?.trim() || '';
+      } else if (queryRef) {
+        lookupCode = queryRef;
+      }
+
+      if (!lookupCode) {
+        return res.json({ ok: true, attributed: false });
+      }
+
+      let link =
+        (
+          await db
+            .select()
+            .from(affiliateLinks)
+            .where(eq(affiliateLinks.linkCode, lookupCode))
+            .limit(1)
+        )[0] ?? null;
+
+      let profile: typeof affiliateProfiles.$inferSelect | null = null;
+      if (link) {
+        profile =
+          (
+            await db
+              .select()
+              .from(affiliateProfiles)
+              .where(eq(affiliateProfiles.id, link.affiliateProfileId))
+              .limit(1)
+          )[0] ?? null;
+      } else {
+        profile =
+          (
+            await db
+              .select()
+              .from(affiliateProfiles)
+              .where(eq(affiliateProfiles.affiliateCode, lookupCode))
+              .limit(1)
+          )[0] ?? null;
+        if (profile) {
+          link =
+            (
+              await db
+                .select()
+                .from(affiliateLinks)
+                .where(eq(affiliateLinks.affiliateProfileId, profile.id))
+                .limit(1)
+            )[0] ?? null;
+        }
+      }
+
+      if (!profile || String(profile.activationStatus ?? '').toUpperCase() !== 'ACTIVE') {
+        return res.json({ ok: true, attributed: false, reason: 'inactive' });
+      }
+
+      const sessionUser = await resolveSessionUser(req).catch(() => null);
+      if (sessionUser && sessionUser.id === profile.userId) {
+        return res.json({ ok: true, attributed: false, reason: 'self_referral' });
+      }
+
+      const partnerRows = await db
+        .select({ businessName: partnerProfiles.businessName })
+        .from(partnerProfiles)
+        .where(eq(partnerProfiles.userId, profile.userId))
+        .limit(1);
+
+      return res.json({
+        ok: true,
+        attributed: true,
+        affiliateCode: profile.affiliateCode,
+        linkCode: link?.linkCode ?? profile.affiliateCode,
+        linkId: linkId ?? link?.id ?? null,
+        clickId,
+        resellerBusinessName: partnerRows[0]?.businessName || 'Reseller Resmi DGOINKS',
+      });
+    } catch {
+      return res.json({ ok: true, attributed: false });
     }
   });
 
@@ -2199,7 +2370,13 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             id: o.id,
             orderNumber: o.orderNumber,
             orderStatus: o.orderStatus,
+            fulfillmentStatus: o.fulfillmentStatus || 'pending',
             paymentStatus: payStatusMap.get(o.id) ?? 'unpaid',
+            customerType: (o.customerType === 'guest' || o.customerType === 'member'
+              ? o.customerType
+              : o.buyerUserId
+                ? 'member'
+                : 'guest') as 'guest' | 'member',
             subtotalAmount: o.subtotalAmount,
             totalAmount: o.totalAmount,
             affiliateCode: o.affiliateCode,
@@ -2217,6 +2394,9 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         const totalCommissionEarned = commRows
           .filter((c) => c.status !== 'cancelled' && c.status !== 'rejected' && c.status !== 'reversed')
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
+        const pendingCommissionBalance = commRows
+          .filter((c) => c.status === 'pending_review')
+          .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
         const approvedCommissionBalance = commRows
           .filter((c) => c.status === 'approved' || c.status === 'credited')
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
@@ -2233,6 +2413,8 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           0,
           Math.max(walletAvailable, unpaidApprovedCommission) - activeReservedPayouts
         );
+        const guestOrdersCount = enrichedOrders.filter((o) => o.customerType === 'guest').length;
+        const memberOrdersCount = enrichedOrders.filter((o) => o.customerType === 'member').length;
 
         const enrichedCommissions = commRows.map((c) => ({
           ...c,
@@ -2247,6 +2429,11 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           profile: {
             ...profile,
             availableForPayout,
+            pendingCommissionBalance,
+            approvedCommissionBalance,
+            paidCommissionBalance: totalPaidOut,
+            guestOrdersCount,
+            memberOrdersCount,
             totalCommissionEarned: Math.max(profile.totalCommissionEarned, totalCommissionEarned),
             totalPaidOut,
             committedPayouts,
@@ -2312,7 +2499,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         const profile = pRows[0];
 
         let title = customTitle || 'Link Kampanye DGOINKS';
-        let targetPath = `/#products?ref=${encodeURIComponent(profile.affiliateCode)}`;
+        let productSlug: string | null = null;
         let linkType: 'storefront' | 'product' | 'campaign' = 'campaign';
 
         if (productId) {
@@ -2325,6 +2512,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             return res.status(404).json({ ok: false, message: 'Produk aktif tidak ditemukan.' });
           }
           const prod = prodRows[0];
+          productSlug = prod.slug;
           const existingProdLink = await db
             .select()
             .from(affiliateLinks)
@@ -2336,16 +2524,31 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             )
             .limit(1);
           if (existingProdLink.length > 0) {
-            return res.json({ ok: true, link: existingProdLink[0], existing: true });
+            const ex = existingProdLink[0];
+            const cleanExistingPath = `/product/${encodeURIComponent(prod.slug)}?ref=${encodeURIComponent(ex.linkCode)}`;
+            if (ex.targetPath !== cleanExistingPath) {
+              await db
+                .update(affiliateLinks)
+                .set({ targetPath: cleanExistingPath, updatedAt: new Date().toISOString() })
+                .where(eq(affiliateLinks.id, ex.id));
+              return res.json({
+                ok: true,
+                link: { ...ex, targetPath: cleanExistingPath },
+                existing: true,
+              });
+            }
+            return res.json({ ok: true, link: ex, existing: true });
           }
 
           linkType = 'product';
           title = customTitle || prod.name;
-          targetPath = `/#products?product=${encodeURIComponent(prod.slug)}&ref=${encodeURIComponent(profile.affiliateCode)}`;
         }
 
         const linkCode = `${profile.affiliateCode}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
         const linkId = crypto.randomUUID();
+        const finalTargetPath = productSlug
+          ? `/product/${encodeURIComponent(productSlug)}?ref=${encodeURIComponent(linkCode)}`
+          : `/#products?ref=${encodeURIComponent(linkCode)}`;
 
         await db.insert(affiliateLinks).values({
           id: linkId,
@@ -2355,9 +2558,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           linkCode,
           linkType,
           title,
-          targetPath: productId
-            ? `/#products?product=${encodeURIComponent(productId)}&ref=${encodeURIComponent(linkCode)}`
-            : `/#products?ref=${encodeURIComponent(linkCode)}`,
+          targetPath: finalTargetPath,
           isActive: true,
         });
 

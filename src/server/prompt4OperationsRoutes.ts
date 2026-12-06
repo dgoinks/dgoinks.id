@@ -68,6 +68,8 @@ import {
   notifyAdminsDirectInAppOnly,
 } from './notificationEngine';
 import {
+  adjustOrderCommissionsOnReturn,
+  autoApproveCommissionOnOrderDelivered,
   cancelOrReverseOrderCommissions,
   evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
@@ -1832,6 +1834,10 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         trackingNumber,
       });
 
+      if (nextStatus === 'delivered') {
+        await autoApproveCommissionOnOrderDelivered(db, orderId, actor.id).catch(() => undefined);
+      }
+
       return res.status(201).json({ ok: true, id: fulId, fulfillmentNumber: fulNumber, message: `Fulfillment ${fulNumber} saved.` });
     } catch (err) {
       return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to create fulfillment.' });
@@ -1904,6 +1910,10 @@ export function registerPrompt4OperationsRoutes(app: Express) {
         }
         await tx.update(fulfillments).set(updates).where(eq(fulfillments.id, id));
       });
+
+      if (nextStatus === 'delivered') {
+        await autoApproveCommissionOnOrderDelivered(db, ful.orderId, actor.id).catch(() => undefined);
+      }
 
       return res.json({ ok: true, message: 'Fulfillment updated cleanly.' });
     } catch (err) {
@@ -2052,7 +2062,8 @@ export function registerPrompt4OperationsRoutes(app: Express) {
     const db = getDb()!;
     const actor = req.authUser!;
     const id = String(req.params.id ?? '');
-    const nextStatus = String(req.body?.status ?? '').trim() as ReturnStatus;
+    const rawStatus = String(req.body?.status ?? '').trim();
+    const nextStatus = (rawStatus === 'inspecting' ? 'under_inspection' : rawStatus) as ReturnStatus;
     const inspectionNotes = String(req.body?.inspectionNotes ?? '').trim() || null;
 
     try {
@@ -2146,9 +2157,11 @@ export function registerPrompt4OperationsRoutes(app: Express) {
       });
 
       if (nextStatus === 'approved_restock' || nextStatus === 'approved_damaged') {
-        await cancelOrReverseOrderCommissions(
+        await adjustOrderCommissionsOnReturn(
           db,
           ret.orderId,
+          ret.id,
+          rItems,
           actor.id,
           `Retur ${ret.returnNumber} disetujui (${nextStatus})`
         ).catch(() => undefined);

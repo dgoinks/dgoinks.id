@@ -157,6 +157,11 @@ export interface OrderRecord {
   resellerPartnerId?: string | null;
   fulfillmentMode?: string | null;
   estimatedGrossProfit?: number | null;
+  customerType?: 'guest' | 'member';
+  affiliateCode?: string | null;
+  affiliateClickId?: string | null;
+  affiliateAttributionSource?: string | null;
+  affiliateAttributedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItemRecord[];

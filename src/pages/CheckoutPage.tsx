@@ -94,19 +94,55 @@ export function CheckoutPage({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [placedOrder, setPlacedOrder] = useState<OrderRecord | null>(null);
+  const [attributionStatus, setAttributionStatus] = useState<{
+    attributed: boolean;
+    affiliateCode?: string;
+    linkCode?: string;
+    linkId?: string | null;
+    clickId?: string | null;
+    resellerBusinessName?: string;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       setLoading(true);
       try {
+        let storedRef = '';
+        try {
+          storedRef = window.localStorage.getItem('dgoinks_affiliate_ref') || '';
+        } catch {
+          storedRef = '';
+        }
+        const attrUrl = storedRef
+          ? `/api/affiliate/attribution-status?ref=${encodeURIComponent(storedRef)}`
+          : '/api/affiliate/attribution-status';
+
         const fulfillmentPromise = fetch('/api/commerce/fulfillment-options').then((r) => r.json());
         const overviewPromise = authUser
           ? apiFetch('/api/portal/overview', { credentials: 'same-origin' }).then((r) => r.json())
           : Promise.resolve(null);
+        const attrPromise = apiFetch(attrUrl, { credentials: 'same-origin' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
 
-        const [fulData, ovData] = await Promise.all([fulfillmentPromise, overviewPromise]);
+        const [fulData, ovData, attrData] = await Promise.all([
+          fulfillmentPromise,
+          overviewPromise,
+          attrPromise,
+        ]);
         if (cancelled) return;
+
+        if (attrData && attrData.ok) {
+          setAttributionStatus(attrData);
+          if (attrData.attributed && attrData.clickId) {
+            try {
+              window.localStorage.setItem('dgoinks_affiliate_click_id', String(attrData.clickId));
+            } catch {
+              // Ignore storage error
+            }
+          }
+        }
 
         const opts: FulfillmentLocationOption[] = Array.isArray(fulData?.items)
           ? fulData.items
@@ -257,10 +293,20 @@ export function CheckoutPage({
     setSubmitting(true);
     try {
       let affiliateCode: string | undefined;
+      let affiliateClickId: string | undefined;
       try {
-        affiliateCode = window.localStorage.getItem('dgoinks_affiliate_ref') || undefined;
+        affiliateCode =
+          attributionStatus?.linkCode ||
+          attributionStatus?.affiliateCode ||
+          window.localStorage.getItem('dgoinks_affiliate_ref') ||
+          undefined;
+        affiliateClickId =
+          attributionStatus?.clickId ||
+          window.localStorage.getItem('dgoinks_affiliate_click_id') ||
+          undefined;
       } catch {
         affiliateCode = undefined;
+        affiliateClickId = undefined;
       }
       const res = await apiFetch('/api/orders', {
         method: 'POST',
@@ -289,6 +335,7 @@ export function CheckoutPage({
             : null,
           paymentMethod,
           affiliateCode,
+          affiliateClickId,
           notes,
           idempotencyKey,
         }),
@@ -450,6 +497,27 @@ export function CheckoutPage({
             {bi('Checkout & Pengiriman', 'Checkout & Fulfillment')}
           </h1>
         </div>
+
+        {attributionStatus?.attributed && attributionStatus.affiliateCode ? (
+          <div
+            data-testid="checkout-affiliate-banner"
+            className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#B9DBA0] bg-[#EAF6E5] px-4 py-3 text-xs text-[#174B3D]"
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#28643B]" aria-hidden="true" />
+              <span>
+                <strong>{bi('Tautan Reseller Terhubung:', 'Reseller Link Connected:')}</strong>{' '}
+                {attributionStatus.resellerBusinessName || bi('Reseller Resmi DGOINKS', 'Official DGOINKS Reseller')}{' '}
+                <span className="font-mono font-semibold text-[#28643B]">
+                  ({attributionStatus.affiliateCode})
+                </span>
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-[#28643B]">
+              {bi('Berlaku untuk Pembeli Tamu & Member', 'Valid for Guest & Member Orders')}
+            </span>
+          </div>
+        ) : null}
 
         {!authUser ? (
           <Card padding="sm" className="mt-5 border-[#B9DBA0] bg-[#DDF2C5]/55">

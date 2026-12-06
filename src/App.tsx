@@ -105,13 +105,29 @@ function readRouteState(): {
   if (typeof window === 'undefined') {
     return { route: 'home', verifyToken: '', productQuery: '' };
   }
+  const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
   const rawHash = window.location.hash.replace(/^#/, '');
   const qIdx = rawHash.indexOf('?');
   const hashPathRaw = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash;
   const hashSearch = qIdx >= 0 ? rawHash.slice(qIdx + 1) : '';
   const hashParams = hashSearch ? new URLSearchParams(hashSearch) : null;
-  const productQuery = (hashParams?.get('product') || '').trim();
+  const searchParams = window.location.search ? new URLSearchParams(window.location.search) : null;
+  let productQuery = (hashParams?.get('product') || searchParams?.get('product') || '').trim();
   const hashPath = hashPathRaw.replace(/^\/+/, '');
+
+  if (pathname.startsWith('/product/') && pathname.length > '/product/'.length) {
+    const slugFromPath = decodeURIComponent(pathname.slice('/product/'.length)).trim();
+    if (slugFromPath && (!hashPath || hashPath === 'products')) {
+      return {
+        route: 'products',
+        verifyToken: '',
+        productQuery: slugFromPath,
+      };
+    }
+    if (slugFromPath && !productQuery) {
+      productQuery = slugFromPath;
+    }
+  }
 
   if (hashPath.startsWith('verify/')) {
     return {
@@ -365,7 +381,6 @@ export default function App() {
         const hashParams = qIndex >= 0 ? new URLSearchParams(hashRaw.slice(qIndex + 1)) : null;
         const refCode = (searchParams.get('ref') || hashParams?.get('ref') || '').trim();
         if (refCode) {
-          window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
           const pingKey = `dgoinks_aff_ping:${refCode}`;
           if (!window.sessionStorage.getItem(pingKey)) {
             window.sessionStorage.setItem(pingKey, '1');
@@ -375,9 +390,28 @@ export default function App() {
               credentials: 'same-origin',
               body: JSON.stringify({
                 code: refCode,
-                targetPath: window.location.hash || window.location.pathname,
+                targetPath: `${window.location.pathname}${window.location.search}${window.location.hash}`,
               }),
-            }).catch(() => undefined);
+            })
+              .then((res) => (res.ok ? res.json() : null))
+              .then((data) => {
+                if (!data || !data.ok) {
+                  window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
+                  return;
+                }
+                const canonicalCode = String(data.linkCode || data.affiliateCode || refCode).trim();
+                if (canonicalCode) {
+                  window.localStorage.setItem('dgoinks_affiliate_ref', canonicalCode);
+                }
+                if (typeof data.clickId === 'string' && data.clickId) {
+                  window.localStorage.setItem('dgoinks_affiliate_click_id', data.clickId);
+                }
+              })
+              .catch(() => {
+                window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
+              });
+          } else if (!window.localStorage.getItem('dgoinks_affiliate_ref')) {
+            window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
           }
         }
       } catch {

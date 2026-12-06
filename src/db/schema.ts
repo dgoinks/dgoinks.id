@@ -699,6 +699,9 @@ export const orders = sqliteTable('orders', {
   affiliateCode: text('affiliate_code'),
   affiliateUserId: text('affiliate_user_id'),
   affiliateLinkId: text('affiliate_link_id'),
+  affiliateClickId: text('affiliate_click_id'),
+  affiliateAttributionSource: text('affiliate_attribution_source'),
+  customerType: text('customer_type'), // guest | member
   affiliateAttributedAt: text('affiliate_attributed_at'),
   createdAt: text('created_at')
     .notNull()
@@ -1150,6 +1153,12 @@ export const commissionRecords = sqliteTable(
     payoutRequestId: text('payout_request_id'),
     creditedLedgerId: text('credited_ledger_id'),
     decisionNotes: text('decision_notes'),
+    affiliateCode: text('affiliate_code'),
+    affiliateLinkId: text('affiliate_link_id'),
+    affiliateClickId: text('affiliate_click_id'),
+    affiliateAttributionSource: text('affiliate_attribution_source'),
+    customerType: text('customer_type'),
+    refundedAmount: integer('refunded_amount').notNull().default(0),
     createdAt: text('created_at')
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -2875,6 +2884,10 @@ export const affiliateClickEvents = sqliteTable(
     userAgent: text('user_agent'),
     refererUrl: text('referer_url'),
     sessionFingerprint: text('session_fingerprint'),
+    sessionId: text('session_id'),
+    cookieTokenHash: text('cookie_token_hash'),
+    expiresAt: text('expires_at'),
+    attributedUserId: text('attributed_user_id'),
     createdAt: text('created_at')
       .notNull()
       .default(sql`(datetime('now'))`),

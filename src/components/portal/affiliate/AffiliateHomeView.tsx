@@ -152,7 +152,7 @@ export function AffiliateHomeView({
     );
   };
 
-  const isActiveAccount = data.profile.activationStatus === 'active';
+  const isActiveAccount = String(data.profile.activationStatus ?? '').toUpperCase() === 'ACTIVE';
 
   return (
     <div className="space-y-6" data-testid="affiliate-vo-home">
@@ -238,6 +238,12 @@ export function AffiliateHomeView({
             </p>
             <p className="mt-1.5 text-xs text-[#68716B]">
               {bi('Pesanan Referral', 'Referral Orders')}
+              {(data.profile.guestOrdersCount ?? 0) > 0 || (data.profile.memberOrdersCount ?? 0) > 0 ? (
+                <span className="block text-[11px] text-[#5A695E] tabular-nums mt-0.5">
+                  {data.profile.guestOrdersCount ?? 0} {bi('Tamu', 'Guest')} ·{' '}
+                  {data.profile.memberOrdersCount ?? 0} {bi('Member', 'Member')}
+                </span>
+              ) : null}
             </p>
           </div>
 
@@ -258,7 +264,15 @@ export function AffiliateHomeView({
             <p className="mt-3 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums text-[#171A18] truncate">
               {formatRp(data.profile.totalCommissionEarned)}
             </p>
-            <p className="mt-1.5 text-xs text-[#68716B]">{bi('Komisi', 'Commission')}</p>
+            <p className="mt-1.5 text-xs text-[#68716B]">
+              {bi('Komisi', 'Commission')}
+              {(data.profile.pendingCommissionBalance ?? 0) > 0 ||
+              (data.profile.availableForPayout ?? 0) > 0 ? (
+                <span className="block text-[11px] text-[#174B3D] tabular-nums mt-0.5 truncate">
+                  {bi('Siap Cair:', 'Ready:')} {formatRp(data.profile.availableForPayout)}
+                </span>
+              ) : null}
+            </p>
           </div>
         </div>
       </section>

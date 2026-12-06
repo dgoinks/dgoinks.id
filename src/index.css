@@ -36,13 +36,13 @@
     color: #17211b;
     background-color: #fafff4;
     scroll-behavior: smooth;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   body {
     background-color: #fafff4;
     color: #17211b;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   h1,

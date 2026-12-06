@@ -247,7 +247,7 @@ export function AffiliateCatalogLinksView({
               const existingLink = linkByProductId.get(product.id);
               const linkUrl = existingLink
                 ? `${originUrl}${existingLink.sharePath}`
-                : `${originUrl}/#products?product=${encodeURIComponent(product.id)}&ref=${encodeURIComponent(data.profile.affiliateCode)}`;
+                : `${originUrl}/product/${encodeURIComponent(product.slug)}?ref=${encodeURIComponent(data.profile.affiliateCode)}`;
               const isCopied = copiedId === `prod-${product.id}`;
               const isCreating = creatingLinkFor === product.id;
 

@@ -223,10 +223,20 @@ export function AffiliateOrdersCommissionView({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-mono text-xs font-bold text-[#171A18]">
-                          {ord.orderNumber}
-                        </p>
-                        <p className="text-[11px] text-[#68716B]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-mono text-xs font-bold text-[#171A18]">
+                            {ord.orderNumber}
+                          </p>
+                          <StatusBadge
+                            tone={ord.customerType === 'guest' ? 'info' : 'neutral'}
+                            label={
+                              ord.customerType === 'guest'
+                                ? bi('Tamu', 'Guest')
+                                : bi('Member', 'Member')
+                            }
+                          />
+                        </div>
+                        <p className="text-[11px] text-[#68716B] mt-0.5">
                           {formatShortDate(ord.createdAt, language)} · {ord.cityLabel}
                         </p>
                       </div>
@@ -288,8 +298,20 @@ export function AffiliateOrdersCommissionView({
                     const cs = getCommissionStatusBadge(ord.commissionStatus, language);
                     return (
                       <tr key={ord.id} className="hover:bg-[#F8FAF8]">
-                        <td className="px-4 py-3 font-mono font-bold text-[#171A18]">
-                          {ord.orderNumber}
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-[#171A18]">
+                              {ord.orderNumber}
+                            </span>
+                            <StatusBadge
+                              tone={ord.customerType === 'guest' ? 'info' : 'neutral'}
+                              label={
+                                ord.customerType === 'guest'
+                                  ? bi('Tamu', 'Guest')
+                                  : bi('Member', 'Member')
+                              }
+                            />
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-[#68716B] whitespace-nowrap">
                           {formatShortDate(ord.createdAt, language)}
@@ -345,7 +367,7 @@ export function AffiliateOrdersCommissionView({
             {bi('Menunggu Penyelesaian', 'Pending Settlement')}
           </p>
           <p className="mt-1.5 font-display text-lg sm:text-xl font-bold tabular-nums text-[#F0AD55]">
-            {formatRp(commSummary.pendingAmount)}
+            {formatRp(data.profile.pendingCommissionBalance ?? commSummary.pendingAmount)}
           </p>
           <p className="mt-0.5 text-[11px] text-[#68716B]">
             {bi('Belum dapat ditarik', 'Not withdrawable yet')}
@@ -357,7 +379,7 @@ export function AffiliateOrdersCommissionView({
             {bi('Komisi Telah Disetujui', 'Approved Commission')}
           </p>
           <p className="mt-1.5 font-display text-lg sm:text-xl font-bold tabular-nums text-[#174B3D]">
-            {formatRp(commSummary.availableForPayout)}
+            {formatRp(data.profile.availableForPayout ?? commSummary.availableForPayout)}
           </p>
           <p className="mt-0.5 text-[11px] text-[#174B3D]">
             {bi('Siap diajukan pencairan', 'Available for payout')}
@@ -369,7 +391,12 @@ export function AffiliateOrdersCommissionView({
             {bi('Sudah Dibayarkan', 'Total Paid Out')}
           </p>
           <p className="mt-1.5 font-display text-lg sm:text-xl font-bold tabular-nums text-[#5B8DEF]">
-            {formatRp(Math.max(data.profile.totalPaidOut, commSummary.paidAmount))}
+            {formatRp(
+              Math.max(
+                data.profile.paidCommissionBalance ?? data.profile.totalPaidOut,
+                commSummary.paidAmount
+              )
+            )}
           </p>
           <p className="mt-0.5 text-[11px] text-[#68716B]">
             {bi('Telah ditransfer ke rekening', 'Transferred to your account')}
@@ -617,10 +644,22 @@ export function AffiliateOrdersCommissionView({
                     <div key={c.id} className="px-3.5 py-3 text-xs space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="font-mono font-semibold text-[#171A18]">
-                            {c.commissionNumber} ·{' '}
-                            <span className="text-[#174B3D]">{rateLabel}</span>
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-mono font-semibold text-[#171A18]">
+                              {c.commissionNumber} ·{' '}
+                              <span className="text-[#174B3D]">{rateLabel}</span>
+                            </p>
+                            {c.customerType ? (
+                              <StatusBadge
+                                tone={c.customerType === 'guest' ? 'info' : 'neutral'}
+                                label={
+                                  c.customerType === 'guest'
+                                    ? bi('Tamu', 'Guest')
+                                    : bi('Member', 'Member')
+                                }
+                              />
+                            ) : null}
+                          </div>
                           <p className="text-[11px] text-[#68716B]">
                             {bi('Pesanan:', 'Order:')} {c.sourceOrderNumber} ·{' '}
                             {formatShortDate(c.calculatedAt, language)}
@@ -632,6 +671,9 @@ export function AffiliateOrdersCommissionView({
                             </strong>
                             {(c.excludedAmount ?? 0) > 0
                               ? ` · ${bi('Dikecualikan (ongkir/biaya/non-eligible):', 'Excluded:')} ${formatRp(c.excludedAmount)}`
+                              : ''}
+                            {(c.refundedAmount ?? 0) > 0
+                              ? ` · ${bi('Retur/Refund:', 'Refunded:')} ${formatRp(c.refundedAmount)}`
                               : ''}
                           </p>
                         </div>

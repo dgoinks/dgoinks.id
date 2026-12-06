@@ -176,13 +176,47 @@ export function AdminOverviewView({ onNavigateSection }: AdminOverviewViewProps)
   if (error) return <ErrorState message={error} onRetry={loadOverview} />;
   if (!data) return null;
 
-  const { kpis, sales, topProducts, recentOrders, lowStockAlerts } = data;
-  const localizedPeriodLabel = formatSalesPeriodLabel(period, sales.periodLabel, language);
+  const kpis = data.kpis ?? {
+    totalUsers: 0,
+    activeUsers: 0,
+    registeredMembers: 0,
+    activePartners: 0,
+    distributorsCount: 0,
+    hubsCount: 0,
+    resellersCount: 0,
+    totalProducts: 0,
+    activeProducts: 0,
+    totalOrders: 0,
+    pendingOrders: 0,
+    warehousesCount: 0,
+    openPartnerApplications: 0,
+    lowStockCount: 0,
+    unreadNotifications: 0,
+  };
+  const sales = data.sales ?? {
+    periodLabel: '',
+    ordersCount: 0,
+    verifiedPaidOrdersCount: 0,
+    pendingPaymentOrdersCount: 0,
+    cancelledOrReturnedCount: 0,
+    grossOrderValue: 0,
+    verifiedRevenue: 0,
+    pendingPaymentValue: 0,
+    cancelledOrderValue: 0,
+    currency: 'IDR',
+    dailySeries: [],
+    statusBreakdown: [],
+  };
+  const topProducts = Array.isArray(data.topProducts) ? data.topProducts : [];
+  const recentOrders = Array.isArray(data.recentOrders) ? data.recentOrders : [];
+  const lowStockAlerts = Array.isArray(data.lowStockAlerts) ? data.lowStockAlerts : [];
+  const dailySeries = Array.isArray(sales.dailySeries) ? sales.dailySeries : [];
+  const localizedPeriodLabel = formatSalesPeriodLabel(period, sales.periodLabel ?? '', language);
   const maxBarValue = Math.max(
     1,
-    ...sales.dailySeries.map((d) => Math.max(d.grossAmount, d.verifiedRevenue))
+    ...dailySeries.map((d) => Math.max(d.grossAmount, d.verifiedRevenue))
   );
-  const visibleSeries = sales.dailySeries.slice(-10);
+  const visibleSeries = dailySeries.slice(-10);
 
   const donutTotal = Math.max(1, sales.ordersCount);
   const verifiedPct = Math.round((sales.verifiedPaidOrdersCount / donutTotal) * 100);

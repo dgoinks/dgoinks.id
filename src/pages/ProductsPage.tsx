@@ -85,6 +85,7 @@ export function ProductsPage({
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [sortBy, setSortBy] = useState<ProductSortOption>('featured');
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [orderQty, setOrderQty] = useState(1);
 
@@ -120,6 +121,7 @@ export function ProductsPage({
     const displayedUnitLabel = selectedVariant?.weightVolumeLabel ?? selectedProduct.unitLabel;
     const gallery = selectedProduct.galleryImages;
     const currentImage = gallery[activeImageIdx] ?? selectedProduct.imageUrl;
+    const isMainImageVisible = Boolean(currentImage && !failedImageUrls[currentImage]);
 
     const availabilityLabel =
       selectedProduct.availableStock == null
@@ -158,19 +160,24 @@ export function ProductsPage({
             <div className="grid gap-8 lg:grid-cols-12">
               {/* Product Image & Gallery Thumbnails */}
               <div className="lg:col-span-5 space-y-3">
-                <div className="aspect-[4/3] overflow-hidden rounded-[16px] bg-[#F1F3F2] border border-[#DCE8D0]">
-                  {currentImage ? (
+                <div className="aspect-[4/3] overflow-hidden rounded-[16px] bg-[#DDF2C5]/45 border border-[#DCE8D0]">
+                  {isMainImageVisible && currentImage ? (
                     <img
                       src={currentImage}
                       alt={selectedProduct.name}
                       referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImageUrls((prev) => ({ ...prev, [currentImage]: true }))
+                      }
                       className="h-full w-full object-cover"
                     />
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
-                      <Package className="h-10 w-10 text-[#28643B]" aria-hidden="true" />
-                      <span className="mt-2 text-xs text-[#5A695E]">
-                        {bi('Area Foto Produk', 'Product Image Area')}
+                      <div className="flex h-14 w-14 items-center justify-center rounded-[16px] bg-[#FFFFFF] text-[#28643B] border border-[#DCE8D0]">
+                        <Package className="h-7 w-7" aria-hidden="true" />
+                      </div>
+                      <span className="mt-3 text-xs font-medium text-[#5A695E]">
+                        {bi('Visual Produk Belum Tersedia', 'Product Visual Pending')}
                       </span>
                     </div>
                   )}
@@ -184,18 +191,27 @@ export function ProductsPage({
                         type="button"
                         onClick={() => setActiveImageIdx(idx)}
                         aria-label={`View image ${idx + 1}`}
-                        className={`h-16 w-20 overflow-hidden rounded-[10px] border cursor-pointer ${
+                        className={`h-16 w-20 overflow-hidden rounded-[10px] border bg-[#FAFFF4] cursor-pointer ${
                           activeImageIdx === idx
                             ? 'border-[#28643B] ring-2 ring-[#A8D92F]'
                             : 'border-[#DCE8D0]'
                         }`}
                       >
-                        <img
-                          src={url}
-                          alt={`${selectedProduct.name} view ${idx + 1}`}
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover"
-                        />
+                        {!failedImageUrls[url] ? (
+                          <img
+                            src={url}
+                            alt={`${selectedProduct.name} view ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedImageUrls((prev) => ({ ...prev, [url]: true }))
+                            }
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center text-[#28643B]">
+                            <Package className="h-5 w-5" aria-hidden="true" />
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>

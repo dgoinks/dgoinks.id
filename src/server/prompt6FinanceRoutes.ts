@@ -3,6 +3,7 @@ import type { Express, NextFunction, Response } from 'express';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
+  affiliateClickEvents,
   affiliatePayoutRequests,
   affiliateProfiles,
   commissionPolicies,
@@ -56,6 +57,10 @@ import {
   type DbInstance,
 } from './stage2Routes';
 import { resolveUserGrants } from './enterpriseAdminRoutes';
+import {
+  getAffiliateAttributionSettings,
+  saveAffiliateAttributionSettings,
+} from './affiliateAttributionHelpers';
 
 function generateFinanceCode(prefix: string): string {
   const d = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -247,32 +252,40 @@ export async function evaluateAndRecordOrderCommissions(
   orderId: string,
   actorUserId: string | null
 ): Promise<{ createdCount: number; skippedReason?: string }> {
-  const [orderRows, orderItemRowsWithProd, payRows, activePoliciesRaw, existingCommissions, defaultAffiliateRateBps] =
-    await Promise.all([
-      db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
-      db
-        .select({
-          productId: orderItems.productId,
-          productName: orderItems.productNameSnapshot,
-          quantity: orderItems.quantity,
-          lineTotalAmount: orderItems.lineTotalAmount,
-          affiliateEligibleSnapshot: orderItems.affiliateEligibleSnapshot,
-          commissionRateBpsSnapshot: orderItems.commissionRateBpsSnapshot,
-          prodAffiliateEligible: products.affiliateEligible,
-          prodCommissionEligibilityStatus: products.commissionEligibilityStatus,
-          prodCommissionRateBps: products.commissionRateBps,
-        })
-        .from(orderItems)
-        .leftJoin(products, eq(orderItems.productId, products.id))
-        .where(eq(orderItems.orderId, orderId)),
-      db.select().from(payments).where(eq(payments.orderId, orderId)),
-      db
-        .select()
-        .from(commissionPolicies)
-        .where(and(eq(commissionPolicies.policyStatus, 'active'), eq(commissionPolicies.mlmProhibited, true))),
-      db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
-      getDefaultAffiliateRateSetting(db),
-    ]);
+  const [
+    orderRows,
+    orderItemRowsWithProd,
+    payRows,
+    activePoliciesRaw,
+    existingCommissions,
+    defaultAffiliateRateBps,
+    attrPolicy,
+  ] = await Promise.all([
+    db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+    db
+      .select({
+        productId: orderItems.productId,
+        productName: orderItems.productNameSnapshot,
+        quantity: orderItems.quantity,
+        lineTotalAmount: orderItems.lineTotalAmount,
+        affiliateEligibleSnapshot: orderItems.affiliateEligibleSnapshot,
+        commissionRateBpsSnapshot: orderItems.commissionRateBpsSnapshot,
+        prodAffiliateEligible: products.affiliateEligible,
+        prodCommissionEligibilityStatus: products.commissionEligibilityStatus,
+        prodCommissionRateBps: products.commissionRateBps,
+      })
+      .from(orderItems)
+      .leftJoin(products, eq(orderItems.productId, products.id))
+      .where(eq(orderItems.orderId, orderId)),
+    db.select().from(payments).where(eq(payments.orderId, orderId)),
+    db
+      .select()
+      .from(commissionPolicies)
+      .where(and(eq(commissionPolicies.policyStatus, 'active'), eq(commissionPolicies.mlmProhibited, true))),
+    db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
+    getDefaultAffiliateRateSetting(db),
+    getAffiliateAttributionSettings(db),
+  ]);
 
   if (orderRows.length === 0) {
     return { createdCount: 0, skippedReason: 'Order not found.' };
@@ -330,6 +343,8 @@ export async function evaluateAndRecordOrderCommissions(
     referralRelationshipId: string | null;
     isPartnerFulfillment: boolean;
     isPartnerOwnOrder: boolean;
+    affiliateCode: string | null;
+    affiliateLinkId: string | null;
   };
 
   const candidates = new Map<string, CandidateAttribution>();
@@ -339,7 +354,12 @@ export async function evaluateAndRecordOrderCommissions(
     flags: Partial<
       Pick<
         CandidateAttribution,
-        'hasDirectReferralLink' | 'referralRelationshipId' | 'isPartnerFulfillment' | 'isPartnerOwnOrder'
+        | 'hasDirectReferralLink'
+        | 'referralRelationshipId'
+        | 'isPartnerFulfillment'
+        | 'isPartnerOwnOrder'
+        | 'affiliateCode'
+        | 'affiliateLinkId'
       >
     >
   ) => {
@@ -352,6 +372,8 @@ export async function evaluateAndRecordOrderCommissions(
       referralRelationshipId: null,
       isPartnerFulfillment: false,
       isPartnerOwnOrder: false,
+      affiliateCode: null,
+      affiliateLinkId: null,
     };
     candidates.set(partnerRow.id, {
       ...existing,
@@ -359,64 +381,14 @@ export async function evaluateAndRecordOrderCommissions(
       referralRelationshipId: flags.referralRelationshipId ?? existing.referralRelationshipId,
       isPartnerFulfillment: existing.isPartnerFulfillment || Boolean(flags.isPartnerFulfillment),
       isPartnerOwnOrder: existing.isPartnerOwnOrder || Boolean(flags.isPartnerOwnOrder),
+      affiliateCode: flags.affiliateCode ?? existing.affiliateCode,
+      affiliateLinkId: flags.affiliateLinkId ?? existing.affiliateLinkId,
     });
   };
 
-  if (order.buyerUserId) {
-    const refRows = await db
-      .select()
-      .from(referralRelationships)
-      .where(
-        and(
-          eq(referralRelationships.referredUserId, order.buyerUserId),
-          eq(referralRelationships.status, 'active')
-        )
-      )
-      .limit(1);
-
-    let referrerUserId = refRows[0]?.referrerUserId ?? null;
-    const referralRelId = refRows[0]?.id ?? null;
-
-    if (!referrerUserId) {
-      const buyerRows = await db
-        .select({ referredByMemberId: users.referredByMemberId })
-        .from(users)
-        .where(eq(users.id, order.buyerUserId))
-        .limit(1);
-      if (buyerRows[0]?.referredByMemberId) {
-        const uRefRows = await db
-          .select({ id: users.id })
-          .from(users)
-          .where(eq(users.memberId, buyerRows[0].referredByMemberId))
-          .limit(1);
-        referrerUserId = uRefRows[0]?.id ?? null;
-      }
-    }
-
-    if (referrerUserId && referrerUserId !== order.buyerUserId) {
-      const refPartnerRows = await db
-        .select()
-        .from(partnerProfiles)
-        .where(eq(partnerProfiles.userId, referrerUserId))
-        .limit(1);
-      if (refPartnerRows[0]) {
-        await upsertCandidate(refPartnerRows[0], {
-          hasDirectReferralLink: true,
-          referralRelationshipId: referralRelId,
-        });
-      }
-    }
-
-    const buyerPartnerRows = await db
-      .select()
-      .from(partnerProfiles)
-      .where(eq(partnerProfiles.userId, order.buyerUserId))
-      .limit(1);
-    if (buyerPartnerRows[0]) {
-      await upsertCandidate(buyerPartnerRows[0], { isPartnerOwnOrder: true });
-    }
-  }
-
+  // Exclusive Level-1 Direct Referral Attribution:
+  // 1) Order carries explicit affiliate link attribution (orders.affiliateUserId) -> wins 100%, NEVER double-pays signup referrer
+  let hasOrderLinkReferral = false;
   if (order.affiliateUserId && order.affiliateUserId !== order.buyerUserId) {
     const [affRows, affPartnerRows] = await Promise.all([
       db
@@ -430,18 +402,86 @@ export async function evaluateAndRecordOrderCommissions(
         .where(eq(partnerProfiles.userId, order.affiliateUserId))
         .limit(1),
     ]);
-    if (affRows[0]?.activationStatus === 'ACTIVE' && affPartnerRows[0]) {
-      const existing = candidates.get(affPartnerRows[0].id);
+    if (String(affRows[0]?.activationStatus ?? '').toUpperCase() === 'ACTIVE' && affPartnerRows[0]) {
+      hasOrderLinkReferral = true;
       candidates.set(affPartnerRows[0].id, {
         partnerId: affPartnerRows[0].id,
         partnerUserId: affPartnerRows[0].userId,
         partnerTier: 'reseller',
         partnerVerificationStatus: 'approved',
         hasDirectReferralLink: true,
-        referralRelationshipId: existing?.referralRelationshipId ?? null,
-        isPartnerFulfillment: existing?.isPartnerFulfillment ?? false,
-        isPartnerOwnOrder: existing?.isPartnerOwnOrder ?? false,
+        referralRelationshipId: null,
+        isPartnerFulfillment: false,
+        isPartnerOwnOrder: false,
+        affiliateCode: order.affiliateCode ?? affRows[0].affiliateCode,
+        affiliateLinkId: order.affiliateLinkId ?? null,
       });
+    }
+  }
+
+  // 2) Only fallback to member signup referral if NO order-level affiliate link exists & policy allows repeat purchase fallback
+  if (order.buyerUserId) {
+    if (!hasOrderLinkReferral && !order.affiliateUserId && attrPolicy.repeatPurchaseRule !== 'link_only') {
+      const refRows = await db
+        .select()
+        .from(referralRelationships)
+        .where(
+          and(
+            eq(referralRelationships.referredUserId, order.buyerUserId),
+            eq(referralRelationships.status, 'active')
+          )
+        )
+        .limit(1);
+
+      let referrerUserId = refRows[0]?.referrerUserId ?? null;
+      const referralRelId = refRows[0]?.id ?? null;
+
+      if (!referrerUserId) {
+        const buyerRows = await db
+          .select({ referredByMemberId: users.referredByMemberId })
+          .from(users)
+          .where(eq(users.id, order.buyerUserId))
+          .limit(1);
+        if (buyerRows[0]?.referredByMemberId) {
+          const uRefRows = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.memberId, buyerRows[0].referredByMemberId))
+            .limit(1);
+          referrerUserId = uRefRows[0]?.id ?? null;
+        }
+      }
+
+      if (referrerUserId && referrerUserId !== order.buyerUserId) {
+        const [refPartnerRows, refAffRows] = await Promise.all([
+          db
+            .select()
+            .from(partnerProfiles)
+            .where(eq(partnerProfiles.userId, referrerUserId))
+            .limit(1),
+          db
+            .select({ affiliateCode: affiliateProfiles.affiliateCode })
+            .from(affiliateProfiles)
+            .where(eq(affiliateProfiles.userId, referrerUserId))
+            .limit(1),
+        ]);
+        if (refPartnerRows[0]) {
+          await upsertCandidate(refPartnerRows[0], {
+            hasDirectReferralLink: true,
+            referralRelationshipId: referralRelId,
+            affiliateCode: refAffRows[0]?.affiliateCode ?? null,
+          });
+        }
+      }
+    }
+
+    const buyerPartnerRows = await db
+      .select()
+      .from(partnerProfiles)
+      .where(eq(partnerProfiles.userId, order.buyerUserId))
+      .limit(1);
+    if (buyerPartnerRows[0]) {
+      await upsertCandidate(buyerPartnerRows[0], { isPartnerOwnOrder: true });
     }
   }
 
@@ -637,6 +677,19 @@ export async function evaluateAndRecordOrderCommissions(
           idempotencyKey: decision.idempotencyKey,
           status: 'pending_review',
           calculatedAt: nowIso,
+          affiliateCode: cand.affiliateCode ?? order.affiliateCode ?? null,
+          affiliateLinkId: cand.affiliateLinkId ?? order.affiliateLinkId ?? null,
+          affiliateClickId: cand.hasDirectReferralLink ? order.affiliateClickId ?? null : null,
+          affiliateAttributionSource: cand.hasDirectReferralLink
+            ? order.affiliateAttributionSource ?? (cand.referralRelationshipId ? 'member_referral' : null)
+            : null,
+          customerType:
+            order.customerType === 'guest' || order.customerType === 'member'
+              ? order.customerType
+              : order.buyerUserId
+                ? 'member'
+                : 'guest',
+          refundedAmount: 0,
         });
 
         await tx.insert(commissionStatusHistory).values({
@@ -875,6 +928,450 @@ export async function cancelOrReverseOrderCommissions(
   }
 
   return { cancelledCount, reversedCount };
+}
+
+/**
+ * Automatically approves and credits pending_review affiliate commissions when order delivery completes,
+ * if affiliate.attribution_policy.autoApproveOnDelivery is enabled. Strictly idempotent per commission.
+ */
+export async function autoApproveCommissionOnOrderDelivered(
+  db: DbInstance,
+  orderId: string,
+  actorUserId: string | null
+): Promise<{ approvedCount: number }> {
+  const attrPolicy = await getAffiliateAttributionSettings(db);
+  if (!attrPolicy.autoApproveOnDelivery) {
+    return { approvedCount: 0 };
+  }
+
+  const pendingComms = await db
+    .select()
+    .from(commissionRecords)
+    .where(and(eq(commissionRecords.sourceOrderId, orderId), eq(commissionRecords.status, 'pending_review')));
+
+  if (pendingComms.length === 0) {
+    return { approvedCount: 0 };
+  }
+
+  const nowIso = new Date().toISOString();
+  let approvedCount = 0;
+
+  for (const comm of pendingComms) {
+    const ledgerIdempotency = `COMM_CR:${comm.id}`;
+    const existingLedger = await db
+      .select({ id: walletLedger.id })
+      .from(walletLedger)
+      .where(eq(walletLedger.idempotencyKey, ledgerIdempotency))
+      .limit(1);
+
+    if (existingLedger.length > 0) {
+      continue;
+    }
+
+    let credited = false;
+    await db.transaction(async (tx) => {
+      const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+      if (wallet.status === 'frozen') {
+        return;
+      }
+      const beforeAvail = wallet.availableBalance;
+      const afterAvail = beforeAvail + comm.commissionAmount;
+      const ledgerId = crypto.randomUUID();
+
+      await tx.insert(walletLedger).values({
+        id: ledgerId,
+        walletId: wallet.id,
+        partnerId: comm.partnerId,
+        entryNumber: generateFinanceCode('LDG'),
+        transactionType: 'COMMISSION_CREDIT',
+        direction: 'credit',
+        amount: comm.commissionAmount,
+        balanceBeforeAvailable: beforeAvail,
+        balanceAfterAvailable: afterAvail,
+        balanceBeforeReserved: wallet.reservedBalance,
+        balanceAfterReserved: wallet.reservedBalance,
+        referenceType: 'commission',
+        referenceId: comm.id,
+        idempotencyKey: ledgerIdempotency,
+        description: `Kredit otomatis setelah pesanan terkirim (${comm.commissionNumber} · Order ${comm.sourceOrderNumber})`,
+        createdByUserId: actorUserId,
+        approvedByUserId: actorUserId,
+      });
+
+      await tx
+        .update(commissionRecords)
+        .set({
+          status: 'credited',
+          reviewedByUserId: actorUserId,
+          reviewedAt: nowIso,
+          approvedByUserId: actorUserId,
+          approvedAt: nowIso,
+          creditedLedgerId: ledgerId,
+          decisionNotes: 'Disetujui otomatis setelah pesanan terkirim (delivered)',
+          updatedAt: nowIso,
+        })
+        .where(eq(commissionRecords.id, comm.id));
+
+      await tx.insert(commissionStatusHistory).values({
+        id: crypto.randomUUID(),
+        commissionId: comm.id,
+        fromStatus: 'pending_review',
+        toStatus: 'credited',
+        actorUserId,
+        reason: 'Disetujui otomatis setelah pesanan berstatus delivered',
+      });
+
+      await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+      credited = true;
+    });
+
+    if (credited) {
+      approvedCount += 1;
+      await writeFinancialAuditLog(db, {
+        actorUserId,
+        eventType: 'commission',
+        action: 'commission_auto_approved_on_delivery',
+        targetTable: 'commission_records',
+        targetId: comm.id,
+        amount: comm.commissionAmount,
+        currency: comm.currency,
+        details: {
+          commissionNumber: comm.commissionNumber,
+          orderId,
+        },
+      });
+    }
+  }
+
+  return { approvedCount };
+}
+
+/**
+ * Pro-rates or fully reverses order commissions on verified product returns (partial or full).
+ */
+export async function adjustOrderCommissionsOnReturn(
+  db: DbInstance,
+  orderId: string,
+  returnId: string,
+  returnItemsList: Array<{
+    orderItemId: string;
+    quantityRequested: number;
+    quantityApprovedRestock?: number;
+    quantityDamaged?: number;
+  }>,
+  actorUserId: string | null,
+  reason: string
+): Promise<{ adjustedCount: number; reversedCount: number }> {
+  const [commRows, orderRows, orderItemRows] = await Promise.all([
+    db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
+    db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+    db
+      .select({
+        id: orderItems.id,
+        quantity: orderItems.quantity,
+        lineTotalAmount: orderItems.lineTotalAmount,
+        eligibleLineAmountSnapshot: orderItems.eligibleLineAmountSnapshot,
+        affiliateEligibleSnapshot: orderItems.affiliateEligibleSnapshot,
+        prodAffiliateEligible: products.affiliateEligible,
+        prodCommissionEligibilityStatus: products.commissionEligibilityStatus,
+      })
+      .from(orderItems)
+      .leftJoin(products, eq(orderItems.productId, products.id))
+      .where(eq(orderItems.orderId, orderId)),
+  ]);
+
+  if (commRows.length === 0 || orderRows.length === 0) {
+    return { adjustedCount: 0, reversedCount: 0 };
+  }
+
+  const order = orderRows[0];
+  const orderItemMap = new Map(orderItemRows.map((it) => [it.id, it]));
+
+  let totalEligibleRaw = 0;
+  let totalOrderEligibleQty = 0;
+  for (const it of orderItemRows) {
+    const isElig =
+      it.affiliateEligibleSnapshot != null
+        ? Boolean(it.affiliateEligibleSnapshot)
+        : Boolean(it.prodAffiliateEligible && it.prodCommissionEligibilityStatus === 'eligible');
+    if (isElig) {
+      totalEligibleRaw += Math.max(0, Number(it.lineTotalAmount || 0));
+      totalOrderEligibleQty += Math.max(0, Number(it.quantity || 0));
+    }
+  }
+
+  const orderDiscount = Math.max(0, Number(order.discountAmount || 0));
+  const netRatio =
+    totalEligibleRaw > 0 && orderDiscount > 0
+      ? Math.max(0, totalEligibleRaw - orderDiscount) / totalEligibleRaw
+      : 1;
+
+  let returnedEligibleAmount = 0;
+  let totalReturnedEligibleQty = 0;
+  for (const rItem of returnItemsList) {
+    const oi = orderItemMap.get(rItem.orderItemId);
+    if (!oi) continue;
+    const isElig =
+      oi.affiliateEligibleSnapshot != null
+        ? Boolean(oi.affiliateEligibleSnapshot)
+        : Boolean(oi.prodAffiliateEligible && oi.prodCommissionEligibilityStatus === 'eligible');
+    if (!isElig) continue;
+    const returnedQty = Math.min(
+      Math.max(1, Number(oi.quantity || 1)),
+      Math.max(
+        0,
+        Number(rItem.quantityApprovedRestock || 0) + Number(rItem.quantityDamaged || 0) ||
+          Number(rItem.quantityRequested || 0)
+      )
+    );
+    if (returnedQty <= 0) continue;
+    const baseLine =
+      oi.eligibleLineAmountSnapshot != null
+        ? Math.max(0, Number(oi.eligibleLineAmountSnapshot))
+        : Math.max(0, Number(oi.lineTotalAmount || 0));
+    const unitGross = baseLine / Math.max(1, Number(oi.quantity || 1));
+    returnedEligibleAmount += Math.round(unitGross * returnedQty * netRatio);
+    totalReturnedEligibleQty += returnedQty;
+  }
+
+  if (returnedEligibleAmount <= 0) {
+    return { adjustedCount: 0, reversedCount: 0 };
+  }
+
+  const isFullEligibleQtyReturn =
+    totalOrderEligibleQty > 0 && totalReturnedEligibleQty >= totalOrderEligibleQty;
+
+  const nowIso = new Date().toISOString();
+  let adjustedCount = 0;
+  let reversedCount = 0;
+
+  for (const comm of commRows) {
+    if (['cancelled', 'rejected', 'reversed'].includes(comm.status)) {
+      continue;
+    }
+
+    const currentBase = Math.max(0, Number(comm.eligibleBaseAmount || 0));
+    const appliedReturn = isFullEligibleQtyReturn
+      ? currentBase
+      : Math.min(currentBase, returnedEligibleAmount);
+    const newBase = Math.max(0, currentBase - appliedReturn);
+    const newRefunded = Math.max(0, Number(comm.refundedAmount || 0)) + appliedReturn;
+
+    if (comm.calculationBasis !== 'net_eligible_product_sales' || newBase <= 0) {
+      // Full reversal or cancellation
+      if (comm.status === 'pending_review' || comm.status === 'approved') {
+        await db.transaction(async (tx) => {
+          await tx
+            .update(commissionRecords)
+            .set({
+              status: 'cancelled',
+              refundedAmount: newRefunded,
+              decisionNotes: reason,
+              updatedAt: nowIso,
+            })
+            .where(eq(commissionRecords.id, comm.id));
+
+          await tx.insert(commissionStatusHistory).values({
+            id: crypto.randomUUID(),
+            commissionId: comm.id,
+            fromStatus: comm.status,
+            toStatus: 'cancelled',
+            actorUserId,
+            reason,
+          });
+
+          const walletRows = await tx
+            .select()
+            .from(partnerWallets)
+            .where(eq(partnerWallets.partnerId, comm.partnerId))
+            .limit(1);
+          if (walletRows[0]) {
+            await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+          }
+        });
+        reversedCount += 1;
+      } else if (comm.status === 'credited') {
+        const revKey = `REV:${comm.id}`;
+        const existingRev = await db
+          .select({ id: walletLedger.id })
+          .from(walletLedger)
+          .where(eq(walletLedger.idempotencyKey, revKey))
+          .limit(1);
+        if (existingRev.length > 0) continue;
+
+        await db.transaction(async (tx) => {
+          const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+          const beforeAvail = wallet.availableBalance;
+          const afterAvail = beforeAvail - comm.commissionAmount;
+
+          await tx.insert(walletLedger).values({
+            id: crypto.randomUUID(),
+            walletId: wallet.id,
+            partnerId: comm.partnerId,
+            entryNumber: generateFinanceCode('LDG'),
+            transactionType: 'COMMISSION_REVERSAL',
+            direction: 'debit',
+            amount: comm.commissionAmount,
+            balanceBeforeAvailable: beforeAvail,
+            balanceAfterAvailable: afterAvail,
+            balanceBeforeReserved: wallet.reservedBalance,
+            balanceAfterReserved: wallet.reservedBalance,
+            referenceType: 'commission_reversal',
+            referenceId: comm.id,
+            idempotencyKey: revKey,
+            description: `Pembalikan penuh komisi ${comm.commissionNumber}: ${reason}`,
+            createdByUserId: actorUserId,
+            approvedByUserId: actorUserId,
+          });
+
+          await tx
+            .update(commissionRecords)
+            .set({
+              status: 'reversed',
+              refundedAmount: newRefunded,
+              decisionNotes: reason,
+              updatedAt: nowIso,
+            })
+            .where(eq(commissionRecords.id, comm.id));
+
+          await tx.insert(commissionStatusHistory).values({
+            id: crypto.randomUUID(),
+            commissionId: comm.id,
+            fromStatus: 'credited',
+            toStatus: 'reversed',
+            actorUserId,
+            reason,
+          });
+
+          if (comm.partnerTier === 'reseller') {
+            await tx
+              .update(affiliateProfiles)
+              .set({
+                totalCommissionEarned: sql`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${comm.commissionAmount})`,
+                updatedAt: nowIso,
+              })
+              .where(eq(affiliateProfiles.userId, comm.partnerUserId));
+          }
+
+          await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+        });
+        reversedCount += 1;
+      }
+
+      await writeFinancialAuditLog(db, {
+        actorUserId,
+        eventType: 'commission',
+        action: 'commission_full_return_reversed',
+        targetTable: 'commission_records',
+        targetId: comm.id,
+        amount: comm.commissionAmount,
+        currency: comm.currency,
+        details: { returnId, orderId, refundedAmount: newRefunded, reason },
+      });
+    } else {
+      // Partial return pro-rating
+      const rateBps = Number(comm.rateBpsApplied ?? OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS);
+      const newCommission = Math.round((newBase * rateBps) / 10000);
+      const delta = Math.max(0, Number(comm.commissionAmount) - newCommission);
+      const partKey = `PART_REV:${comm.id}:${returnId}`;
+
+      const existingPart = await db
+        .select({ id: walletLedger.id })
+        .from(walletLedger)
+        .where(eq(walletLedger.idempotencyKey, partKey))
+        .limit(1);
+      if (existingPart.length > 0) continue;
+
+      await db.transaction(async (tx) => {
+        if (comm.status === 'credited' && delta > 0) {
+          const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+          const beforeAvail = wallet.availableBalance;
+          const afterAvail = beforeAvail - delta;
+
+          await tx.insert(walletLedger).values({
+            id: crypto.randomUUID(),
+            walletId: wallet.id,
+            partnerId: comm.partnerId,
+            entryNumber: generateFinanceCode('LDG'),
+            transactionType: 'COMMISSION_REVERSAL',
+            direction: 'debit',
+            amount: delta,
+            balanceBeforeAvailable: beforeAvail,
+            balanceAfterAvailable: afterAvail,
+            balanceBeforeReserved: wallet.reservedBalance,
+            balanceAfterReserved: wallet.reservedBalance,
+            referenceType: 'commission_reversal',
+            referenceId: comm.id,
+            idempotencyKey: partKey,
+            description: `Penyesuaian komisi retur sebagian (${comm.commissionNumber}): -Rp ${delta.toLocaleString('id-ID')}`,
+            createdByUserId: actorUserId,
+            approvedByUserId: actorUserId,
+          });
+        }
+
+        await tx
+          .update(commissionRecords)
+          .set({
+            eligibleBaseAmount: newBase,
+            refundedAmount: newRefunded,
+            commissionAmount: newCommission,
+            decisionNotes: reason,
+            updatedAt: nowIso,
+          })
+          .where(eq(commissionRecords.id, comm.id));
+
+        await tx.insert(commissionStatusHistory).values({
+          id: crypto.randomUUID(),
+          commissionId: comm.id,
+          fromStatus: comm.status,
+          toStatus: comm.status,
+          actorUserId,
+          reason: `Penyesuaian retur sebagian (${reason}): dasar Rp ${newBase.toLocaleString('id-ID')}, komisi Rp ${newCommission.toLocaleString('id-ID')}`,
+        });
+
+        if (comm.partnerTier === 'reseller' && delta > 0) {
+          await tx
+            .update(affiliateProfiles)
+            .set({
+              totalCommissionEarned: sql`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${delta})`,
+              updatedAt: nowIso,
+            })
+            .where(eq(affiliateProfiles.userId, comm.partnerUserId));
+        }
+
+        const walletRows = await tx
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.partnerId, comm.partnerId))
+          .limit(1);
+        if (walletRows[0]) {
+          await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+        }
+      });
+
+      adjustedCount += 1;
+      await writeFinancialAuditLog(db, {
+        actorUserId,
+        eventType: 'commission',
+        action: 'commission_partial_return_adjusted',
+        targetTable: 'commission_records',
+        targetId: comm.id,
+        amount: delta,
+        currency: comm.currency,
+        details: {
+          returnId,
+          orderId,
+          previousCommissionAmount: comm.commissionAmount,
+          newCommissionAmount: newCommission,
+          newEligibleBaseAmount: newBase,
+          refundedAmount: newRefunded,
+          reason,
+        },
+      });
+    }
+  }
+
+  return { adjustedCount, reversedCount };
 }
 
 function requireFinancePermission(
@@ -1518,6 +2015,10 @@ export function registerPrompt6FinanceRoutes(app: Express) {
     async (req: AuthedRequest, res: Response) => {
       const db = getDb()!;
       const status = String(req.query.status ?? 'all').trim();
+      const customerTypeFilter = String(req.query.customerType ?? 'all').trim().toLowerCase();
+      const resellerIdFilter = String(req.query.resellerId ?? '').trim();
+      const dateFrom = String(req.query.dateFrom ?? '').trim();
+      const dateTo = String(req.query.dateTo ?? '').trim();
       const q = String(req.query.q ?? '').trim().toLowerCase();
       try {
         const rows = await db
@@ -1538,6 +2039,7 @@ export function registerPrompt6FinanceRoutes(app: Express) {
             calculationBasis: commissionRecords.calculationBasis,
             eligibleBaseAmount: commissionRecords.eligibleBaseAmount,
             excludedAmount: commissionRecords.excludedAmount,
+            refundedAmount: commissionRecords.refundedAmount,
             rateBpsApplied: commissionRecords.rateBpsApplied,
             fixedAmountApplied: commissionRecords.fixedAmountApplied,
             commissionAmount: commissionRecords.commissionAmount,
@@ -1549,29 +2051,71 @@ export function registerPrompt6FinanceRoutes(app: Express) {
             calculatedAt: commissionRecords.calculatedAt,
             approvedAt: commissionRecords.approvedAt,
             decisionNotes: commissionRecords.decisionNotes,
+            affiliateCode: commissionRecords.affiliateCode,
+            affiliateLinkId: commissionRecords.affiliateLinkId,
+            affiliateClickId: commissionRecords.affiliateClickId,
+            affiliateAttributionSource: commissionRecords.affiliateAttributionSource,
+            customerType: commissionRecords.customerType,
+            clickCreatedAt: affiliateClickEvents.createdAt,
+            clickRefererUrl: affiliateClickEvents.refererUrl,
+            clickIpHash: affiliateClickEvents.ipHash,
+            walletAvailableBalance: partnerWallets.availableBalance,
           })
           .from(commissionRecords)
           .leftJoin(partnerProfiles, eq(commissionRecords.partnerId, partnerProfiles.id))
           .leftJoin(commissionPolicies, eq(commissionRecords.policyId, commissionPolicies.id))
+          .leftJoin(affiliateClickEvents, eq(commissionRecords.affiliateClickId, affiliateClickEvents.id))
+          .leftJoin(partnerWallets, eq(commissionRecords.partnerId, partnerWallets.partnerId))
           .orderBy(desc(commissionRecords.createdAt));
 
-        const enriched = rows.map((r) => ({
-          ...r,
-          canonicalStatus: mapCommissionLifecycleStatus(r.status, {
-            isPaidOut: Boolean(r.paidAt),
-          }),
-        }));
+        const enriched = rows.map((r) => {
+          const anomalyFlags: string[] = [];
+          if ((r.walletAvailableBalance ?? 0) < 0) anomalyFlags.push('negative_wallet_balance');
+          if (!r.affiliateClickId && r.affiliateAttributionSource === 'explicit_code') {
+            anomalyFlags.push('no_click_trace');
+          }
+          if (r.excludedAmount > 0 && r.eligibleBaseAmount > 0 && r.excludedAmount > r.eligibleBaseAmount) {
+            anomalyFlags.push('high_exclusion_ratio');
+          }
+          return {
+            ...r,
+            customerType: (r.customerType ?? 'member') as 'guest' | 'member',
+            canonicalStatus: mapCommissionLifecycleStatus(r.status, {
+              isPaidOut: Boolean(r.paidAt),
+            }),
+            anomalyFlags,
+          };
+        });
 
         const filtered = enriched.filter((r) => {
           if (status !== 'all') {
-            if (status === 'Pending' || status === 'Approved' || status === 'Paid' || status === 'Reversed' || status === 'Cancelled') {
+            if (
+              status === 'Pending' ||
+              status === 'Approved' ||
+              status === 'Paid' ||
+              status === 'Reversed' ||
+              status === 'Cancelled'
+            ) {
               if (r.canonicalStatus !== status) return false;
             } else if (r.status !== status) {
               return false;
             }
           }
+          if (customerTypeFilter !== 'all' && r.customerType !== customerTypeFilter) {
+            return false;
+          }
+          if (
+            resellerIdFilter &&
+            r.partnerId !== resellerIdFilter &&
+            r.partnerUserId !== resellerIdFilter &&
+            r.affiliateCode !== resellerIdFilter
+          ) {
+            return false;
+          }
+          if (dateFrom && r.calculatedAt < dateFrom) return false;
+          if (dateTo && r.calculatedAt.slice(0, 10) > dateTo) return false;
           if (!q) return true;
-          return `${r.commissionNumber} ${r.sourceOrderNumber} ${r.partnerName ?? ''} ${r.partnerCode ?? ''} ${r.policyCode ?? ''}`
+          return `${r.commissionNumber} ${r.sourceOrderNumber} ${r.partnerName ?? ''} ${r.partnerCode ?? ''} ${r.policyCode ?? ''} ${r.affiliateCode ?? ''}`
             .toLowerCase()
             .includes(q);
         });
@@ -1581,6 +2125,143 @@ export function registerPrompt6FinanceRoutes(app: Express) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Gagal memuat daftar komisi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/commissions/:id/adjust',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '');
+      const newCommissionAmount = Math.round(Number(req.body?.newCommissionAmount ?? NaN));
+      const newEligibleBaseAmountRaw =
+        req.body?.newEligibleBaseAmount !== undefined
+          ? Math.round(Number(req.body.newEligibleBaseAmount))
+          : undefined;
+      const reason = String(req.body?.reason ?? '').trim();
+
+      if (!Number.isFinite(newCommissionAmount) || newCommissionAmount < 0) {
+        return res.status(400).json({ ok: false, message: 'Nominal komisi baru tidak valid.' });
+      }
+      if (newEligibleBaseAmountRaw !== undefined && (!Number.isFinite(newEligibleBaseAmountRaw) || newEligibleBaseAmountRaw < 0)) {
+        return res.status(400).json({ ok: false, message: 'Dasar penjualan bersih baru tidak valid.' });
+      }
+      if (reason.length < 5) {
+        return res.status(400).json({ ok: false, message: 'Alasan penyesuaian wajib diisi (minimal 5 karakter).' });
+      }
+
+      try {
+        const rows = await db
+          .select()
+          .from(commissionRecords)
+          .where(eq(commissionRecords.id, id))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Catatan komisi tidak ditemukan.' });
+        }
+        const comm = rows[0];
+        const sod = canApproveWithSeparation({
+          actorUserId: actor.id,
+          beneficiaryUserId: comm.partnerUserId,
+        });
+        if (!sod.allowed) {
+          return res.status(403).json({ ok: false, message: sod.reason });
+        }
+        if (comm.paidAt || ['paid', 'reversed', 'cancelled', 'rejected'].includes(comm.status)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Komisi berstatus "${comm.status}" atau sudah dibayar tidak dapat disesuaikan manual.`,
+          });
+        }
+        if (comm.status !== 'pending_review' && comm.status !== 'approved') {
+          return res.status(400).json({
+            ok: false,
+            message: 'Penyesuaian manual hanya berlaku untuk komisi yang belum dikreditkan (pending/approved).',
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        const prevComm = comm.commissionAmount;
+        const prevBase = comm.eligibleBaseAmount;
+        const nextBase = newEligibleBaseAmountRaw !== undefined ? newEligibleBaseAmountRaw : prevBase;
+        const delta = newCommissionAmount - prevComm;
+
+        await db.transaction(async (tx) => {
+          await tx
+            .update(commissionRecords)
+            .set({
+              commissionAmount: newCommissionAmount,
+              eligibleBaseAmount: nextBase,
+              decisionNotes: reason,
+              reviewedByUserId: actor.id,
+              reviewedAt: nowIso,
+              updatedAt: nowIso,
+            })
+            .where(eq(commissionRecords.id, comm.id));
+
+          await tx.insert(commissionStatusHistory).values({
+            id: crypto.randomUUID(),
+            commissionId: comm.id,
+            fromStatus: comm.status,
+            toStatus: comm.status,
+            actorUserId: actor.id,
+            reason: `Penyesuaian manual Finance (${prevComm} -> ${newCommissionAmount}): ${reason}`,
+          });
+
+          if (comm.partnerTier === 'reseller' && delta !== 0) {
+            await tx
+              .update(affiliateProfiles)
+              .set({
+                totalCommissionEarned: sql`MAX(0, ${affiliateProfiles.totalCommissionEarned} + ${delta})`,
+                updatedAt: nowIso,
+              })
+              .where(eq(affiliateProfiles.userId, comm.partnerUserId));
+          }
+
+          const walletRows = await tx
+            .select()
+            .from(partnerWallets)
+            .where(eq(partnerWallets.partnerId, comm.partnerId))
+            .limit(1);
+          if (walletRows[0]) {
+            await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+          }
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'commission',
+          action: 'commission_manually_adjusted',
+          targetTable: 'commission_records',
+          targetId: comm.id,
+          amount: newCommissionAmount,
+          currency: comm.currency,
+          details: {
+            commissionNumber: comm.commissionNumber,
+            previousCommissionAmount: prevComm,
+            newCommissionAmount,
+            previousEligibleBaseAmount: prevBase,
+            newEligibleBaseAmount: nextBase,
+            reason,
+          },
+        });
+
+        return res.json({
+          ok: true,
+          commissionAmount: newCommissionAmount,
+          eligibleBaseAmount: nextBase,
+          message: `Komisi ${comm.commissionNumber} disesuaikan menjadi Rp ${newCommissionAmount.toLocaleString('id-ID')}.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menyesuaikan komisi.',
         });
       }
     }
@@ -3290,6 +3971,70 @@ export function registerPrompt6FinanceRoutes(app: Express) {
           ok: false,
           message:
             err instanceof Error ? err.message : 'Gagal memperbarui tarif default affiliate.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/enterprise/finance/attribution-settings',
+    requireFinancePermission('commissions', 'view'),
+    async (_req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      try {
+        const settings = await getAffiliateAttributionSettings(db);
+        return res.json({ ok: true, settings });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Gagal memuat pengaturan atribusi affiliate.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/enterprise/finance/attribution-settings',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('commissions', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      try {
+        const prev = await getAffiliateAttributionSettings(db);
+        const saved = await saveAffiliateAttributionSettings(
+          db,
+          {
+            model: req.body?.model,
+            cookieTtlDays: req.body?.cookieTtlDays,
+            repeatPurchaseRule: req.body?.repeatPurchaseRule,
+            expiredReferralHandling: req.body?.expiredReferralHandling,
+            autoApproveOnDelivery: req.body?.autoApproveOnDelivery,
+          },
+          actor.id
+        );
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'policy',
+          action: 'affiliate_attribution_policy_updated',
+          targetTable: 'system_settings',
+          targetId: 'affiliate.attribution_policy',
+          details: { previous: prev, updated: saved },
+        });
+
+        return res.json({
+          ok: true,
+          settings: saved,
+          message: 'Kebijakan atribusi affiliate berhasil diperbarui.',
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Gagal menyimpan pengaturan atribusi affiliate.',
         });
       }
     }

@@ -45,6 +45,86 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [trackedOrder, setTrackedOrder] = useState<OrderRecord | null>(null);
+  const [payRefInput, setPayRefInput] = useState('');
+  const [payRefSubmitting, setPayRefSubmitting] = useState(false);
+  const [payRefFeedback, setPayRefFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleSubmitPaymentReference = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trackedOrder) return;
+    setPayRefFeedback(null);
+    const cleanRef = payRefInput.trim();
+    if (cleanRef.length < 3) {
+      setPayRefFeedback({
+        type: 'error',
+        text: bi(
+          'Masukkan kode atau referensi bukti transfer minimal 3 karakter.',
+          'Please enter a payment reference of at least 3 characters.'
+        ),
+      });
+      return;
+    }
+
+    setPayRefSubmitting(true);
+    try {
+      const res = await apiFetch('/api/orders/track/payment-reference', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          orderNumber: trackedOrder.orderNumber,
+          contact: contact.trim(),
+          paymentReference: cleanRef,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setPayRefFeedback({
+          type: 'error',
+          text:
+            json.message ??
+            bi('Gagal mengirim referensi pembayaran.', 'Unable to submit payment reference.'),
+        });
+        return;
+      }
+
+      setTrackedOrder((prev) =>
+        prev && prev.payment
+          ? {
+              ...prev,
+              payment: {
+                ...prev.payment,
+                paymentReference: json.paymentReference || cleanRef,
+                paymentStatus: json.paymentStatus || 'pending_verification',
+              },
+            }
+          : prev
+      );
+      setPayRefFeedback({
+        type: 'success',
+        text:
+          json.message ??
+          bi(
+            'Referensi pembayaran berhasil dikirim dan menunggu verifikasi Finance.',
+            'Payment reference submitted and awaiting Finance verification.'
+          ),
+      });
+      setPayRefInput('');
+    } catch {
+      setPayRefFeedback({
+        type: 'error',
+        text: bi(
+          'Gangguan jaringan saat mengirim referensi pembayaran.',
+          'Network error submitting payment reference.'
+        ),
+      });
+    } finally {
+      setPayRefSubmitting(false);
+    }
+  };
 
   const handleTrackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,6 +176,8 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
         return;
       }
       setTrackedOrder(json.order);
+      setPayRefFeedback(null);
+      setPayRefInput(json.order.payment?.paymentReference || '');
     } catch {
       setErrorMsg(
         bi(
@@ -405,7 +487,7 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
 
               {/* Payment & Quick Summary Row */}
               <div className="grid gap-4 sm:grid-cols-2 text-xs">
-                <div className="min-w-0 rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3.5 space-y-1">
+                <div className="min-w-0 rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3.5 space-y-2">
                   <p className="font-semibold text-[#17211B]">
                     {bi('Ringkasan Pembayaran', 'Payment Summary')}
                   </p>
@@ -415,6 +497,60 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                   <p className="font-bold tabular-nums text-sm text-[#28643B]">
                     {formatCurrencyAmount(trackedOrder.totalAmount, trackedOrder.currency)}
                   </p>
+                  {trackedOrder.payment?.paymentReference ? (
+                    <p className="text-[11px] text-[#5A695E]">
+                      {bi('Ref Pembayaran:', 'Payment Ref:')}{' '}
+                      <span className="font-mono font-semibold text-[#17211B]">
+                        {trackedOrder.payment.paymentReference}
+                      </span>
+                    </p>
+                  ) : null}
+                  {trackedOrder.orderStatus !== 'cancelled' &&
+                  trackedOrder.payment &&
+                  trackedOrder.payment.paymentStatus !== 'paid' &&
+                  trackedOrder.payment.paymentMethod !== 'cod' ? (
+                    <form onSubmit={handleSubmitPaymentReference} className="pt-2 border-t border-[#DCE8D0] space-y-2">
+                      <label
+                        htmlFor="track-payment-reference"
+                        className="block text-[11px] font-semibold text-[#17211B]"
+                      >
+                        {bi(
+                          'Kirim Bukti / Referensi Transfer Pembayaran',
+                          'Submit Transfer / Payment Reference'
+                        )}
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          id="track-payment-reference"
+                          type="text"
+                          value={payRefInput}
+                          onChange={(e) => setPayRefInput(e.target.value)}
+                          placeholder={bi('Misal: TRF-BCA-998877', 'e.g. TRF-BCA-998877')}
+                          className="h-9 flex-1 min-w-[160px] rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 font-mono text-xs text-[#17211B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="primary"
+                          disabled={payRefSubmitting}
+                        >
+                          {payRefSubmitting
+                            ? bi('Mengirim...', 'Submitting...')
+                            : bi('Kirim Bukti', 'Submit Ref')}
+                        </Button>
+                      </div>
+                      {payRefFeedback ? (
+                        <p
+                          role={payRefFeedback.type === 'error' ? 'alert' : 'status'}
+                          className={`text-[11px] font-medium ${
+                            payRefFeedback.type === 'success' ? 'text-[#28643B]' : 'text-[#9F303F]'
+                          }`}
+                        >
+                          {payRefFeedback.text}
+                        </p>
+                      ) : null}
+                    </form>
+                  ) : null}
                 </div>
 
                 {trackedOrder.statusHistory && trackedOrder.statusHistory.length > 0 ? (

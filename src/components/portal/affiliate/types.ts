@@ -9,6 +9,11 @@ export interface AffiliateProfileSummary {
   totalAttributedSales: number;
   totalCommissionEarned: number;
   availableForPayout: number;
+  pendingCommissionBalance?: number;
+  approvedCommissionBalance?: number;
+  paidCommissionBalance?: number;
+  guestOrdersCount?: number;
+  memberOrdersCount?: number;
   totalPaidOut: number;
   committedPayouts: number;
   defaultChannel: string | null;
@@ -47,7 +52,9 @@ export interface AffiliateOrderItem {
   id: string;
   orderNumber: string;
   orderStatus: string;
+  fulfillmentStatus?: string | null;
   paymentStatus: string;
+  customerType?: 'guest' | 'member';
   subtotalAmount: number;
   totalAmount: number;
   affiliateCode: string | null;
@@ -65,8 +72,10 @@ export interface AffiliateCommissionItem {
   id: string;
   commissionNumber: string;
   sourceOrderNumber: string;
+  customerType?: 'guest' | 'member';
   eligibleBaseAmount: number;
   excludedAmount?: number | null;
+  refundedAmount?: number | null;
   rateBpsApplied?: number | null;
   calculationBasis?: string | null;
   breakdownJson?: string | null;

@@ -513,7 +513,7 @@ export function EnterpriseAdminPage({
     <div className="min-h-screen flex bg-[#FAFFF4] text-[#17211B]">
       {/* Fixed Desktop Sidebar */}
       <aside
-        className={`hidden lg:block shrink-0 transition-all duration-200 no-print ${
+        className={`hidden lg:block shrink-0 bg-[#28643B] transition-all duration-200 no-print ${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
         }`}
       >

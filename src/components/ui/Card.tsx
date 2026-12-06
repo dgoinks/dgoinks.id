@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 
-interface CardProps {
+interface CardProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
   className?: string;
   padding?: 'none' | 'sm' | 'md' | 'lg';
@@ -27,9 +27,11 @@ export function Card({
   className = '',
   padding = 'md',
   surface = 'white',
+  ...rest
 }: CardProps) {
   return (
     <div
+      {...rest}
       className={`rounded-[20px] border shadow-[0_2px_10px_rgba(40,100,59,0.04)] ${SURFACE_MAP[surface]} ${PADDING_MAP[padding]} ${className}`}
     >
       {children}

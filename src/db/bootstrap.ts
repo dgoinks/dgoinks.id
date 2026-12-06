@@ -908,6 +908,21 @@ export async function bootstrapTursoDatabase(options?: {
       });
     }
 
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+            VALUES (?, 'finance', 'affiliate.attribution_policy', ?, 0)`,
+      args: [
+        'set_affiliate_attribution_policy',
+        JSON.stringify({
+          model: 'last_click',
+          cookieTtlDays: 30,
+          repeatPurchaseRule: 'use_active_referral',
+          expiredReferralHandling: 'ignore',
+          autoApproveOnDelivery: true,
+        }),
+      ],
+    });
+
     const tablesAfterRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
     );
