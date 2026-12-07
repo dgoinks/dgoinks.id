@@ -814,8 +814,8 @@ export function CustomerAccountHubView({
               <p className="font-bold text-[#174B3D]">{bi('Kemitraan Resmi DGOINKS', 'Official Partnerships')}</p>
               <p className="text-[#68716B]">
                 {bi(
-                  'Pelanggan aktif dapat mengajukan menjadi Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier lewat menu Kemitraan Saya.',
-                  'Active members can apply for Affiliate Reseller, DGOINKS Hub, Distributor, or Supplier under My Partnerships.'
+                  'Pelanggan aktif dapat mengajukan menjadi Affiliate Reseller, DGOINKS Hub, atau Supplier lewat menu Kemitraan Saya.',
+                  'Active members can apply for Affiliate Reseller, DGOINKS Hub, or Supplier under My Partnerships.'
                 )}
               </p>
             </div>

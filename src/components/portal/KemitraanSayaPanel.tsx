@@ -156,22 +156,6 @@ const TIER_CARDS: Array<{
     ],
   },
   {
-    code: 'distributor',
-    Icon: Truck,
-    feeLabelId: 'Gratis Pendaftaran · Verifikasi Kapasitas Wilayah',
-    feeLabelEn: 'Free Registration · Regional Capacity Verification',
-    highlightsId: [
-      'Koordinasi gudang wilayah provinsi/kabupaten & pasokan grosir',
-      'Pengisian ulang stok DGOINKS Hub dan jaringan mitra daerah',
-      'Akses penuh pelaporan & manajemen pemenuhan regional',
-    ],
-    highlightsEn: [
-      'Provincial/regional warehouse coordination & bulk replenishment',
-      'Supplies DGOINKS Hubs and regional partner inventory',
-      'Full regional reporting & fulfillment queue management',
-    ],
-  },
-  {
     code: 'supplier',
     Icon: Building2,
     feeLabelId: 'Gratis Pendaftaran · Kurasi Halal & Thoyyib',
@@ -641,8 +625,8 @@ export function KemitraanSayaPanel({
             </h2>
             <p className="mt-1 max-w-2xl text-xs sm:text-sm text-[#5A695E]">
               {bi(
-                'Ajukan peran Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier menggunakan akun dan ID Anggota yang sama. Peran baru aktif setelah verifikasi & persetujuan administrator.',
-                'Apply for Affiliate Reseller, DGOINKS Hub, Distributor, or Supplier under your single account and Member ID. Roles activate upon administrative approval.'
+                'Ajukan peran Affiliate Reseller, DGOINKS Hub, atau Supplier menggunakan akun dan ID Anggota yang sama. Peran baru aktif setelah verifikasi & persetujuan administrator.',
+                'Apply for Affiliate Reseller, DGOINKS Hub, or Supplier under your single account and Member ID. Roles activate upon administrative approval.'
               )}
             </p>
           </div>

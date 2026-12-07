@@ -145,11 +145,11 @@ var ROLE_ARCHITECTURE = [
   },
   {
     code: "distributor",
-    label: "Distributor",
-    tierGroup: "Partner Network",
+    label: "Legacy Distributor (Inactive)",
+    tierGroup: "Legacy Records",
     publiclyRegistrable: false,
     requiresAdminApproval: true,
-    summary: "Regional distribution partner managing larger regional supply and hub replenishment."
+    summary: "Historical regional distributor record preserved read-only for audit continuity. Not an active operational role."
   },
   {
     code: "supplier",
@@ -157,7 +157,7 @@ var ROLE_ARCHITECTURE = [
     tierGroup: "Partner Network",
     publiclyRegistrable: false,
     requiresAdminApproval: true,
-    summary: "Verified producer or ingredient/finished-goods supplier submitting natural products for DGOINKS curation and procurement."
+    summary: "Verified producer or ingredient/finished-goods supplier submitting natural products for PT AINK JAYA SEJAHTERA central procurement."
   },
   {
     code: "strategic_partner",
@@ -288,35 +288,16 @@ var PARTNERSHIP_TIERS = [
     approvalRule: "Subject to administrative review, verification, and Hub activation."
   },
   {
-    code: "distributor",
-    title: "Distributor",
-    subtitle: "Regional Supply Network",
-    operationalRole: "Provincial/regional supply & hub replenishment",
-    accentColor: "blue",
-    description: "Established regional distribution partners responsible for broader territory supply, warehousing, logistics coordination, and supporting multiple DGOINKS Hubs.",
-    responsibilities: [
-      "Coordinate regional warehousing and reliable distribution to DGOINKS Hubs.",
-      "Uphold consistent supply continuity and quality preservation across transit.",
-      "Collaborate with PT AINK JAYA SEJAHTERA on sustainable regional market development."
-    ],
-    requirements: [
-      "Registered commercial entity or established regional distribution operation.",
-      "Structured warehousing and regional logistics capability.",
-      "Compliance with PT AINK JAYA SEJAHTERA quality and administrative standards."
-    ],
-    approvalRule: "Requires formal business review and administrative approval."
-  },
-  {
     code: "supplier",
     title: "Supplier",
     subtitle: "Natural Ingredients & Finished Goods Producer",
-    operationalRole: "Upstream supply & curated product proposals",
+    operationalRole: "Upstream supply to Central Company & curated product proposals",
     accentColor: "purple",
-    description: "Verified producers and suppliers providing natural raw ingredients or halal-compliant finished products for curation by PT AINK JAYA SEJAHTERA.",
+    description: "Verified producers and suppliers providing natural raw ingredients or halal-compliant finished products for curation and central procurement by PT AINK JAYA SEJAHTERA.",
     responsibilities: [
       "Supply natural, halal, and thoyyib ingredients or finished products meeting DGOINKS quality specs.",
       "Submit complete product proposals, HPP structures, and certificates for administrative review.",
-      "Fulfill approved purchase orders with consistent batch traceability."
+      "Fulfill approved central purchase orders with consistent batch traceability."
     ],
     requirements: [
       "Verifiable producer, UMKM, cooperative, or corporate supplier profile.",
@@ -1111,10 +1092,10 @@ var ENTERPRISE_MODULE_DEFINITIONS = [
   },
   {
     key: "distributors",
-    label: "Distributors",
+    label: "Legacy Distributors (Archive)",
     group: "GENERAL MANAGEMENT",
-    description: "Regional distributor profiles, linked hubs, warehouses, and order volume.",
-    actions: ["view", "update", "manage"]
+    description: "Read-only historical distributor records preserved for administrative audit (role retired).",
+    actions: ["view"]
   },
   {
     key: "hubs",
@@ -1169,7 +1150,7 @@ var ENTERPRISE_MODULE_DEFINITIONS = [
     key: "warehouses",
     label: "Warehouses",
     group: "PRODUCT & OPERATIONS",
-    description: "Main, distributor, and DGOINKS Hub warehouse registry and operators.",
+    description: "Main and DGOINKS Hub warehouse registry and operators (plus read-only legacy warehouse records).",
     actions: ["view", "create", "update", "manage"]
   },
   {
@@ -2652,6 +2633,16 @@ var orders = sqliteTable("orders", {
   customerType: text("customer_type"),
   // guest | member
   affiliateAttributedAt: text("affiliate_attributed_at"),
+  fulfillmentMethod: text("fulfillment_method"),
+  // PICKUP | DELIVERY
+  pickupReadyAt: text("pickup_ready_at"),
+  pickedUpAt: text("picked_up_at"),
+  deliveryCourier: text("delivery_courier"),
+  deliveryTrackingNumber: text("delivery_tracking_number"),
+  shippedAt: text("shipped_at"),
+  deliveredAt: text("delivered_at"),
+  refundStatus: text("refund_status"),
+  refundedAt: text("refunded_at"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
 });
@@ -3782,6 +3773,13 @@ var hubProfiles = sqliteTable(
     documentsJson: text("documents_json"),
     operatingHoursJson: text("operating_hours_json"),
     pickupEnabled: integer("pickup_enabled", { mode: "boolean" }).notNull().default(true),
+    deliveryEnabled: integer("delivery_enabled", { mode: "boolean" }).notNull().default(true),
+    deliveryCoverageAreasJson: text("delivery_coverage_areas_json"),
+    deliveryTariffMode: text("delivery_tariff_mode").notNull().default("unconfigured"),
+    // unconfigured | free | flat
+    deliveryFlatFeeAmount: integer("delivery_flat_fee_amount"),
+    maxDailyOrders: integer("max_daily_orders"),
+    maxStockCapacityUnits: integer("max_stock_capacity_units"),
     dropshipEnabled: integer("dropship_enabled", { mode: "boolean" }).notNull().default(true),
     posEnabled: integer("pos_enabled", { mode: "boolean" }).notNull().default(true),
     resellerStockSaleEnabled: integer("reseller_stock_sale_enabled", { mode: "boolean" }).notNull().default(true),
@@ -3814,6 +3812,8 @@ var hubStockExtensions = sqliteTable(
     variantKey: text("variant_key").notNull().default("__BASE__"),
     quantityUnsellable: integer("quantity_unsellable").notNull().default(0),
     minStockThreshold: integer("min_stock_threshold").notNull().default(5),
+    batchCode: text("batch_code"),
+    expiryDate: text("expiry_date"),
     updatedByUserId: text("updated_by_user_id").references(() => users.id, {
       onDelete: "set null"
     }),
@@ -3895,13 +3895,15 @@ var hubProcurementOrders = sqliteTable(
       onDelete: "set null"
     }),
     sourceLabelSnapshot: text("source_label_snapshot").notNull(),
-    status: text("status").notNull().default("submitted"),
-    // draft | submitted | approved | payment_verified | dispatched | partially_received | received | cancelled | rejected
+    status: text("status").notNull().default("SUBMITTED"),
+    // DRAFT | SUBMITTED | UNDER_REVIEW | REVISION_REQUIRED | APPROVED | PAYMENT_PENDING | PAYMENT_VERIFIED | PROCESSING | READY_TO_SHIP | SHIPPED | PARTIALLY_RECEIVED | RECEIVED | COMPLETED | REJECTED | CANCELLED
     adminApprovalRequired: integer("admin_approval_required", { mode: "boolean" }).notNull().default(true),
     approvedByUserId: text("approved_by_user_id").references(() => users.id, {
       onDelete: "set null"
     }),
     approvedAt: text("approved_at"),
+    underReviewAt: text("under_review_at"),
+    revisionNotes: text("revision_notes"),
     paymentMethod: text("payment_method").notNull().default("bank_transfer"),
     paymentTerms: text("payment_terms").notNull().default("prepaid"),
     paymentStatus: text("payment_status").notNull().default("UNPAID"),
@@ -3911,6 +3913,12 @@ var hubProcurementOrders = sqliteTable(
     courierName: text("courier_name"),
     trackingNumber: text("tracking_number"),
     dispatchedAt: text("dispatched_at"),
+    shippedQtyTotal: integer("shipped_qty_total").notNull().default(0),
+    receivedQtyTotal: integer("received_qty_total").notNull().default(0),
+    completedAt: text("completed_at"),
+    centralStockReserved: integer("central_stock_reserved", { mode: "boolean" }).notNull().default(false),
+    companyOverrideApproved: integer("company_override_approved", { mode: "boolean" }).notNull().default(false),
+    approvedOverrideReason: text("approved_override_reason"),
     subtotalAmount: integer("subtotal_amount").notNull().default(0),
     shippingCostAmount: integer("shipping_cost_amount").notNull().default(0),
     totalAmount: integer("total_amount").notNull().default(0),
@@ -3937,7 +3945,10 @@ var hubProcurementItems = sqliteTable(
     skuSnapshot: text("sku_snapshot"),
     unitPriceSnapshot: integer("unit_price_snapshot").notNull(),
     quantityOrdered: integer("quantity_ordered").notNull(),
+    quantityShipped: integer("quantity_shipped").notNull().default(0),
     quantityReceived: integer("quantity_received").notNull().default(0),
+    batchCode: text("batch_code"),
+    expiryDate: text("expiry_date"),
     lineTotalAmount: integer("line_total_amount").notNull()
   },
   (table) => [index("hub_proc_items_po_idx").on(table.procurementOrderId)]
@@ -4952,6 +4963,11 @@ async function bootstrapTursoDatabase(options) {
         ]
       });
     }
+    await client.execute(
+      `UPDATE roles
+       SET is_public_registrable = 0
+       WHERE code IN ('distributor', 'strategic_partner') AND is_public_registrable != 0`
+    );
     for (const perm of BASELINE_PERMISSIONS) {
       await client.execute({
         sql: `INSERT OR IGNORE INTO permissions (id, code, description) VALUES (?, ?, ?)`,
@@ -5597,11 +5613,7 @@ var ROLE_CAPABILITIES = {
   reporting_officer: /* @__PURE__ */ new Set([
     "operations.dashboard.read"
   ]),
-  distributor: /* @__PURE__ */ new Set([
-    "operations.dashboard.read",
-    "transfers.manage",
-    "fulfillments.manage"
-  ]),
+  distributor: /* @__PURE__ */ new Set([]),
   dgoinks_hub: /* @__PURE__ */ new Set([
     "operations.dashboard.read",
     "fulfillments.manage"
@@ -5834,7 +5846,6 @@ var AFFILIATE_RESELLER_AGREEMENT_VERSION = "2026.1";
 var ACTIVE_PARTNERSHIP_TIERS = [
   "reseller",
   "dgoinks_hub",
-  "distributor",
   "supplier"
 ];
 function isActivePartnershipTier(tier) {
@@ -5947,7 +5958,6 @@ function resolveUserAvailableWorkspaces(params) {
   const labelMap = {
     reseller: { id: "Dashboard Affiliate Reseller", en: "Affiliate Reseller Dashboard" },
     dgoinks_hub: { id: "Dashboard DGOINKS Hub", en: "DGOINKS Hub Dashboard" },
-    distributor: { id: "Dashboard Distributor", en: "Distributor Dashboard" },
     supplier: { id: "Dashboard Supplier", en: "Supplier Dashboard" }
   };
   for (const m of params.partnerTierMemberships ?? []) {
@@ -8729,6 +8739,9 @@ function registerEnterpriseAdminRoutes(app) {
           createdAt: o.createdAt
         }));
         const approvedPartners = partnerRows.filter((p) => p.verificationStatus === "approved");
+        const activeOnlyPartners = approvedPartners.filter(
+          (p) => ["reseller", "dgoinks_hub", "supplier"].includes(p.partnerTier)
+        );
         const pendingOrdersCount = allOrders.filter(
           (o) => ["pending", "awaiting_payment", "pending_payment", "payment_pending_verification"].includes(
             o.orderStatus
@@ -8741,10 +8754,11 @@ function registerEnterpriseAdminRoutes(app) {
             totalUsers: userRoleRows.length,
             activeUsers: userRoleRows.filter((u) => u.accountStatus === "active").length,
             registeredMembers: userRoleRows.filter((u) => u.roleCode === "customer_member").length,
-            activePartners: approvedPartners.length,
-            distributorsCount: approvedPartners.filter((p) => p.partnerTier === "distributor").length,
-            hubsCount: approvedPartners.filter((p) => p.partnerTier === "dgoinks_hub").length,
-            resellersCount: approvedPartners.filter((p) => p.partnerTier === "reseller").length,
+            activePartners: activeOnlyPartners.length,
+            distributorsCount: 0,
+            historicalDistributorsCount: approvedPartners.filter((p) => p.partnerTier === "distributor").length,
+            hubsCount: activeOnlyPartners.filter((p) => p.partnerTier === "dgoinks_hub").length,
+            resellersCount: activeOnlyPartners.filter((p) => p.partnerTier === "reseller").length,
             totalProducts: productRows.length,
             activeProducts: productRows.filter((p) => p.status === "active").length,
             totalOrders: allOrders.length,
@@ -9013,6 +9027,13 @@ function registerEnterpriseAdminRoutes(app) {
         });
         if (!check.allowed) {
           return res.status(403).json({ ok: false, message: check.reason });
+        }
+        const retiredRoles = /* @__PURE__ */ new Set(["distributor", "strategic_partner"]);
+        if (nextRoleCode && retiredRoles.has(nextRoleCode) || secondaryRoleCodes && secondaryRoleCodes.some((r) => retiredRoles.has(r))) {
+          return res.status(400).json({
+            ok: false,
+            message: "Role Distributor dan Strategic Partner sudah dinonaktifkan dan tidak dapat ditetapkan sebagai role aktif."
+          });
         }
         if (secondaryRoleCodes && actor.roleCode !== "super_admin" && secondaryRoleCodes.some((r) => r === "admin" || r === "super_admin")) {
           return res.status(403).json({
@@ -9688,7 +9709,7 @@ function registerEnterpriseAdminRoutes(app) {
         if (applicationStatusFilter !== "all" && String(p.applicationStatus ?? "").toLowerCase() !== applicationStatusFilter) {
           return false;
         }
-        if (paymentStatusFilter !== "all" && String(p.packagePaymentStatus ?? "").toUpperCase() !== paymentStatusFilter) {
+        if (paymentStatusFilter !== "ALL" && String(p.packagePaymentStatus ?? "").toUpperCase() !== paymentStatusFilter) {
           return false;
         }
         if (dateFrom && p.registeredAt < dateFrom) return false;
@@ -9705,7 +9726,16 @@ function registerEnterpriseAdminRoutes(app) {
           companyOrStoreName: app2?.companyOrStoreName ?? null
         };
       });
-      return res.json({ ok: true, items: filtered, statusHistory });
+      return res.json({
+        ok: true,
+        isHistorical: tierCode === "distributor",
+        readOnly: tierCode === "distributor",
+        archiveNotice: tierCode === "distributor" ? "Distributor tidak lagi menjadi role operasional aktif DGOINKS. Data historis dipertahankan secara read-only untuk audit administratif." : void 0,
+        items: filtered.map(
+          (item) => tierCode === "distributor" ? { ...item, isHistorical: true, readOnly: true } : item
+        ),
+        statusHistory
+      });
     } catch (err) {
       return res.status(500).json({
         ok: false,
@@ -14612,7 +14642,7 @@ function registerUnifiedPartnershipRoutes(app) {
       if (!isActivePartnershipTier(tier)) {
         return res.status(400).json({
           ok: false,
-          message: "Kategori kemitraan harus salah satu dari: Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier."
+          message: "Kategori kemitraan harus salah satu dari: Affiliate Reseller, DGOINKS Hub, atau Supplier."
         });
       }
       const applicantName = String(req.body?.applicantName ?? user.fullName).trim();
@@ -16916,18 +16946,18 @@ var HUB_MENU_KEYS = [
   "hub_profile",
   "member_card",
   "catalog",
-  "inventory",
-  "goods_receiving",
   "stock_procurement",
+  "purchase_order_history",
+  "goods_receiving",
+  "inventory",
   "stock_movements",
+  "stock_opname",
   "incoming_orders",
-  "dropship_orders",
   "pickup_point",
+  "delivery_orders",
   "pos",
   "transactions",
-  "shipping",
   "customers",
-  "resellers_served",
   "reports",
   "notifications",
   "help_center"
@@ -16938,18 +16968,18 @@ function buildDefaultHubPermissions(overrides) {
     hub_profile: true,
     member_card: true,
     catalog: true,
-    inventory: true,
-    goods_receiving: true,
     stock_procurement: true,
+    purchase_order_history: true,
+    goods_receiving: true,
+    inventory: true,
     stock_movements: true,
+    stock_opname: true,
     incoming_orders: true,
-    dropship_orders: true,
     pickup_point: true,
+    delivery_orders: true,
     pos: true,
     transactions: true,
-    shipping: true,
     customers: true,
-    resellers_served: true,
     reports: true,
     notifications: true,
     help_center: true
@@ -16970,6 +17000,12 @@ function parseHubPermissions(rawJson) {
     for (const key of HUB_MENU_KEYS) {
       if (typeof parsed[key] === "boolean") {
         normalized[key] = parsed[key];
+      }
+    }
+    if (normalized.delivery_orders === void 0) {
+      if (typeof parsed.shipping === "boolean") normalized.delivery_orders = parsed.shipping;
+      else if (typeof parsed.dropship_orders === "boolean") {
+        normalized.delivery_orders = parsed.dropship_orders;
       }
     }
     return buildDefaultHubPermissions(normalized);
@@ -17333,6 +17369,193 @@ function computeHubOperationalReport(params) {
     grossProfitAmount,
     approvedCommissionTotal,
     cogsBasisAvailable
+  };
+}
+var HUB_PROCUREMENT_STATUSES = [
+  "DRAFT",
+  "SUBMITTED",
+  "UNDER_REVIEW",
+  "REVISION_REQUIRED",
+  "APPROVED",
+  "PAYMENT_PENDING",
+  "PAYMENT_VERIFIED",
+  "PROCESSING",
+  "READY_TO_SHIP",
+  "SHIPPED",
+  "PARTIALLY_RECEIVED",
+  "RECEIVED",
+  "COMPLETED",
+  "REJECTED",
+  "CANCELLED"
+];
+function normalizeHubProcurementStatus(raw) {
+  const s = String(raw ?? "SUBMITTED").trim().toUpperCase();
+  if (s === "DISPATCHED") return "SHIPPED";
+  if (HUB_PROCUREMENT_STATUSES.includes(s)) {
+    return s;
+  }
+  return "SUBMITTED";
+}
+function canTransitionHubProcurementStatus(fromRaw, toRaw) {
+  const from = normalizeHubProcurementStatus(fromRaw);
+  const to = normalizeHubProcurementStatus(toRaw);
+  if (from === to) return true;
+  switch (from) {
+    case "DRAFT":
+      return ["SUBMITTED", "CANCELLED"].includes(to);
+    case "SUBMITTED":
+      return [
+        "UNDER_REVIEW",
+        "REVISION_REQUIRED",
+        "APPROVED",
+        "PAYMENT_PENDING",
+        "PAYMENT_VERIFIED",
+        "REJECTED",
+        "CANCELLED"
+      ].includes(to);
+    case "UNDER_REVIEW":
+      return [
+        "REVISION_REQUIRED",
+        "APPROVED",
+        "PAYMENT_PENDING",
+        "PAYMENT_VERIFIED",
+        "REJECTED",
+        "CANCELLED"
+      ].includes(to);
+    case "REVISION_REQUIRED":
+      return ["SUBMITTED", "CANCELLED", "REJECTED"].includes(to);
+    case "APPROVED":
+      return [
+        "PAYMENT_PENDING",
+        "PAYMENT_VERIFIED",
+        "PROCESSING",
+        "READY_TO_SHIP",
+        "SHIPPED",
+        "REJECTED",
+        "CANCELLED"
+      ].includes(to);
+    case "PAYMENT_PENDING":
+      return ["PAYMENT_VERIFIED", "REJECTED", "CANCELLED"].includes(to);
+    case "PAYMENT_VERIFIED":
+      return ["PROCESSING", "READY_TO_SHIP", "SHIPPED", "REJECTED", "CANCELLED"].includes(to);
+    case "PROCESSING":
+      return ["READY_TO_SHIP", "SHIPPED", "CANCELLED"].includes(to);
+    case "READY_TO_SHIP":
+      return ["SHIPPED", "CANCELLED"].includes(to);
+    case "SHIPPED":
+      return ["PARTIALLY_RECEIVED", "RECEIVED", "COMPLETED"].includes(to);
+    case "PARTIALLY_RECEIVED":
+      return ["RECEIVED", "COMPLETED"].includes(to);
+    case "RECEIVED":
+      return ["COMPLETED"].includes(to);
+    case "COMPLETED":
+    case "REJECTED":
+    case "CANCELLED":
+      return false;
+  }
+}
+function validateProcurementDispatchQuantities(items, requestedDispatchMap) {
+  const lines = [];
+  for (const it of items) {
+    const raw = requestedDispatchMap && requestedDispatchMap[it.id] !== void 0 ? requestedDispatchMap[it.id] : it.quantityOrdered;
+    const qty = Math.floor(Number(raw));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return {
+        valid: false,
+        message: `Jumlah kirim untuk "${it.productNameSnapshot}" harus lebih dari 0.`,
+        lines: []
+      };
+    }
+    if (qty > it.quantityOrdered) {
+      return {
+        valid: false,
+        message: `Jumlah kirim (${qty}) untuk "${it.productNameSnapshot}" tidak boleh melebihi jumlah dipesan (${it.quantityOrdered}).`,
+        lines: []
+      };
+    }
+    lines.push({ id: it.id, dispatchQty: qty });
+  }
+  return { valid: true, lines };
+}
+function parseHubDeliveryCoverageAreas(rawJson, fallbackArea) {
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.map((v) => String(v ?? "").trim()).filter(Boolean);
+        if (cleaned.length > 0) return cleaned;
+      }
+    } catch {
+    }
+  }
+  if (fallbackArea && fallbackArea.trim()) {
+    return fallbackArea.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+function resolveHubDeliveryTariff(params) {
+  const rawMode = String(params.tariffMode ?? "unconfigured").toLowerCase();
+  const mode = rawMode === "free" || rawMode === "flat" ? rawMode : "unconfigured";
+  if (!params.deliveryEnabled) {
+    return {
+      allowed: false,
+      mode,
+      shippingFeeAmount: 0,
+      coverageMatched: false,
+      reason: "Layanan pengiriman dari Hub ini sedang dinonaktifkan oleh Administrator."
+    };
+  }
+  let coverageMatched = true;
+  if (params.coverageAreas.length > 0 && (params.customerCity || params.customerDistrict || params.customerProvince)) {
+    const haystack = [params.customerDistrict, params.customerCity, params.customerProvince].filter(Boolean).join(" ").toLowerCase();
+    coverageMatched = params.coverageAreas.some((area) => {
+      const needle = area.trim().toLowerCase();
+      if (!needle) return false;
+      const tokens = needle.split(/[\s&-]+/).filter((t) => t.length >= 3);
+      return haystack.includes(needle) || tokens.some((t) => haystack.includes(t));
+    });
+    if (!coverageMatched) {
+      return {
+        allowed: false,
+        mode,
+        shippingFeeAmount: 0,
+        coverageMatched: false,
+        reason: `Alamat tujuan belum masuk area jangkauan pengiriman Hub (${params.coverageAreas.join(", ")}). Silakan pilih Hub lain atau metode Ambil di Hub.`
+      };
+    }
+  }
+  if (mode === "unconfigured") {
+    return {
+      allowed: false,
+      mode,
+      shippingFeeAmount: 0,
+      coverageMatched,
+      reason: "Tarif pengiriman untuk Hub ini belum ditetapkan Administrator. Silakan pilih Ambil di Hub (Pickup) atau Hub lain yang memiliki tarif pengiriman."
+    };
+  }
+  if (mode === "free") {
+    return {
+      allowed: true,
+      mode,
+      shippingFeeAmount: 0,
+      coverageMatched
+    };
+  }
+  const fee = Math.round(Number(params.flatFeeAmount ?? -1));
+  if (!Number.isFinite(fee) || fee < 0) {
+    return {
+      allowed: false,
+      mode: "unconfigured",
+      shippingFeeAmount: 0,
+      coverageMatched,
+      reason: "Tarif flat pengiriman Hub tidak valid. Hubungi Administrator."
+    };
+  }
+  return {
+    allowed: true,
+    mode: "flat",
+    shippingFeeAmount: fee,
+    coverageMatched
   };
 }
 
@@ -17882,6 +18105,13 @@ function registerStage2Routes(app) {
       return res.status(429).json({
         ok: false,
         message: `Too many registration attempts. Please try again in ${rate.retryAfterSeconds} seconds.`
+      });
+    }
+    const requestedRoleCode = String(req.body?.roleCode ?? "").trim().toLowerCase();
+    if (requestedRoleCode === "distributor" || requestedRoleCode === "strategic_partner") {
+      return res.status(400).json({
+        ok: false,
+        message: "Role Distributor dan Strategic Partner tidak lagi tersedia dalam struktur operasional resmi DGOINKS."
       });
     }
     const payload = {
@@ -20012,7 +20242,7 @@ function registerPrompt3Routes(app) {
     if (requestedTier === "strategic_partner" || requestedTier && !isActivePartnershipTier(requestedTier)) {
       return res.status(400).json({
         ok: false,
-        message: "Kategori kemitraan ini tidak tersedia. Pilih Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier."
+        message: "Kategori kemitraan ini tidak tersedia. Pilih Affiliate Reseller, DGOINKS Hub, atau Supplier."
       });
     }
     const businessDetailsInput = req.body?.businessDetails && typeof req.body.businessDetails === "object" ? Object.fromEntries(
@@ -23026,6 +23256,10 @@ function registerPrompt4OperationsRoutes(app) {
         });
         await tx.update(orders).set({
           fulfillmentStatus: nextStatus,
+          deliveryCourier: courierName ?? order.deliveryCourier,
+          deliveryTrackingNumber: trackingNumber ?? order.deliveryTrackingNumber,
+          shippedAt: nextStatus === "shipped" ? order.shippedAt ?? nowIso : order.shippedAt,
+          deliveredAt: nextStatus === "delivered" ? nowIso : order.deliveredAt,
           orderStatus: nextStatus === "delivered" ? "completed" : nextStatus === "shipped" ? "shipped" : nextStatus === "ready_to_ship" ? "ready_for_fulfillment" : "processing",
           updatedAt: nowIso
         }).where(eq11(orders.id, orderId));
@@ -23084,6 +23318,10 @@ function registerPrompt4OperationsRoutes(app) {
           if (nextStatus === "delivered") updates.deliveredAt = nowIso;
           await tx.update(orders).set({
             fulfillmentStatus: nextStatus,
+            deliveryCourier: req.body?.courierName !== void 0 ? String(req.body.courierName ?? "").trim() || null : void 0,
+            deliveryTrackingNumber: req.body?.trackingNumber !== void 0 ? String(req.body.trackingNumber ?? "").trim() || null : void 0,
+            shippedAt: nextStatus === "shipped" ? nowIso : void 0,
+            deliveredAt: nextStatus === "delivered" ? nowIso : void 0,
             orderStatus: nextStatus === "delivered" ? "completed" : nextStatus === "shipped" ? "shipped" : nextStatus === "ready_to_ship" ? "ready_for_fulfillment" : "processing",
             updatedAt: nowIso
           }).where(eq11(orders.id, ful.orderId));
@@ -23152,8 +23390,31 @@ function registerPrompt4OperationsRoutes(app) {
       const orderRows = await db.select().from(orders).where(eq11(orders.id, orderId)).limit(1);
       if (orderRows.length === 0) return res.status(404).json({ ok: false, message: "Order not found." });
       const order = orderRows[0];
-      const isStaff = user && ["admin", "super_admin", "order_manager", "warehouse_manager"].includes(user.roleCode);
-      if (!isStaff && (!user || order.buyerUserId !== user.id)) {
+      const isStaff = Boolean(
+        user && ["admin", "super_admin", "order_manager", "warehouse_manager", "operations_manager"].includes(user.roleCode)
+      );
+      const isMemberOwner = Boolean(user && order.buyerUserId && order.buyerUserId === user.id);
+      let isVerifiedGuest = false;
+      if (!isStaff && !isMemberOwner && !order.buyerUserId) {
+        const { orderNumber: lookupOrdNum, contact: lookupContact, normalizedEmail, normalizedDigits } = normalizeOrderLookupInput(
+          typeof req.body?.orderNumber === "string" ? req.body.orderNumber : order.orderNumber,
+          typeof req.body?.contact === "string" ? req.body.contact : ""
+        );
+        if (lookupOrdNum === order.orderNumber.toUpperCase() && lookupContact.length >= 4) {
+          let snapPhone = null;
+          try {
+            const parsedSnap = order.shippingSnapshotJson ? JSON.parse(order.shippingSnapshotJson) : null;
+            snapPhone = parsedSnap?.phoneWhatsapp ?? null;
+          } catch {
+            snapPhone = null;
+          }
+          const emailOk = Boolean(order.guestEmail) && normalizedEmail.includes("@") && order.guestEmail.trim().toLowerCase() === normalizedEmail;
+          const phoneCandidates = [order.guestPhone, snapPhone].filter((v) => Boolean(v && v.trim())).map((v) => normalizeOrderLookupInput("", v).normalizedDigits).filter((d) => d.length >= 8);
+          const phoneOk = normalizedDigits.length >= 8 && phoneCandidates.includes(normalizedDigits);
+          isVerifiedGuest = emailOk || phoneOk;
+        }
+      }
+      if (!isStaff && !isMemberOwner && !isVerifiedGuest) {
         return res.status(403).json({ ok: false, message: "Unauthorized to request return for this order." });
       }
       if (!["shipped", "completed"].includes(order.orderStatus)) {
@@ -23248,54 +23509,117 @@ function registerPrompt4OperationsRoutes(app) {
         });
       }
       const rItems = await db.select().from(returnItems).where(eq11(returnItems.returnId, id));
+      const rawInspected = Array.isArray(req.body?.inspectedItems) ? req.body.inspectedItems : null;
+      const inspectedByOrderItemId = /* @__PURE__ */ new Map();
+      if (rawInspected) {
+        for (const row of rawInspected) {
+          const oiId = String(row?.orderItemId ?? "").trim();
+          if (!oiId) continue;
+          inspectedByOrderItemId.set(oiId, {
+            goodQty: Math.max(0, Math.floor(Number(row?.goodQuantity ?? row?.quantityApprovedRestock ?? 0))),
+            damagedQty: Math.max(0, Math.floor(Number(row?.damagedQuantity ?? row?.quantityDamaged ?? 0)))
+          });
+        }
+      }
+      const markRefundCompleted = Boolean(req.body?.markRefundCompleted);
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const updatedRItemsForCommission = [];
       await db.transaction(async (tx) => {
+        const ordRows = await tx.select({ id: orders.id, totalAmount: orders.totalAmount }).from(orders).where(eq11(orders.id, ret.orderId)).limit(1);
+        const ordItemRows = await tx.select({ id: orderItems.id, quantity: orderItems.quantity }).from(orderItems).where(eq11(orderItems.orderId, ret.orderId));
+        const totalOrderedQty = ordItemRows.reduce((s, it) => s + Number(it.quantity || 0), 0);
+        const totalReturnedApprovedQty = rItems.reduce((s, item) => {
+          const spec = inspectedByOrderItemId.get(item.orderItemId);
+          if (spec) return s + Math.min(item.quantityRequested, spec.goodQty + spec.damagedQty);
+          return s + (nextStatus === "approved_restock" || nextStatus === "approved_damaged" ? item.quantityRequested : 0);
+        }, 0);
+        const isPartialReturn = totalReturnedApprovedQty > 0 && totalReturnedApprovedQty < totalOrderedQty;
+        const resolvedRefundStatus = markRefundCompleted ? isPartialReturn ? "partial_refund" : "refund_completed" : "refund_pending";
         await tx.update(returns).set({
           status: nextStatus,
           inspectionNotes: inspectionNotes ?? ret.inspectionNotes,
           inspectedByUserId: actor.id,
-          refundPrepStatus: nextStatus === "approved_restock" || nextStatus === "approved_damaged" ? "pending_finance" : ret.refundPrepStatus,
+          refundPrepStatus: nextStatus === "approved_restock" || nextStatus === "approved_damaged" ? markRefundCompleted ? "refunded" : "pending_finance" : ret.refundPrepStatus,
           updatedAt: nowIso
         }).where(eq11(returns.id, id));
-        if (nextStatus === "approved_restock") {
+        if (nextStatus === "approved_restock" || nextStatus === "approved_damaged") {
+          const retOwner = await getWarehouseOwnerMeta(tx, ret.warehouseId);
           for (const item of rItems) {
-            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-              productId: item.productId,
-              variantId: item.variantId,
-              warehouseId: ret.warehouseId,
-              availableDelta: item.quantityRequested
-            });
-            const retOwner = await getWarehouseOwnerMeta(tx, ret.warehouseId);
-            await tx.insert(inventoryMovements).values({
-              id: crypto16.randomUUID(),
-              productId: item.productId,
-              variantId: item.variantId,
-              warehouseId: ret.warehouseId,
-              movementType: "customer_return",
-              quantityDelta: item.quantityRequested,
-              quantityBefore: beforeAvailable,
-              quantityAfter: afterAvailable,
-              referenceType: "return",
-              referenceId: ret.id,
-              stockOwnerType: retOwner.stockOwnerType,
-              stockOwnerPartnerId: retOwner.stockOwnerPartnerId,
-              reason: `Verified restock from return ${ret.returnNumber}`,
-              actorUserId: actor.id
-            });
+            const spec = inspectedByOrderItemId.get(item.orderItemId);
+            const goodQty = spec ? Math.min(item.quantityRequested, spec.goodQty) : nextStatus === "approved_restock" ? item.quantityRequested : 0;
+            const damagedQty = spec ? Math.min(item.quantityRequested - goodQty, spec.damagedQty) : nextStatus === "approved_damaged" ? item.quantityRequested : 0;
+            if (goodQty > 0) {
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ret.warehouseId,
+                availableDelta: goodQty
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto16.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ret.warehouseId,
+                movementType: "customer_return",
+                quantityDelta: goodQty,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: "return",
+                referenceId: ret.id,
+                stockOwnerType: retOwner.stockOwnerType,
+                stockOwnerPartnerId: retOwner.stockOwnerPartnerId,
+                reason: `Verified restock from return ${ret.returnNumber}`,
+                actorUserId: actor.id
+              });
+            }
+            if (damagedQty > 0) {
+              const variantKey = item.variantId || "__BASE__";
+              const existingExt = await tx.select({ id: hubStockExtensions.id }).from(hubStockExtensions).where(
+                and8(
+                  eq11(hubStockExtensions.warehouseId, ret.warehouseId),
+                  eq11(hubStockExtensions.productId, item.productId),
+                  eq11(hubStockExtensions.variantKey, variantKey)
+                )
+              ).limit(1);
+              if (existingExt.length > 0) {
+                await tx.update(hubStockExtensions).set({
+                  quantityUnsellable: sql8`${hubStockExtensions.quantityUnsellable} + ${damagedQty}`,
+                  updatedByUserId: actor.id,
+                  updatedAt: nowIso
+                }).where(eq11(hubStockExtensions.id, existingExt[0].id));
+              } else {
+                await tx.insert(hubStockExtensions).values({
+                  id: crypto16.randomUUID(),
+                  warehouseId: ret.warehouseId,
+                  productId: item.productId,
+                  variantId: item.variantId,
+                  variantKey,
+                  quantityUnsellable: damagedQty,
+                  updatedByUserId: actor.id
+                });
+              }
+            }
             await tx.update(returnItems).set({
-              quantityApprovedRestock: item.quantityRequested,
-              conditionStatus: "good_restocked"
+              quantityApprovedRestock: goodQty,
+              quantityDamaged: damagedQty,
+              conditionStatus: goodQty > 0 && damagedQty > 0 ? "partial_restock_damaged" : goodQty > 0 ? "good_restocked" : "damaged_not_restocked"
             }).where(eq11(returnItems.id, item.id));
+            updatedRItemsForCommission.push({
+              orderItemId: item.orderItemId,
+              quantityRequested: item.quantityRequested,
+              quantityApprovedRestock: goodQty,
+              quantityDamaged: damagedQty
+            });
           }
-          await tx.update(orders).set({ orderStatus: "returned", updatedAt: nowIso }).where(eq11(orders.id, ret.orderId));
-        } else if (nextStatus === "approved_damaged") {
-          for (const item of rItems) {
-            await tx.update(returnItems).set({
-              quantityDamaged: item.quantityRequested,
-              conditionStatus: "damaged_not_restocked"
-            }).where(eq11(returnItems.id, item.id));
+          await tx.update(orders).set({
+            orderStatus: "returned",
+            refundStatus: resolvedRefundStatus,
+            refundedAt: markRefundCompleted ? nowIso : void 0,
+            updatedAt: nowIso
+          }).where(eq11(orders.id, ret.orderId));
+          if (markRefundCompleted && !isPartialReturn && ordRows.length > 0) {
+            await tx.update(payments).set({ paymentStatus: "refunded" }).where(eq11(payments.orderId, ret.orderId));
           }
-          await tx.update(orders).set({ orderStatus: "returned", updatedAt: nowIso }).where(eq11(orders.id, ret.orderId));
         }
       });
       await writeAuditLog(db, actor.id, "return_inspected", "returns", id, {
@@ -23308,7 +23632,7 @@ function registerPrompt4OperationsRoutes(app) {
           db,
           ret.orderId,
           ret.id,
-          rItems,
+          updatedRItemsForCommission.length > 0 ? updatedRItemsForCommission : rItems,
           actor.id,
           `Retur ${ret.returnNumber} disetujui (${nextStatus})`
         ).catch(() => void 0);
@@ -23406,6 +23730,15 @@ async function hydrateOrders(db, orderRows) {
     fulfillmentPartnerId: row.fulfillmentPartnerId,
     fulfillmentLocationLabel: row.fulfillmentLocationLabel ?? "Central Warehouse (PT AINK JAYA SEJAHTERA)",
     fulfillmentStatus: row.fulfillmentStatus ?? "pending",
+    fulfillmentMethod: row.fulfillmentMethod ?? null,
+    pickupReadyAt: row.pickupReadyAt ?? null,
+    pickedUpAt: row.pickedUpAt ?? null,
+    deliveryCourier: row.deliveryCourier ?? null,
+    deliveryTrackingNumber: row.deliveryTrackingNumber ?? null,
+    shippedAt: row.shippedAt ?? null,
+    deliveredAt: row.deliveredAt ?? null,
+    refundStatus: row.refundStatus ?? null,
+    refundedAt: row.refundedAt ?? null,
     shippingAddressId: row.shippingAddressId,
     shippingSnapshot: safeParseShippingSnapshot(row.shippingSnapshotJson),
     orderChannel: row.orderChannel,
@@ -23442,13 +23775,25 @@ function registerStage3Routes(app) {
       return res.json({ configured: false, items: [] });
     }
     try {
-      const [stockRows, approvedPartners, hubProfileRows] = await Promise.all([
+      const [stockRows, balanceRows, warehouseRows, approvedPartners, hubProfileRows] = await Promise.all([
         db.select({
           productId: inventoryStocks.productId,
           partnerProfileId: inventoryStocks.partnerProfileId,
           locationLabel: inventoryStocks.locationLabel,
           quantityAvailable: inventoryStocks.quantityAvailable
         }).from(inventoryStocks),
+        db.select({
+          warehouseId: inventoryBalances.warehouseId,
+          productId: inventoryBalances.productId,
+          variantId: inventoryBalances.variantId,
+          quantityAvailable: inventoryBalances.quantityAvailable
+        }).from(inventoryBalances),
+        db.select({
+          id: warehouses.id,
+          partnerProfileId: warehouses.partnerProfileId,
+          warehouseType: warehouses.warehouseType,
+          status: warehouses.status
+        }).from(warehouses),
         db.select({
           id: partnerProfiles.id,
           partnerCode: partnerProfiles.partnerCode,
@@ -23461,45 +23806,117 @@ function registerStage3Routes(app) {
         db.select().from(hubProfiles)
       ]);
       const hubProfileByPartner = new Map(hubProfileRows.map((hp) => [hp.partnerProfileId, hp]));
-      const centralStockByProduct = {};
+      const warehouseByPartner = /* @__PURE__ */ new Map();
+      const partnerByWarehouse = /* @__PURE__ */ new Map();
+      for (const wh of warehouseRows) {
+        if (wh.status !== "active") continue;
+        partnerByWarehouse.set(wh.id, wh.partnerProfileId ?? null);
+        if (wh.partnerProfileId && !warehouseByPartner.has(wh.partnerProfileId)) {
+          warehouseByPartner.set(wh.partnerProfileId, wh.id);
+        }
+      }
+      const centralBalProducts = {};
+      const centralBalVariants = {};
+      const partnerBalProducts = /* @__PURE__ */ new Map();
+      const partnerBalVariants = /* @__PURE__ */ new Map();
+      for (const b of balanceRows) {
+        const ownerPartnerId = partnerByWarehouse.get(b.warehouseId) ?? null;
+        const qty = Number(b.quantityAvailable ?? 0);
+        if (!ownerPartnerId) {
+          if (b.warehouseId === "wh-main-central" || partnerByWarehouse.has(b.warehouseId)) {
+            centralBalProducts[b.productId] = (centralBalProducts[b.productId] ?? 0) + qty;
+            if (b.variantId) {
+              const vKey = `${b.productId}::${b.variantId}`;
+              centralBalVariants[vKey] = (centralBalVariants[vKey] ?? 0) + qty;
+            }
+          }
+        } else {
+          const prodRec = partnerBalProducts.get(ownerPartnerId) ?? {};
+          prodRec[b.productId] = (prodRec[b.productId] ?? 0) + qty;
+          partnerBalProducts.set(ownerPartnerId, prodRec);
+          if (b.variantId) {
+            const varRec = partnerBalVariants.get(ownerPartnerId) ?? {};
+            const vKey = `${b.productId}::${b.variantId}`;
+            varRec[vKey] = (varRec[vKey] ?? 0) + qty;
+            partnerBalVariants.set(ownerPartnerId, varRec);
+          }
+        }
+      }
+      const centralStockByProduct = { ...centralBalProducts };
       const partnerStockMap = /* @__PURE__ */ new Map();
+      for (const [pid, rec] of partnerBalProducts.entries()) {
+        partnerStockMap.set(pid, { ...rec });
+      }
       for (const s of stockRows) {
         if (!s.partnerProfileId) {
-          centralStockByProduct[s.productId] = (centralStockByProduct[s.productId] ?? 0) + Number(s.quantityAvailable ?? 0);
+          if (centralStockByProduct[s.productId] === void 0) {
+            centralStockByProduct[s.productId] = Number(s.quantityAvailable ?? 0);
+          }
         } else {
           const current = partnerStockMap.get(s.partnerProfileId) ?? {};
-          current[s.productId] = (current[s.productId] ?? 0) + Number(s.quantityAvailable ?? 0);
-          partnerStockMap.set(s.partnerProfileId, current);
+          if (current[s.productId] === void 0) {
+            current[s.productId] = Number(s.quantityAvailable ?? 0);
+            partnerStockMap.set(s.partnerProfileId, current);
+          }
         }
       }
       const options = [
         {
           partnerProfileId: null,
+          warehouseId: "wh-main-central",
           locationLabel: "Central Warehouse (PT AINK JAYA SEJAHTERA)",
           cityProvince: "Headquarters Fulfillment",
           partnerTier: null,
           publicAddress: "PT AINK JAYA SEJAHTERA Central Distribution Center",
           operatingHours: "Mon\u2013Sat 08:30\u201317:00 WIB",
-          stockByProductId: centralStockByProduct
+          operationalPhone: null,
+          pickupEnabled: true,
+          deliveryEnabled: true,
+          deliveryCoverageAreas: [],
+          deliveryTariffMode: "free",
+          deliveryFlatFeeAmount: 0,
+          stockByProductId: centralStockByProduct,
+          stockByVariantKey: centralBalVariants
         },
         ...approvedPartners.filter((p) => {
-          if (p.partnerTier === "reseller") return false;
-          if (p.partnerTier === "dgoinks_hub") {
-            const hp = hubProfileByPartner.get(p.id);
-            if (!hp || hp.operationalStatus !== "ACTIVE" || !hp.pickupEnabled) {
-              return false;
+          if (p.partnerTier !== "dgoinks_hub") return false;
+          const hp = hubProfileByPartner.get(p.id);
+          if (!hp || hp.operationalStatus !== "ACTIVE") return false;
+          return Boolean(hp.pickupEnabled) || Boolean(hp.deliveryEnabled);
+        }).map((p) => {
+          const hp = hubProfileByPartner.get(p.id);
+          const rawMode = String(hp.deliveryTariffMode ?? "unconfigured").toLowerCase();
+          const tariffMode = rawMode === "free" || rawMode === "flat" ? rawMode : "unconfigured";
+          const parsedOperatingHours = (() => {
+            if (!hp.operatingHoursJson) return p.operatingHours ?? null;
+            try {
+              const parsed = JSON.parse(hp.operatingHoursJson);
+              return typeof parsed?.schedule === "string" && parsed.schedule.trim() ? parsed.schedule : p.operatingHours ?? hp.operatingHoursJson;
+            } catch {
+              return hp.operatingHoursJson;
             }
-          }
-          return true;
-        }).map((p) => ({
-          partnerProfileId: p.id,
-          locationLabel: `${p.businessName} (${p.partnerCode})`,
-          cityProvince: p.cityProvince,
-          partnerTier: p.partnerTier,
-          publicAddress: hubProfileByPartner.get(p.id)?.streetAddress ?? p.publicAddress,
-          operatingHours: p.operatingHours,
-          stockByProductId: partnerStockMap.get(p.id) ?? {}
-        }))
+          })();
+          return {
+            partnerProfileId: p.id,
+            warehouseId: warehouseByPartner.get(p.id) ?? null,
+            locationLabel: `${p.businessName} (${p.partnerCode})`,
+            cityProvince: p.cityProvince,
+            partnerTier: p.partnerTier,
+            publicAddress: hp.streetAddress ?? p.publicAddress,
+            operatingHours: parsedOperatingHours,
+            operationalPhone: hp.operationalPhone ?? null,
+            pickupEnabled: Boolean(hp.pickupEnabled),
+            deliveryEnabled: Boolean(hp.deliveryEnabled),
+            deliveryCoverageAreas: parseHubDeliveryCoverageAreas(
+              hp.deliveryCoverageAreasJson,
+              hp.serviceArea
+            ),
+            deliveryTariffMode: tariffMode,
+            deliveryFlatFeeAmount: hp.deliveryFlatFeeAmount ?? null,
+            stockByProductId: partnerStockMap.get(p.id) ?? {},
+            stockByVariantKey: partnerBalVariants.get(p.id) ?? {}
+          };
+        })
       ];
       return res.json({ configured: true, items: options });
     } catch (err) {
@@ -23638,12 +24055,9 @@ function registerStage3Routes(app) {
           eligibleLineAmountSnapshot: lineEligible ? lineTotal : 0
         });
       }
-      const totals = calculateOrderTotals(pricedLines, 0, 0);
-      if (!totals.valid) {
-        return res.status(400).json({ ok: false, message: totals.error });
-      }
       let fulfillmentLocationLabel = "Central Warehouse (PT AINK JAYA SEJAHTERA)";
       let partnerRecord = null;
+      let activeHubProfile = null;
       let resolvedWarehouseId = requestedWarehouseId || "wh-main-central";
       if (fulfillmentPartnerId) {
         const partnerRows = await db.select({
@@ -23658,7 +24072,13 @@ function registerStage3Routes(app) {
         if (partnerRows.length === 0 || partnerRows[0].verificationStatus !== "approved") {
           return res.status(400).json({
             ok: false,
-            message: "Selected DGOINKS Hub or fulfillment partner is not currently active."
+            message: "Selected DGOINKS Hub is not currently active."
+          });
+        }
+        if (partnerRows[0].partnerTier === "distributor" || partnerRows[0].partnerTier === "strategic_partner" || partnerRows[0].partnerTier === "reseller") {
+          return res.status(400).json({
+            ok: false,
+            message: "Pesanan hanya dapat dipenuhi melalui Gudang Pusat atau DGOINKS HUB resmi yang aktif."
           });
         }
         if (partnerRows[0].partnerTier === "dgoinks_hub") {
@@ -23669,7 +24089,8 @@ function registerStage3Routes(app) {
               message: "Selected DGOINKS Hub is not currently active."
             });
           }
-          if (deliveryMode === "pickup" && !hpRows[0].pickupEnabled) {
+          activeHubProfile = hpRows[0];
+          if (deliveryMode === "pickup" && !activeHubProfile.pickupEnabled) {
             return res.status(400).json({
               ok: false,
               message: "Pickup Point service is disabled for the selected DGOINKS Hub."
@@ -23725,12 +24146,38 @@ function registerStage3Routes(app) {
           deliveryMode: "pickup",
           recipientName: user?.fullName ?? guestShipping?.recipientName ?? "Guest Pickup",
           phoneWhatsapp: user?.phoneWhatsapp ?? guestShipping?.phoneWhatsapp ?? "-",
-          streetLine: partnerRecord?.publicAddress ?? "PT AINK JAYA SEJAHTERA Central Distribution Pickup Desk",
+          streetLine: activeHubProfile?.streetAddress ?? partnerRecord?.publicAddress ?? "PT AINK JAYA SEJAHTERA Central Distribution Pickup Desk",
           district: null,
           city: partnerRecord?.cityProvince ?? "Headquarters",
           province: "Hub Self-Pickup",
           postalCode: null
         };
+      }
+      let serverShippingCostAmount = 0;
+      if (deliveryMode === "delivery" && activeHubProfile) {
+        const tariffCheck = resolveHubDeliveryTariff({
+          deliveryEnabled: Boolean(activeHubProfile.deliveryEnabled),
+          tariffMode: activeHubProfile.deliveryTariffMode,
+          flatFeeAmount: activeHubProfile.deliveryFlatFeeAmount,
+          coverageAreas: parseHubDeliveryCoverageAreas(
+            activeHubProfile.deliveryCoverageAreasJson,
+            activeHubProfile.serviceArea
+          ),
+          customerCity: shippingSnapshot.city,
+          customerDistrict: shippingSnapshot.district,
+          customerProvince: shippingSnapshot.province
+        });
+        if (!tariffCheck.allowed) {
+          return res.status(400).json({
+            ok: false,
+            message: tariffCheck.reason ?? "Pengiriman dari Hub ini tidak tersedia untuk tujuan Anda."
+          });
+        }
+        serverShippingCostAmount = tariffCheck.shippingFeeAmount;
+      }
+      const totals = calculateOrderTotals(pricedLines, serverShippingCostAmount, 0);
+      if (!totals.valid) {
+        return res.status(400).json({ ok: false, message: totals.error });
       }
       const [attrPolicy, verifiedCookie] = await Promise.all([
         getAffiliateAttributionSettings(db),
@@ -23824,6 +24271,7 @@ function registerStage3Routes(app) {
           fulfillmentPartnerId,
           fulfillmentLocationLabel,
           fulfillmentStatus: "pending",
+          fulfillmentMethod: deliveryMode === "pickup" ? "PICKUP" : "DELIVERY",
           shippingAddressId: resolvedAddressId,
           shippingSnapshotJson: JSON.stringify(shippingSnapshot),
           orderChannel,
@@ -24071,6 +24519,15 @@ function registerStage3Routes(app) {
         fulfillmentPartnerId: orders.fulfillmentPartnerId,
         fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
         fulfillmentStatus: orders.fulfillmentStatus,
+        fulfillmentMethod: orders.fulfillmentMethod,
+        pickupReadyAt: orders.pickupReadyAt,
+        pickedUpAt: orders.pickedUpAt,
+        deliveryCourier: orders.deliveryCourier,
+        deliveryTrackingNumber: orders.deliveryTrackingNumber,
+        shippedAt: orders.shippedAt,
+        deliveredAt: orders.deliveredAt,
+        refundStatus: orders.refundStatus,
+        refundedAt: orders.refundedAt,
         shippingAddressId: orders.shippingAddressId,
         shippingSnapshotJson: orders.shippingSnapshotJson,
         orderChannel: orders.orderChannel,
@@ -24146,6 +24603,15 @@ function registerStage3Routes(app) {
         fulfillmentPartnerId: orders.fulfillmentPartnerId,
         fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
         fulfillmentStatus: orders.fulfillmentStatus,
+        fulfillmentMethod: orders.fulfillmentMethod,
+        pickupReadyAt: orders.pickupReadyAt,
+        pickedUpAt: orders.pickedUpAt,
+        deliveryCourier: orders.deliveryCourier,
+        deliveryTrackingNumber: orders.deliveryTrackingNumber,
+        shippedAt: orders.shippedAt,
+        deliveredAt: orders.deliveredAt,
+        refundStatus: orders.refundStatus,
+        refundedAt: orders.refundedAt,
         shippingAddressId: orders.shippingAddressId,
         shippingSnapshotJson: orders.shippingSnapshotJson,
         orderChannel: orders.orderChannel,
@@ -24193,6 +24659,15 @@ function registerStage3Routes(app) {
         fulfillmentPartnerId: orders.fulfillmentPartnerId,
         fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
         fulfillmentStatus: orders.fulfillmentStatus,
+        fulfillmentMethod: orders.fulfillmentMethod,
+        pickupReadyAt: orders.pickupReadyAt,
+        pickedUpAt: orders.pickedUpAt,
+        deliveryCourier: orders.deliveryCourier,
+        deliveryTrackingNumber: orders.deliveryTrackingNumber,
+        shippedAt: orders.shippedAt,
+        deliveredAt: orders.deliveredAt,
+        refundStatus: orders.refundStatus,
+        refundedAt: orders.refundedAt,
         shippingAddressId: orders.shippingAddressId,
         shippingSnapshotJson: orders.shippingSnapshotJson,
         orderChannel: orders.orderChannel,
@@ -24328,6 +24803,121 @@ function registerStage3Routes(app) {
       });
     }
   });
+  app.post("/api/orders/track/cancel", async (req, res) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.status(503).json({ ok: false, message: config.message });
+    }
+    const { orderNumber, contact, normalizedEmail, normalizedDigits } = normalizeOrderLookupInput(
+      typeof req.body?.orderNumber === "string" ? req.body.orderNumber : "",
+      typeof req.body?.contact === "string" ? req.body.contact : ""
+    );
+    const reason = typeof req.body?.reason === "string" && req.body.reason.trim() ? req.body.reason.trim().slice(0, 240) : "Dibatalkan oleh pembeli sebelum pembayaran diverifikasi";
+    if (orderNumber.length < 6) {
+      return res.status(400).json({ ok: false, message: "Nomor pesanan tidak valid." });
+    }
+    try {
+      const sessionUser = await resolveSessionUser(req);
+      const foundRows = await db.select({
+        id: orders.id,
+        orderNumber: orders.orderNumber,
+        orderStatus: orders.orderStatus,
+        warehouseId: orders.warehouseId,
+        fulfillmentPartnerId: orders.fulfillmentPartnerId,
+        buyerUserId: orders.buyerUserId,
+        buyerEmail: users.email,
+        userPhone: users.phoneWhatsapp,
+        guestEmail: orders.guestEmail,
+        guestPhone: orders.guestPhone,
+        shippingSnapshotJson: orders.shippingSnapshotJson
+      }).from(orders).leftJoin(users, eq12(orders.buyerUserId, users.id)).where(sql9`upper(${orders.orderNumber}) = ${orderNumber}`).limit(1);
+      if (foundRows.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          message: "Pesanan tidak ditemukan atau kontak verifikasi tidak sesuai."
+        });
+      }
+      const order = foundRows[0];
+      const isPrivilegedSession = Boolean(
+        sessionUser && (sessionUser.id === order.buyerUserId || isEnterpriseConsoleRole(sessionUser.roleCode, sessionUser.secondaryRoles))
+      );
+      if (!isPrivilegedSession) {
+        if (contact.length < 4) {
+          return res.status(400).json({
+            ok: false,
+            message: "Masukkan No. HP / WhatsApp atau Email pemesanan untuk membatalkan pesanan."
+          });
+        }
+        const snap = safeParseShippingSnapshot(order.shippingSnapshotJson);
+        const candidateEmails = [order.guestEmail, order.buyerEmail].filter((v) => Boolean(v && v.trim())).map((v) => v.trim().toLowerCase());
+        const candidatePhones = [order.guestPhone, snap?.phoneWhatsapp, order.userPhone].filter((v) => Boolean(v && v.trim())).map((v) => normalizeOrderLookupInput("", v).normalizedDigits).filter((d) => d.length >= 8);
+        const emailMatches = normalizedEmail.includes("@") && candidateEmails.includes(normalizedEmail);
+        const phoneMatches = normalizedDigits.length >= 8 && candidatePhones.includes(normalizedDigits);
+        if (!emailMatches && !phoneMatches) {
+          return res.status(404).json({
+            ok: false,
+            message: "Pesanan tidak ditemukan atau kontak verifikasi tidak sesuai."
+          });
+        }
+      }
+      const payRows = await db.select({ paymentStatus: payments.paymentStatus }).from(payments).where(eq12(payments.orderId, order.id)).limit(1);
+      if (payRows[0]?.paymentStatus === "paid") {
+        return res.status(400).json({
+          ok: false,
+          message: "Pesanan yang pembayarannya sudah diverifikasi lunas tidak dapat dibatalkan mandiri."
+        });
+      }
+      if (!canBuyerCancelOrder(order.orderStatus)) {
+        return res.status(400).json({
+          ok: false,
+          message: "Pesanan yang sudah dikonfirmasi/diproses tidak dapat dibatalkan mandiri."
+        });
+      }
+      const items = await db.select().from(orderItems).where(eq12(orderItems.orderId, order.id));
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      await db.transaction(async (tx) => {
+        await tx.update(orders).set({ orderStatus: "cancelled", fulfillmentStatus: "cancelled", updatedAt: nowIso }).where(eq12(orders.id, order.id));
+        await tx.insert(orderStatusHistory).values({
+          id: crypto17.randomUUID(),
+          orderId: order.id,
+          fromStatus: order.orderStatus,
+          toStatus: "cancelled",
+          changedByUserId: sessionUser?.id ?? null,
+          reason
+        });
+        await tx.update(hubPickupRecords).set({ status: "CANCELLED", updatedAt: nowIso }).where(eq12(hubPickupRecords.orderId, order.id));
+        if (isStockReservedStatus(order.orderStatus)) {
+          await releaseOrderStockReservationsTx(tx, {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            fallbackWarehouseId: order.warehouseId || "wh-main-central",
+            items,
+            actorUserId: sessionUser?.id ?? null,
+            reason: `Dibatalkan pembeli (${order.orderNumber}): ${reason}`
+          });
+        }
+      });
+      await writeAuditLog(db, sessionUser?.id ?? null, "guest_or_buyer_order_cancelled", "orders", order.id, {
+        orderNumber: order.orderNumber,
+        reason,
+        isGuest: !order.buyerUserId
+      });
+      await cancelOrReverseOrderCommissions(db, order.id, sessionUser?.id ?? null, reason).catch(
+        () => void 0
+      );
+      return res.json({
+        ok: true,
+        orderStatus: "cancelled",
+        message: `Pesanan ${order.orderNumber} dibatalkan dan reservasi stok dikembalikan.`
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal membatalkan pesanan."
+      });
+    }
+  });
   app.patch("/api/orders/:id/payment-reference", requireAuth, async (req, res) => {
     const db = getDb();
     const user = req.authUser;
@@ -24410,7 +25000,8 @@ function registerStage3Routes(app) {
       }
       const items = await db.select().from(orderItems).where(eq12(orderItems.orderId, orderId));
       await db.transaction(async (tx) => {
-        await tx.update(orders).set({ orderStatus: "cancelled", updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq12(orders.id, orderId));
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await tx.update(orders).set({ orderStatus: "cancelled", fulfillmentStatus: "cancelled", updatedAt: nowIso }).where(eq12(orders.id, orderId));
         await tx.insert(orderStatusHistory).values({
           id: crypto17.randomUUID(),
           orderId,
@@ -24419,6 +25010,7 @@ function registerStage3Routes(app) {
           changedByUserId: user.id,
           reason: "Cancelled by buyer via Order Tracking"
         });
+        await tx.update(hubPickupRecords).set({ status: "CANCELLED", updatedAt: nowIso }).where(eq12(hubPickupRecords.orderId, orderId));
         if (isStockReservedStatus(order.orderStatus)) {
           await releaseOrderStockReservationsTx(tx, {
             orderId,
@@ -30545,7 +31137,7 @@ function registerResellerHybridRoutes(app) {
           );
         };
         const procurementWarehouses = allWarehouses.filter(
-          (w) => ["main", "distributor", "dgoinks_hub"].includes(w.warehouseType) && isActiveHubWarehouse(w, "resellerStockSaleEnabled")
+          (w) => ["main", "dgoinks_hub"].includes(w.warehouseType) && isActiveHubWarehouse(w, "resellerStockSaleEnabled")
         );
         const dropshipWarehouses = allWarehouses.filter(
           (w) => ["dgoinks_hub", "main"].includes(w.warehouseType) && isActiveHubWarehouse(w, "dropshipEnabled")
@@ -30686,7 +31278,7 @@ function registerResellerHybridRoutes(app) {
       if (!sourceWarehouseId) {
         return res.status(400).json({
           ok: false,
-          message: "Pilih sumber pembelian stok (Gudang Pusat / Distributor / DGOINKS Hub)."
+          message: "Pilih sumber pembelian stok (Gudang Pusat / DGOINKS Hub)."
         });
       }
       if (rawLines.length === 0) {
@@ -30701,10 +31293,10 @@ function registerResellerHybridRoutes(app) {
           return res.status(404).json({ ok: false, message: "Gudang sumber tidak ditemukan." });
         }
         const sourceWh = whRows[0];
-        if (!["main", "distributor", "dgoinks_hub"].includes(sourceWh.warehouseType)) {
+        if (!["main", "dgoinks_hub"].includes(sourceWh.warehouseType)) {
           return res.status(400).json({
             ok: false,
-            message: "Pembelian stok hanya dapat berasal dari Perusahaan, Distributor, atau DGOINKS Hub."
+            message: "Pembelian stok hanya dapat berasal dari Gudang Pusat Perusahaan atau DGOINKS Hub."
           });
         }
         let targetHubOwnerUserId = null;
@@ -30727,7 +31319,7 @@ function registerResellerHybridRoutes(app) {
           }
           targetHubOwnerUserId = partnerRow.userId;
         }
-        const sourceTier = sourceWh.warehouseType === "dgoinks_hub" ? "dgoinks_hub" : sourceWh.warehouseType === "distributor" ? "distributor" : "hq";
+        const sourceTier = sourceWh.warehouseType === "dgoinks_hub" ? "dgoinks_hub" : "hq";
         const prodIds = Array.from(
           new Set(rawLines.map((l) => String(l.productId ?? "")))
         );
@@ -31062,11 +31654,11 @@ function registerResellerHybridRoutes(app) {
       const user = req.authUser;
       const isAdminOrOps = isAdminRole(user.roleCode) || hasOperationalCapability(user.roleCode, user.secondaryRoles, "orders.manage") || hasOperationalCapability(user.roleCode, user.secondaryRoles, "payments.verify");
       const partner = user.partnerProfile;
-      const isApprovedSourcePartner = partner && partner.verificationStatus === "approved" && (partner.partnerTier === "dgoinks_hub" || partner.partnerTier === "distributor");
+      const isApprovedSourcePartner = partner && partner.verificationStatus === "approved" && partner.partnerTier === "dgoinks_hub";
       if (!isAdminOrOps && !isApprovedSourcePartner) {
         return res.status(403).json({
           items: [],
-          message: "Akses hanya untuk Admin, Hub, atau Distributor pengirim stok."
+          message: "Akses hanya untuk Admin atau DGOINKS Hub pengirim stok."
         });
       }
       try {
@@ -31120,7 +31712,7 @@ function registerResellerHybridRoutes(app) {
       }
       const isAdminOrOps = isAdminRole(actor.roleCode) || hasOperationalCapability(actor.roleCode, actor.secondaryRoles, "orders.manage") || hasOperationalCapability(actor.roleCode, actor.secondaryRoles, "payments.verify");
       const partner = actor.partnerProfile;
-      const isApprovedSourcePartner = partner && partner.verificationStatus === "approved" && (partner.partnerTier === "dgoinks_hub" || partner.partnerTier === "distributor");
+      const isApprovedSourcePartner = partner && partner.verificationStatus === "approved" && partner.partnerTier === "dgoinks_hub";
       try {
         const rows = await db.select().from(resellerStockOrders).where(eq16(resellerStockOrders.id, poId)).limit(1);
         if (rows.length === 0) return res.status(404).json({ ok: false, message: "PO not found." });
@@ -34170,12 +34762,16 @@ function requireApprovedActiveHub(menuKey) {
         });
       }
       const permissions2 = parseHubPermissions(hp.permissionsJson);
-      if (menuKey && !isHubMenuAllowed(permissions2, menuKey)) {
-        return res.status(403).json({
-          ok: false,
-          code: "HUB_MENU_DISABLED",
-          message: `Menu "${menuKey}" tidak diaktifkan oleh Administrator untuk DGOINKS Hub ini.`
-        });
+      if (menuKey) {
+        const keys = Array.isArray(menuKey) ? menuKey : [menuKey];
+        const anyAllowed = keys.some((k) => isHubMenuAllowed(permissions2, k));
+        if (!anyAllowed) {
+          return res.status(403).json({
+            ok: false,
+            code: "HUB_MENU_DISABLED",
+            message: `Menu "${keys.join('" / "')}" tidak diaktifkan oleh Administrator untuk DGOINKS Hub ini.`
+          });
+        }
       }
       const wh = await ensureHubWarehouse(db, {
         id: pp.id,
@@ -34714,7 +35310,7 @@ function registerDgoinksHubRoutes(app) {
           const retailPrice = resolveTier(prod.id, null, "retail") ?? prod.priceAmount ?? null;
           const memberPrice = resolveTier(prod.id, null, "member") ?? retailPrice;
           const resellerPrice = baseRule?.resellerSpecialPrice ?? resolveTier(prod.id, null, "reseller") ?? memberPrice;
-          const hubPrice = resolveTier(prod.id, null, "hub") ?? resellerPrice ?? retailPrice;
+          const hubPrice = resolveTier(prod.id, null, "hub");
           return {
             ...prod,
             pricing: {
@@ -34722,6 +35318,7 @@ function registerDgoinksHubRoutes(app) {
               memberPrice,
               resellerPrice,
               hubPrice,
+              hubPriceConfigured: hubPrice !== null && hubPrice > 0,
               minSellingPrice: baseRule?.minSellingPrice ?? null,
               maxSellingPrice: baseRule?.maxSellingPrice ?? null,
               recommendedRetailPrice: baseRule?.recommendedRetailPrice ?? retailPrice
@@ -34739,7 +35336,7 @@ function registerDgoinksHubRoutes(app) {
               const vRetail = resolveTier(prod.id, v.id, "retail") ?? retailPrice;
               const vMember = resolveTier(prod.id, v.id, "member") ?? vRetail;
               const vReseller = vRule?.resellerSpecialPrice ?? resolveTier(prod.id, v.id, "reseller") ?? vMember;
-              const vHub = resolveTier(prod.id, v.id, "hub") ?? vReseller ?? vRetail;
+              const vHub = resolveTier(prod.id, v.id, "hub");
               return {
                 ...v,
                 pricing: {
@@ -34747,6 +35344,7 @@ function registerDgoinksHubRoutes(app) {
                   memberPrice: vMember,
                   resellerPrice: vReseller,
                   hubPrice: vHub,
+                  hubPriceConfigured: vHub !== null && vHub > 0,
                   minSellingPrice: vRule?.minSellingPrice ?? null,
                   maxSellingPrice: vRule?.maxSellingPrice ?? null,
                   recommendedRetailPrice: vRule?.recommendedRetailPrice ?? vRetail
@@ -34805,6 +35403,8 @@ function registerDgoinksHubRoutes(app) {
             ...b,
             quantityUnsellable: ext?.quantityUnsellable ?? 0,
             minStockThreshold: minThreshold,
+            batchCode: ext?.batchCode ?? null,
+            expiryDate: ext?.expiryDate ?? null,
             isLowStock: b.quantityAvailable <= minThreshold
           };
         });
@@ -34880,7 +35480,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/stock-opnames",
-    requireApprovedActiveHub("inventory"),
+    requireApprovedActiveHub("stock_opname"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -34911,7 +35511,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.post(
     "/api/hub/stock-opnames",
-    requireApprovedActiveHub("inventory"),
+    requireApprovedActiveHub("stock_opname"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -35001,7 +35601,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/stock-corrections",
-    requireApprovedActiveHub("inventory"),
+    requireApprovedActiveHub("stock_opname"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -35033,7 +35633,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.post(
     "/api/hub/stock-corrections",
-    requireApprovedActiveHub("inventory"),
+    requireApprovedActiveHub("stock_opname"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -35128,47 +35728,19 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/procurement/sources",
-    requireApprovedActiveHub("stock_procurement"),
+    requireApprovedActiveHub(["stock_procurement", "purchase_order_history"]),
     async (_req, res) => {
       const db = getDb();
       try {
-        const [whRows, distPartners, supRows] = await Promise.all([
-          db.select().from(warehouses).where(eq18(warehouses.status, "active")),
-          db.select().from(partnerProfiles).where(
-            and15(
-              eq18(partnerProfiles.partnerTier, "distributor"),
-              eq18(partnerProfiles.verificationStatus, "approved")
-            )
-          ),
-          db.select().from(suppliers).where(eq18(suppliers.status, "active"))
-        ]);
-        const distIds = new Set(distPartners.map((d) => d.id));
-        const sources = [
-          ...whRows.filter((w) => w.warehouseType === "main").map((w) => ({
-            sourceType: "hq",
-            sourceWarehouseId: w.id,
-            sourcePartnerId: null,
-            sourceSupplierId: null,
-            label: w.name,
-            cityProvince: w.cityProvince
-          })),
-          ...whRows.filter((w) => w.warehouseType === "distributor" && w.partnerProfileId && distIds.has(w.partnerProfileId)).map((w) => ({
-            sourceType: "distributor",
-            sourceWarehouseId: w.id,
-            sourcePartnerId: w.partnerProfileId,
-            sourceSupplierId: null,
-            label: w.name,
-            cityProvince: w.cityProvince
-          })),
-          ...supRows.map((s) => ({
-            sourceType: "supplier",
-            sourceWarehouseId: null,
-            sourcePartnerId: null,
-            sourceSupplierId: s.id,
-            label: `${s.name} (${s.code})`,
-            cityProvince: s.cityProvince || "Supplier Resmi Perusahaan"
-          }))
-        ];
+        const whRows = await db.select().from(warehouses).where(and15(eq18(warehouses.status, "active"), eq18(warehouses.warehouseType, "main")));
+        const sources = whRows.map((w) => ({
+          sourceType: "hq",
+          sourceWarehouseId: w.id,
+          sourcePartnerId: null,
+          sourceSupplierId: null,
+          label: `${w.name} \u2014 PT AINK JAYA SEJAHTERA`,
+          cityProvince: w.cityProvince
+        }));
         return res.json({ ok: true, sources });
       } catch (err) {
         return res.status(500).json({
@@ -35181,7 +35753,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/procurement",
-    requireApprovedActiveHub("stock_procurement"),
+    requireApprovedActiveHub(["stock_procurement", "purchase_order_history"]),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -35200,6 +35772,7 @@ function registerDgoinksHubRoutes(app) {
           ok: true,
           items: pos.map((po) => ({
             ...po,
+            status: normalizeHubProcurementStatus(po.status),
             items: itemsByPo.get(po.id) ?? []
           }))
         });
@@ -35218,60 +35791,34 @@ function registerDgoinksHubRoutes(app) {
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
-      const sourceType = String(req.body?.sourceType ?? "hq").trim();
+      const sourceType = String(req.body?.sourceType ?? "hq").trim().toLowerCase();
       const sourceWarehouseId = req.body?.sourceWarehouseId ? String(req.body.sourceWarehouseId).trim() : null;
-      const sourcePartnerId = req.body?.sourcePartnerId ? String(req.body.sourcePartnerId).trim() : null;
-      const sourceSupplierId = req.body?.sourceSupplierId ? String(req.body.sourceSupplierId).trim() : null;
       const paymentMethod = String(req.body?.paymentMethod ?? "bank_transfer").trim();
       const paymentTerms = String(req.body?.paymentTerms ?? "prepaid").trim();
       const notes = String(req.body?.notes ?? "").trim() || null;
+      const saveAsDraft = Boolean(req.body?.saveAsDraft);
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      if (!["hq", "distributor", "supplier"].includes(sourceType) || rawItems.length === 0) {
-        return res.status(400).json({ ok: false, message: "Sumber pengadaan valid dan minimal 1 produk wajib diisi." });
+      if (sourceType !== "hq") {
+        return res.status(400).json({
+          ok: false,
+          message: "Pengadaan stok DGOINKS Hub hanya dapat dilakukan langsung ke Perusahaan Pusat (PT AINK JAYA SEJAHTERA). Pembelian ke Distributor atau Supplier langsung tidak diizinkan."
+        });
+      }
+      if (rawItems.length === 0) {
+        return res.status(400).json({ ok: false, message: "Minimal 1 produk pengadaan wajib dipilih." });
       }
       try {
-        let sourceLabelSnapshot = "Central Warehouse (PT AINK JAYA SEJAHTERA)";
-        let resolvedSourceWhId = sourceWarehouseId;
-        let resolvedSourcePartnerId = sourcePartnerId;
-        let resolvedSourceSupplierId = sourceSupplierId;
-        if (sourceType === "hq") {
-          const whRows = await db.select().from(warehouses).where(eq18(warehouses.id, resolvedSourceWhId || "wh-main-central")).limit(1);
-          if (whRows.length === 0 || whRows[0].warehouseType !== "main") {
-            return res.status(400).json({ ok: false, message: "Gudang Pusat tidak valid." });
-          }
-          resolvedSourceWhId = whRows[0].id;
-          sourceLabelSnapshot = whRows[0].name;
-          resolvedSourcePartnerId = null;
-          resolvedSourceSupplierId = null;
-        } else if (sourceType === "distributor") {
-          const whRows = await db.select().from(warehouses).where(
-            and15(
-              eq18(warehouses.id, resolvedSourceWhId || ""),
-              eq18(warehouses.warehouseType, "distributor")
-            )
-          ).limit(1);
-          if (whRows.length === 0 || !whRows[0].partnerProfileId) {
-            return res.status(400).json({ ok: false, message: "Gudang Distributor resmi tidak ditemukan." });
-          }
-          resolvedSourceWhId = whRows[0].id;
-          resolvedSourcePartnerId = whRows[0].partnerProfileId;
-          sourceLabelSnapshot = whRows[0].name;
-          resolvedSourceSupplierId = null;
-        } else {
-          const supRows = await db.select().from(suppliers).where(and15(eq18(suppliers.id, resolvedSourceSupplierId || ""), eq18(suppliers.status, "active"))).limit(1);
-          if (supRows.length === 0) {
-            return res.status(400).json({ ok: false, message: "Supplier terverifikasi perusahaan tidak ditemukan." });
-          }
-          sourceLabelSnapshot = `${supRows[0].name} (${supRows[0].code})`;
-          resolvedSourceWhId = null;
-          resolvedSourcePartnerId = null;
+        const whRows = await db.select().from(warehouses).where(eq18(warehouses.id, sourceWarehouseId || "wh-main-central")).limit(1);
+        if (whRows.length === 0 || whRows[0].warehouseType !== "main") {
+          return res.status(400).json({ ok: false, message: "Gudang Pusat PT AINK JAYA SEJAHTERA tidak valid." });
         }
+        const resolvedSourceWhId = whRows[0].id;
+        const sourceLabelSnapshot = whRows[0].name;
         const prodIds = [...new Set(rawItems.map((i) => String(i.productId ?? "")))];
-        const [prodRows, varRows, priceRows, ruleRows] = await Promise.all([
+        const [prodRows, varRows, priceRows] = await Promise.all([
           db.select().from(products).where(inArray15(products.id, prodIds)),
           db.select().from(productVariants).where(inArray15(productVariants.productId, prodIds)),
-          db.select().from(productPrices).where(inArray15(productPrices.productId, prodIds)),
-          db.select().from(resellerPricingRules).where(inArray15(resellerPricingRules.productId, prodIds))
+          db.select().from(productPrices).where(inArray15(productPrices.productId, prodIds))
         ]);
         const prodMap = new Map(prodRows.map((p) => [p.id, p]));
         const varMap = new Map(varRows.map((v) => [v.id, v]));
@@ -35292,12 +35839,11 @@ function registerDgoinksHubRoutes(app) {
           const baseHubPrice = priceRows.find(
             (p) => p.isActive && p.productId === productId && p.variantId === null && p.priceType === "hub"
           );
-          const rule = ruleRows.find((r) => r.isActive && r.productId === productId && r.variantKey === variantKey);
-          const unitPrice = exactHubPrice?.amount ?? baseHubPrice?.amount ?? rule?.resellerSpecialPrice ?? prod.priceAmount ?? 0;
+          const unitPrice = exactHubPrice?.amount ?? baseHubPrice?.amount ?? 0;
           if (unitPrice <= 0) {
             return res.status(400).json({
               ok: false,
-              message: `Harga pengadaan resmi untuk "${prod.name}" belum ditetapkan perusahaan.`
+              message: `Harga beli khusus DGOINKS Hub (priceType: hub) untuk "${prod.name}" belum ditetapkan perusahaan. Silakan hubungi Admin.`
             });
           }
           const lineTotal = unitPrice * quantityOrdered;
@@ -35317,6 +35863,7 @@ function registerDgoinksHubRoutes(app) {
         }
         const poId = crypto23.randomUUID();
         const poNumber = generateOperationalCode("HPO", crypto23.randomBytes(3).toString("hex"));
+        const initialStatus = saveAsDraft ? "DRAFT" : "SUBMITTED";
         await db.transaction(async (tx) => {
           await tx.insert(hubProcurementOrders).values({
             id: poId,
@@ -35324,12 +35871,12 @@ function registerDgoinksHubRoutes(app) {
             hubPartnerId: ctx.hubPartnerId,
             hubUserId: ctx.userId,
             hubWarehouseId: ctx.hubWarehouseId,
-            sourceType,
+            sourceType: "hq",
             sourceWarehouseId: resolvedSourceWhId,
-            sourcePartnerId: resolvedSourcePartnerId,
-            sourceSupplierId: resolvedSourceSupplierId,
+            sourcePartnerId: null,
+            sourceSupplierId: null,
             sourceLabelSnapshot,
-            status: "submitted",
+            status: initialStatus,
             adminApprovalRequired: true,
             paymentMethod,
             paymentTerms,
@@ -35348,27 +35895,38 @@ function registerDgoinksHubRoutes(app) {
             });
           }
         });
-        await writeAuditLog(db, ctx.userId, "hub_procurement_submitted", "hub_procurement_orders", poId, {
-          poNumber,
-          sourceType,
-          sourceLabelSnapshot,
-          totalAmount: subtotalAmount
-        });
-        await emitAdminNotification(db, {
-          category: "purchase_order",
-          title: `Pengadaan Stok Hub Baru (${poNumber})`,
-          message: `${ctx.hubName} mengajukan pengadaan stok senilai Rp ${subtotalAmount.toLocaleString("id-ID")} dari ${sourceLabelSnapshot}.`,
-          severity: "info",
-          targetEntity: "hub_procurement_orders",
-          targetId: poId,
-          createdByUserId: ctx.userId
-        });
+        await writeAuditLog(
+          db,
+          ctx.userId,
+          saveAsDraft ? "hub_procurement_draft_saved" : "hub_procurement_submitted",
+          "hub_procurement_orders",
+          poId,
+          {
+            poNumber,
+            sourceType: "hq",
+            sourceLabelSnapshot,
+            status: initialStatus,
+            totalAmount: subtotalAmount
+          }
+        );
+        if (!saveAsDraft) {
+          await emitAdminNotification(db, {
+            category: "purchase_order",
+            title: `Pengadaan Stok Hub Baru (${poNumber})`,
+            message: `${ctx.hubName} mengajukan pengadaan stok senilai Rp ${subtotalAmount.toLocaleString("id-ID")} dari ${sourceLabelSnapshot}.`,
+            severity: "info",
+            targetEntity: "hub_procurement_orders",
+            targetId: poId,
+            createdByUserId: ctx.userId
+          });
+        }
         return res.status(201).json({
           ok: true,
           id: poId,
           poNumber,
+          status: initialStatus,
           totalAmount: subtotalAmount,
-          message: `Pengadaan stok ${poNumber} dikirim dan menunggu persetujuan Admin.`
+          message: saveAsDraft ? `Draft PO pengadaan ${poNumber} disimpan.` : `Pengadaan stok ${poNumber} dikirim ke Perusahaan Pusat dan menunggu tinjauan Admin.`
         });
       } catch (err) {
         return res.status(500).json({
@@ -35379,8 +35937,193 @@ function registerDgoinksHubRoutes(app) {
     }
   );
   app.patch(
+    "/api/hub/procurement/:id",
+    requireApprovedActiveHub(["stock_procurement", "purchase_order_history"]),
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.hubCtx;
+      const poId = String(req.params.id ?? "").trim();
+      try {
+        const poRows = await db.select().from(hubProcurementOrders).where(
+          and15(
+            eq18(hubProcurementOrders.id, poId),
+            eq18(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)
+          )
+        ).limit(1);
+        if (poRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Pesanan pengadaan tidak ditemukan." });
+        }
+        const po = poRows[0];
+        const currentStatus = normalizeHubProcurementStatus(po.status);
+        if (!["DRAFT", "REVISION_REQUIRED"].includes(currentStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `PO berstatus "${currentStatus}" tidak dapat diubah. Hanya status DRAFT atau REVISION_REQUIRED yang dapat diperbarui.`
+          });
+        }
+        const paymentMethod = req.body?.paymentMethod ? String(req.body.paymentMethod).trim() : po.paymentMethod;
+        const paymentTerms = req.body?.paymentTerms ? String(req.body.paymentTerms).trim() : po.paymentTerms;
+        const notes = req.body?.notes !== void 0 ? String(req.body.notes ?? "").trim() || null : po.notes;
+        const shouldSubmit = Boolean(req.body?.submit);
+        const rawItems = Array.isArray(req.body?.items) ? req.body.items : null;
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        let nextSubtotal = po.subtotalAmount;
+        const newLines = [];
+        if (rawItems) {
+          if (rawItems.length === 0) {
+            return res.status(400).json({ ok: false, message: "Minimal 1 produk wajib diisi pada PO." });
+          }
+          const prodIds = [...new Set(rawItems.map((i) => String(i.productId ?? "")))];
+          const [prodRows, varRows, priceRows] = await Promise.all([
+            db.select().from(products).where(inArray15(products.id, prodIds)),
+            db.select().from(productVariants).where(inArray15(productVariants.productId, prodIds)),
+            db.select().from(productPrices).where(inArray15(productPrices.productId, prodIds))
+          ]);
+          const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+          const varMap = new Map(varRows.map((v) => [v.id, v]));
+          nextSubtotal = 0;
+          for (const it of rawItems) {
+            const productId = String(it?.productId ?? "").trim();
+            const variantId = it?.variantId ? String(it.variantId).trim() : null;
+            const variantKey = variantId || "__BASE__";
+            const quantityOrdered = Math.floor(Number(it?.quantity ?? 0));
+            const prod = prodMap.get(productId);
+            if (!prod || prod.status !== "active" || !Number.isFinite(quantityOrdered) || quantityOrdered <= 0) {
+              return res.status(400).json({ ok: false, message: "Produk pengadaan dan jumlah > 0 wajib valid." });
+            }
+            const exactHubPrice = priceRows.find(
+              (p) => p.isActive && p.productId === productId && p.variantId === variantId && p.priceType === "hub"
+            );
+            const baseHubPrice = priceRows.find(
+              (p) => p.isActive && p.productId === productId && p.variantId === null && p.priceType === "hub"
+            );
+            const unitPrice = exactHubPrice?.amount ?? baseHubPrice?.amount ?? 0;
+            if (unitPrice <= 0) {
+              return res.status(400).json({
+                ok: false,
+                message: `Harga beli khusus DGOINKS Hub untuk "${prod.name}" belum ditetapkan perusahaan.`
+              });
+            }
+            const lineTotal = unitPrice * quantityOrdered;
+            nextSubtotal += lineTotal;
+            const variant = variantId ? varMap.get(variantId) : null;
+            newLines.push({
+              productId,
+              variantId,
+              variantKey,
+              productNameSnapshot: prod.name,
+              variantNameSnapshot: variant?.variantName ?? null,
+              skuSnapshot: variant?.sku ?? prod.sku,
+              unitPriceSnapshot: unitPrice,
+              quantityOrdered,
+              lineTotalAmount: lineTotal
+            });
+          }
+        }
+        const nextStatus = shouldSubmit ? "SUBMITTED" : currentStatus;
+        await db.transaction(async (tx) => {
+          if (rawItems) {
+            await tx.delete(hubProcurementItems).where(eq18(hubProcurementItems.procurementOrderId, poId));
+            for (const line of newLines) {
+              await tx.insert(hubProcurementItems).values({
+                id: crypto23.randomUUID(),
+                procurementOrderId: poId,
+                ...line
+              });
+            }
+          }
+          await tx.update(hubProcurementOrders).set({
+            paymentMethod,
+            paymentTerms,
+            notes,
+            subtotalAmount: nextSubtotal,
+            totalAmount: nextSubtotal + (po.shippingCostAmount || 0),
+            status: nextStatus,
+            updatedAt: nowIso
+          }).where(eq18(hubProcurementOrders.id, poId));
+        });
+        await writeAuditLog(db, ctx.userId, "hub_procurement_updated", "hub_procurement_orders", poId, {
+          poNumber: po.poNumber,
+          nextStatus,
+          totalAmount: nextSubtotal
+        });
+        return res.json({
+          ok: true,
+          status: nextStatus,
+          totalAmount: nextSubtotal,
+          message: shouldSubmit ? `PO ${po.poNumber} berhasil dikirim ulang ke Pusat.` : `PO ${po.poNumber} berhasil diperbarui.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui PO pengadaan Hub."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/hub/procurement/:id/cancel",
+    requireApprovedActiveHub("purchase_order_history"),
+    async (req, res) => {
+      const db = getDb();
+      const ctx = req.hubCtx;
+      const poId = String(req.params.id ?? "").trim();
+      const reason = String(req.body?.reason ?? "").trim() || "Dibatalkan oleh DGOINKS Hub";
+      try {
+        const poRows = await db.select().from(hubProcurementOrders).where(
+          and15(
+            eq18(hubProcurementOrders.id, poId),
+            eq18(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)
+          )
+        ).limit(1);
+        if (poRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Pesanan pengadaan tidak ditemukan." });
+        }
+        const po = poRows[0];
+        const currentStatus = normalizeHubProcurementStatus(po.status);
+        const cancellableBeforeShip = [
+          "DRAFT",
+          "SUBMITTED",
+          "UNDER_REVIEW",
+          "REVISION_REQUIRED",
+          "APPROVED",
+          "PAYMENT_PENDING",
+          "PAYMENT_VERIFIED",
+          "PROCESSING",
+          "READY_TO_SHIP"
+        ];
+        if (!cancellableBeforeShip.includes(currentStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `PO berstatus "${currentStatus}" tidak dapat dibatalkan karena sudah dikirim atau selesai.`
+          });
+        }
+        await db.update(hubProcurementOrders).set({
+          status: "CANCELLED",
+          notes: reason,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }).where(eq18(hubProcurementOrders.id, poId));
+        await writeAuditLog(db, ctx.userId, "hub_procurement_cancelled_by_hub", "hub_procurement_orders", poId, {
+          poNumber: po.poNumber,
+          fromStatus: currentStatus,
+          reason
+        });
+        return res.json({
+          ok: true,
+          status: "CANCELLED",
+          message: `PO pengadaan ${po.poNumber} berhasil dibatalkan.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal membatalkan PO pengadaan Hub."
+        });
+      }
+    }
+  );
+  app.patch(
     "/api/hub/procurement/:id/payment-reference",
-    requireApprovedActiveHub("stock_procurement"),
+    requireApprovedActiveHub(["stock_procurement", "purchase_order_history"]),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -35486,10 +36229,11 @@ function registerDgoinksHubRoutes(app) {
             return res.status(404).json({ ok: false, message: "Dokumen pengadaan Hub tidak ditemukan." });
           }
           poRow = rows[0];
-          if (!["dispatched", "partially_received"].includes(poRow.status)) {
+          const normalizedPoStatus = normalizeHubProcurementStatus(poRow.status);
+          if (!["SHIPPED", "PARTIALLY_RECEIVED"].includes(normalizedPoStatus)) {
             return res.status(400).json({
               ok: false,
-              message: `Penerimaan barang hanya dapat dilakukan untuk pengadaan berstatus dispatched/partially_received (status saat ini: ${poRow.status}).`
+              message: `Penerimaan barang hanya dapat dilakukan untuk pengadaan berstatus SHIPPED atau PARTIALLY_RECEIVED (status saat ini: ${normalizedPoStatus}).`
             });
           }
           sourceLabel = poRow.sourceLabelSnapshot;
@@ -35512,6 +36256,7 @@ function registerDgoinksHubRoutes(app) {
         const prodRows = await db.select().from(products).where(inArray15(products.id, prodIds));
         const prodMap = new Map(prodRows.map((p) => [p.id, p]));
         let anyDiscrepancy = false;
+        let totalReceivedAllLines = 0;
         const preparedLines = [];
         for (const l of rawLines) {
           const procurementItemId = l?.procurementItemId ? String(l.procurementItemId).trim() : null;
@@ -35519,7 +36264,8 @@ function registerDgoinksHubRoutes(app) {
           const productId = matchedPoItem?.productId ?? String(l?.productId ?? "").trim();
           const variantId = matchedPoItem ? matchedPoItem.variantId : l?.variantId ? String(l.variantId).trim() : null;
           const variantKey = variantId || "__BASE__";
-          const remainingExpected = matchedPoItem ? Math.max(0, matchedPoItem.quantityOrdered - matchedPoItem.quantityReceived) : Math.floor(Number(l?.quantityExpected ?? 0));
+          const ceilingQty = matchedPoItem ? matchedPoItem.quantityShipped > 0 ? matchedPoItem.quantityShipped : matchedPoItem.quantityOrdered : Math.floor(Number(l?.quantityExpected ?? 0));
+          const remainingExpected = matchedPoItem ? Math.max(0, ceilingQty - matchedPoItem.quantityReceived) : ceilingQty;
           const calc = computeGoodsReceiptLine({
             quantityExpected: remainingExpected,
             quantityReceivedGood: Number(l?.quantityReceivedGood ?? 0),
@@ -35531,10 +36277,11 @@ function registerDgoinksHubRoutes(app) {
           if (matchedPoItem && calc.quantityReceivedTotal > remainingExpected) {
             return res.status(400).json({
               ok: false,
-              message: `Jumlah diterima (${calc.quantityReceivedTotal}) untuk "${matchedPoItem.productNameSnapshot}" melebihi sisa pesanan (${remainingExpected}).`
+              message: `Jumlah diterima (${calc.quantityReceivedTotal}) untuk "${matchedPoItem.productNameSnapshot}" melebihi sisa dikirim (${remainingExpected}).`
             });
           }
           if (calc.hasDiscrepancy) anyDiscrepancy = true;
+          totalReceivedAllLines += calc.quantityReceivedTotal;
           const prodName = matchedPoItem?.productNameSnapshot ?? prodMap.get(productId)?.name ?? "Produk DGOINKS";
           preparedLines.push({
             procurementItemId,
@@ -35546,12 +36293,21 @@ function registerDgoinksHubRoutes(app) {
             quantityReceivedGood: calc.quantityReceivedGood,
             quantityDamaged: calc.quantityDamaged,
             discrepancyQty: calc.discrepancyQty,
-            conditionNotes: l?.conditionNotes ? String(l.conditionNotes).trim() : null
+            conditionNotes: l?.conditionNotes ? String(l.conditionNotes).trim() : null,
+            batchCode: l?.batchCode ? String(l.batchCode).trim() : matchedPoItem?.batchCode ?? null,
+            expiryDate: l?.expiryDate ? String(l.expiryDate).trim() : matchedPoItem?.expiryDate ?? null
+          });
+        }
+        if (totalReceivedAllLines <= 0) {
+          return res.status(400).json({
+            ok: false,
+            message: "Total barang diterima (baik + rusak) harus lebih dari 0."
           });
         }
         const grnId = crypto23.randomUUID();
         const receiptNumber = generateOperationalCode("HGR", crypto23.randomBytes(3).toString("hex"));
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        let updatedProcurementStatus = null;
         await db.transaction(async (tx) => {
           await tx.insert(hubGoodsReceipts).values({
             id: grnId,
@@ -35608,7 +36364,7 @@ function registerDgoinksHubRoutes(app) {
                 actorUserId: ctx.userId
               });
             }
-            if (line.quantityDamaged > 0) {
+            if (line.quantityDamaged > 0 || line.batchCode || line.expiryDate) {
               const existingExt = await tx.select().from(hubStockExtensions).where(
                 and15(
                   eq18(hubStockExtensions.warehouseId, ctx.hubWarehouseId),
@@ -35619,6 +36375,8 @@ function registerDgoinksHubRoutes(app) {
               if (existingExt.length > 0) {
                 await tx.update(hubStockExtensions).set({
                   quantityUnsellable: existingExt[0].quantityUnsellable + line.quantityDamaged,
+                  batchCode: line.batchCode ?? existingExt[0].batchCode,
+                  expiryDate: line.expiryDate ?? existingExt[0].expiryDate,
                   updatedByUserId: ctx.userId,
                   updatedAt: nowIso
                 }).where(eq18(hubStockExtensions.id, existingExt[0].id));
@@ -35631,6 +36389,8 @@ function registerDgoinksHubRoutes(app) {
                   variantKey: line.variantKey,
                   quantityUnsellable: line.quantityDamaged,
                   minStockThreshold: 5,
+                  batchCode: line.batchCode,
+                  expiryDate: line.expiryDate,
                   updatedByUserId: ctx.userId,
                   updatedAt: nowIso
                 });
@@ -35648,7 +36408,9 @@ function registerDgoinksHubRoutes(app) {
               const existingPoItem = poItemMap.get(line.procurementItemId);
               if (existingPoItem) {
                 await tx.update(hubProcurementItems).set({
-                  quantityReceived: existingPoItem.quantityReceived + line.quantityReceivedGood + line.quantityDamaged
+                  quantityReceived: existingPoItem.quantityReceived + line.quantityReceivedGood + line.quantityDamaged,
+                  batchCode: line.batchCode ?? existingPoItem.batchCode,
+                  expiryDate: line.expiryDate ?? existingPoItem.expiryDate
                 }).where(eq18(hubProcurementItems.id, line.procurementItemId));
               }
             }
@@ -35658,8 +36420,11 @@ function registerDgoinksHubRoutes(app) {
             const allFulfilled = refreshedItems.every(
               (ri) => ri.quantityReceived >= ri.quantityOrdered
             );
+            const receivedQtyTotal = refreshedItems.reduce((s, ri) => s + ri.quantityReceived, 0);
+            updatedProcurementStatus = allFulfilled ? "RECEIVED" : "PARTIALLY_RECEIVED";
             await tx.update(hubProcurementOrders).set({
-              status: allFulfilled ? "received" : "partially_received",
+              status: updatedProcurementStatus,
+              receivedQtyTotal,
               updatedAt: nowIso
             }).where(eq18(hubProcurementOrders.id, poRow.id));
           }
@@ -35685,6 +36450,7 @@ function registerDgoinksHubRoutes(app) {
           id: grnId,
           receiptNumber,
           hasDiscrepancy: anyDiscrepancy,
+          procurementStatus: updatedProcurementStatus,
           message: anyDiscrepancy ? `Penerimaan ${receiptNumber} tercatat dengan selisih/rusak. Stok baik masuk ke inventaris Hub dan laporan selisih dikirim ke Admin.` : `Penerimaan ${receiptNumber} berhasil dikonfirmasi dan stok baik telah masuk ke inventaris Hub.`
         });
       } catch (err) {
@@ -35844,7 +36610,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.patch(
     "/api/hub/orders/:id/status",
-    requireApprovedActiveHub("incoming_orders"),
+    requireApprovedActiveHub(["incoming_orders", "delivery_orders"]),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -35882,18 +36648,41 @@ function registerDgoinksHubRoutes(app) {
           await tx.update(orders).set({
             orderStatus: nextStatus,
             fulfillmentStatus: nextStatus,
+            ...courierName ? { deliveryCourier: courierName } : {},
+            ...trackingNumber ? { deliveryTrackingNumber: trackingNumber } : {},
+            ...nextStatus === "shipped" ? { shippedAt: order.shippedAt ?? nowIso } : {},
+            ...nextStatus === "completed" ? { deliveredAt: order.deliveredAt ?? nowIso } : {},
             updatedAt: nowIso
           }).where(eq18(orders.id, orderId));
-          await tx.update(fulfillments).set({
-            status: nextStatus,
-            courierName: courierName ?? void 0,
-            trackingNumber: trackingNumber ?? void 0,
-            packedByUserId: nextStatus === "packed" ? ctx.userId : void 0,
-            dispatchedAt: nextStatus === "shipped" ? nowIso : void 0,
-            deliveredAt: nextStatus === "completed" ? nowIso : void 0,
-            notes: notes ?? void 0,
-            updatedAt: nowIso
-          }).where(and15(eq18(fulfillments.orderId, orderId), eq18(fulfillments.warehouseId, ctx.hubWarehouseId)));
+          const existingFul = await tx.select({ id: fulfillments.id }).from(fulfillments).where(and15(eq18(fulfillments.orderId, orderId), eq18(fulfillments.warehouseId, ctx.hubWarehouseId))).limit(1);
+          if (existingFul.length > 0) {
+            await tx.update(fulfillments).set({
+              status: nextStatus,
+              courierName: courierName ?? void 0,
+              trackingNumber: trackingNumber ?? void 0,
+              packedByUserId: nextStatus === "packed" ? ctx.userId : void 0,
+              dispatchedAt: nextStatus === "shipped" ? nowIso : void 0,
+              deliveredAt: nextStatus === "completed" ? nowIso : void 0,
+              notes: notes ?? void 0,
+              updatedAt: nowIso
+            }).where(eq18(fulfillments.id, existingFul[0].id));
+          } else {
+            await tx.insert(fulfillments).values({
+              id: crypto23.randomUUID(),
+              fulfillmentNumber: generateOperationalCode("FUL", crypto23.randomBytes(3).toString("hex")),
+              orderId,
+              warehouseId: ctx.hubWarehouseId,
+              status: nextStatus,
+              courierName,
+              trackingNumber,
+              packedByUserId: nextStatus === "packed" ? ctx.userId : null,
+              dispatchedAt: nextStatus === "shipped" ? nowIso : null,
+              deliveredAt: nextStatus === "completed" ? nowIso : null,
+              notes,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+          }
           await tx.insert(orderStatusHistory).values({
             id: crypto23.randomUUID(),
             orderId,
@@ -35919,6 +36708,16 @@ function registerDgoinksHubRoutes(app) {
             });
           }
         });
+        if (nextStatus === "completed") {
+          await autoApproveCommissionOnOrderDelivered(db, orderId, ctx.userId);
+        } else if (nextStatus === "cancelled") {
+          await cancelOrReverseOrderCommissions(
+            db,
+            orderId,
+            ctx.userId,
+            notes || `Pesanan ${order.orderNumber} dibatalkan oleh ${ctx.hubName}`
+          );
+        }
         await writeAuditLog(db, ctx.userId, "hub_order_status_updated", "orders", orderId, {
           orderNumber: order.orderNumber,
           nextStatus,
@@ -36053,14 +36852,14 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/dropship-orders",
-    requireApprovedActiveHub("dropship_orders"),
+    requireApprovedActiveHub("delivery_orders"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
       if (!ctx.hubProfile.dropshipEnabled) {
         return res.status(403).json({
           ok: false,
-          message: "Layanan Dropship dinonaktifkan untuk DGOINKS Hub ini oleh Administrator."
+          message: "Layanan Pengiriman / Dropship dinonaktifkan untuk DGOINKS Hub ini oleh Administrator."
         });
       }
       try {
@@ -36081,21 +36880,21 @@ function registerDgoinksHubRoutes(app) {
         return res.status(500).json({
           ok: false,
           items: [],
-          message: err instanceof Error ? err.message : "Gagal memuat pesanan Dropship Hub."
+          message: err instanceof Error ? err.message : "Gagal memuat pesanan pengiriman Hub."
         });
       }
     }
   );
   app.patch(
     "/api/hub/dropship-orders/:id/status",
-    requireApprovedActiveHub("dropship_orders"),
+    requireApprovedActiveHub("delivery_orders"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
       if (!ctx.hubProfile.dropshipEnabled) {
         return res.status(403).json({
           ok: false,
-          message: "Layanan Dropship dinonaktifkan oleh Administrator untuk Hub ini."
+          message: "Layanan Pengiriman / Dropship dinonaktifkan oleh Administrator untuk Hub ini."
         });
       }
       const orderId = String(req.params.id ?? "").trim();
@@ -36115,14 +36914,14 @@ function registerDgoinksHubRoutes(app) {
           db.select().from(payments).where(eq18(payments.orderId, orderId)).limit(1)
         ]);
         if (orderRows.length === 0) {
-          return res.status(404).json({ ok: false, message: "Pesanan Dropship tidak ditemukan." });
+          return res.status(404).json({ ok: false, message: "Pesanan pengiriman tidak ditemukan." });
         }
         const order = orderRows[0];
         const belongsToHub = order.fulfillmentPartnerId === ctx.hubPartnerId || order.warehouseId === ctx.hubWarehouseId || itemRows.some((it) => it.fulfillmentSourceType === "dropship_hub");
         if (!belongsToHub) {
           return res.status(403).json({
             ok: false,
-            message: "Anda tidak memiliki akses ke pesanan Dropship milik Hub lain."
+            message: "Anda tidak memiliki akses ke pesanan milik Hub lain."
           });
         }
         const currentDropshipStatus = mapOrderStatusToHubDropshipStatus(
@@ -36132,7 +36931,7 @@ function registerDgoinksHubRoutes(app) {
         if (!canTransitionHubDropshipStatus(currentDropshipStatus, nextStatus)) {
           return res.status(400).json({
             ok: false,
-            message: `Transisi status Dropship dari "${currentDropshipStatus}" ke "${nextStatus}" tidak diizinkan.`
+            message: `Transisi status dari "${currentDropshipStatus}" ke "${nextStatus}" tidak diizinkan.`
           });
         }
         const pay = payRows[0] ?? null;
@@ -36149,25 +36948,48 @@ function registerDgoinksHubRoutes(app) {
           await tx.update(orders).set({
             orderStatus: nextOrderStatus,
             fulfillmentStatus: nextStatus,
+            ...courierName ? { deliveryCourier: courierName } : {},
+            ...trackingNumber ? { deliveryTrackingNumber: trackingNumber } : {},
+            ...nextStatus === "SHIPPED" ? { shippedAt: order.shippedAt ?? nowIso } : {},
+            ...nextStatus === "DELIVERED" ? { deliveredAt: order.deliveredAt ?? nowIso } : {},
             updatedAt: nowIso
           }).where(eq18(orders.id, orderId));
-          await tx.update(fulfillments).set({
-            status: nextStatus.toLowerCase(),
-            courierName: courierName ?? void 0,
-            trackingNumber: trackingNumber ?? void 0,
-            packedByUserId: nextStatus === "PACKING" || nextStatus === "READY_TO_SHIP" ? ctx.userId : void 0,
-            dispatchedAt: nextStatus === "SHIPPED" ? nowIso : void 0,
-            deliveredAt: nextStatus === "DELIVERED" ? nowIso : void 0,
-            notes: exceptionNote ?? void 0,
-            updatedAt: nowIso
-          }).where(and15(eq18(fulfillments.orderId, orderId), eq18(fulfillments.warehouseId, ctx.hubWarehouseId)));
+          const existingFul = await tx.select({ id: fulfillments.id }).from(fulfillments).where(and15(eq18(fulfillments.orderId, orderId), eq18(fulfillments.warehouseId, ctx.hubWarehouseId))).limit(1);
+          if (existingFul.length > 0) {
+            await tx.update(fulfillments).set({
+              status: nextStatus.toLowerCase(),
+              courierName: courierName ?? void 0,
+              trackingNumber: trackingNumber ?? void 0,
+              packedByUserId: nextStatus === "PACKING" || nextStatus === "READY_TO_SHIP" ? ctx.userId : void 0,
+              dispatchedAt: nextStatus === "SHIPPED" ? nowIso : void 0,
+              deliveredAt: nextStatus === "DELIVERED" ? nowIso : void 0,
+              notes: exceptionNote ?? void 0,
+              updatedAt: nowIso
+            }).where(eq18(fulfillments.id, existingFul[0].id));
+          } else {
+            await tx.insert(fulfillments).values({
+              id: crypto23.randomUUID(),
+              fulfillmentNumber: generateOperationalCode("FUL", crypto23.randomBytes(3).toString("hex")),
+              orderId,
+              warehouseId: ctx.hubWarehouseId,
+              status: nextStatus.toLowerCase(),
+              courierName,
+              trackingNumber,
+              packedByUserId: nextStatus === "PACKING" || nextStatus === "READY_TO_SHIP" ? ctx.userId : null,
+              dispatchedAt: nextStatus === "SHIPPED" ? nowIso : null,
+              deliveredAt: nextStatus === "DELIVERED" ? nowIso : null,
+              notes: exceptionNote,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+          }
           await tx.insert(orderStatusHistory).values({
             id: crypto23.randomUUID(),
             orderId,
             fromStatus: order.orderStatus,
             toStatus: nextOrderStatus,
             changedByUserId: ctx.userId,
-            reason: exceptionNote || `Dropship Hub (${ctx.hubName}): ${currentDropshipStatus} -> ${nextStatus}`
+            reason: exceptionNote || `Pengiriman Hub (${ctx.hubName}): ${currentDropshipStatus} -> ${nextStatus}`
           });
           const hubItems = itemRows.length > 0 ? itemRows : await tx.select().from(orderItems).where(eq18(orderItems.orderId, orderId));
           const wasReserved = isStockReservedStatus(order.orderStatus);
@@ -36178,7 +37000,7 @@ function registerDgoinksHubRoutes(app) {
               fallbackWarehouseId: ctx.hubWarehouseId,
               items: hubItems,
               actorUserId: ctx.userId,
-              reason: `Pembatalan Dropship Hub ${order.orderNumber}`
+              reason: `Pembatalan Pengiriman Hub ${order.orderNumber}`
             });
           } else if (wasReserved && (nextStatus === "SHIPPED" || nextStatus === "DELIVERED")) {
             await commitOrderStockReservationsTx(tx, {
@@ -36188,6 +37010,16 @@ function registerDgoinksHubRoutes(app) {
             });
           }
         });
+        if (nextStatus === "DELIVERED") {
+          await autoApproveCommissionOnOrderDelivered(db, orderId, ctx.userId);
+        } else if (nextStatus === "CANCELLED") {
+          await cancelOrReverseOrderCommissions(
+            db,
+            orderId,
+            ctx.userId,
+            exceptionNote || `Pembatalan pesanan Hub ${order.orderNumber}`
+          );
+        }
         await writeAuditLog(db, ctx.userId, "hub_dropship_status_updated", "orders", orderId, {
           orderNumber: order.orderNumber,
           fromStatus: currentDropshipStatus,
@@ -36351,7 +37183,13 @@ function registerDgoinksHubRoutes(app) {
           await db.update(hubPickupRecords).set({ status: "READY_FOR_PICKUP", readyAt: nowIso, updatedAt: nowIso }).where(eq18(hubPickupRecords.id, pickupRecord.id));
           pickupRecord = { ...pickupRecord, status: "READY_FOR_PICKUP", readyAt: nowIso };
         }
-        await db.update(orders).set({ orderStatus: "packed", fulfillmentStatus: "READY_FOR_PICKUP", updatedAt: nowIso }).where(eq18(orders.id, orderId));
+        await db.update(orders).set({
+          orderStatus: "packed",
+          fulfillmentStatus: "READY_FOR_PICKUP",
+          fulfillmentMethod: "PICKUP",
+          pickupReadyAt: nowIso,
+          updatedAt: nowIso
+        }).where(eq18(orders.id, orderId));
         if (order.buyerUserId) {
           await createAndQueueBusinessNotification(db, {
             recipientUserId: order.buyerUserId,
@@ -36437,6 +37275,9 @@ function registerDgoinksHubRoutes(app) {
           await tx.update(orders).set({
             orderStatus: "completed",
             fulfillmentStatus: "PICKED_UP",
+            fulfillmentMethod: "PICKUP",
+            pickedUpAt: nowIso,
+            deliveredAt: nowIso,
             updatedAt: nowIso
           }).where(eq18(orders.id, rec.orderId));
           await tx.insert(orderStatusHistory).values({
@@ -36455,6 +37296,7 @@ function registerDgoinksHubRoutes(app) {
             });
           }
         });
+        await autoApproveCommissionOnOrderDelivered(db, rec.orderId, ctx.userId);
         await writeAuditLog(db, ctx.userId, "hub_pickup_completed", "hub_pickup_records", rec.id, {
           orderId: rec.orderId,
           pickupCode
@@ -36476,57 +37318,56 @@ function registerDgoinksHubRoutes(app) {
       }
     }
   );
-  app.post(
-    "/api/hub/pos/lookup-buyer",
-    requireApprovedActiveHub("pos"),
-    async (req, res) => {
-      const db = getDb();
-      const memberId = String(req.body?.memberId ?? "").trim().toUpperCase();
-      if (!memberId || !/^ID\d{5,}$/i.test(memberId)) {
-        return res.status(400).json({
-          ok: false,
-          message: "Masukkan ID Anggota yang valid (contoh: ID00001)."
-        });
-      }
-      try {
-        const rows = await db.select({
-          userId: users.id,
-          memberId: users.memberId,
-          fullName: users.fullName,
-          phoneWhatsapp: users.phoneWhatsapp,
-          accountStatus: users.accountStatus
-        }).from(users).where(eq18(users.memberId, memberId)).limit(1);
-        if (rows.length === 0 || rows[0].accountStatus === "suspended") {
-          return res.status(404).json({ ok: false, message: `ID Anggota "${memberId}" tidak ditemukan.` });
-        }
-        const partnerRows = await db.select({
-          id: partnerProfiles.id,
-          partnerCode: partnerProfiles.partnerCode,
-          partnerTier: partnerProfiles.partnerTier,
-          businessName: partnerProfiles.businessName,
-          verificationStatus: partnerProfiles.verificationStatus
-        }).from(partnerProfiles).where(eq18(partnerProfiles.userId, rows[0].userId)).limit(1);
-        const activePartner = partnerRows[0] && partnerRows[0].verificationStatus === "approved" ? partnerRows[0] : null;
-        const suggestedBuyerType = activePartner?.partnerTier === "reseller" ? "reseller" : activePartner?.partnerTier === "dgoinks_hub" || activePartner?.partnerTier === "distributor" ? "partner_hub" : "registered_customer";
-        return res.json({
-          ok: true,
-          buyer: {
-            userId: rows[0].userId,
-            memberId: rows[0].memberId,
-            fullName: rows[0].fullName,
-            phoneWhatsapp: rows[0].phoneWhatsapp,
-            partnerProfile: activePartner,
-            suggestedBuyerType
-          }
-        });
-      } catch (err) {
-        return res.status(500).json({
-          ok: false,
-          message: err instanceof Error ? err.message : "Gagal mencari ID Anggota."
-        });
-      }
+  async function handlePosLookupBuyer(req, res) {
+    const db = getDb();
+    const rawMemberId = req.body?.memberId ?? req.query?.memberId ?? "";
+    const memberId = String(rawMemberId).trim().toUpperCase();
+    if (!memberId || !/^ID\d{5,}$/i.test(memberId)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Masukkan ID Anggota yang valid (contoh: ID00001)."
+      });
     }
-  );
+    try {
+      const rows = await db.select({
+        userId: users.id,
+        memberId: users.memberId,
+        fullName: users.fullName,
+        phoneWhatsapp: users.phoneWhatsapp,
+        accountStatus: users.accountStatus
+      }).from(users).where(eq18(users.memberId, memberId)).limit(1);
+      if (rows.length === 0 || rows[0].accountStatus === "suspended") {
+        return res.status(404).json({ ok: false, message: `ID Anggota "${memberId}" tidak ditemukan.` });
+      }
+      const partnerRows = await db.select({
+        id: partnerProfiles.id,
+        partnerCode: partnerProfiles.partnerCode,
+        partnerTier: partnerProfiles.partnerTier,
+        businessName: partnerProfiles.businessName,
+        verificationStatus: partnerProfiles.verificationStatus
+      }).from(partnerProfiles).where(eq18(partnerProfiles.userId, rows[0].userId)).limit(1);
+      const activePartner = partnerRows[0] && partnerRows[0].verificationStatus === "approved" ? partnerRows[0] : null;
+      const suggestedBuyerType = activePartner?.partnerTier === "reseller" ? "reseller" : activePartner?.partnerTier === "dgoinks_hub" ? "partner_hub" : "registered_customer";
+      return res.json({
+        ok: true,
+        buyer: {
+          userId: rows[0].userId,
+          memberId: rows[0].memberId,
+          fullName: rows[0].fullName,
+          phoneWhatsapp: rows[0].phoneWhatsapp,
+          partnerProfile: activePartner,
+          suggestedBuyerType
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal mencari ID Anggota."
+      });
+    }
+  }
+  app.get("/api/hub/pos/lookup-buyer", requireApprovedActiveHub("pos"), handlePosLookupBuyer);
+  app.post("/api/hub/pos/lookup-buyer", requireApprovedActiveHub("pos"), handlePosLookupBuyer);
   app.post(
     "/api/hub/pos/transactions",
     requireApprovedActiveHub("pos"),
@@ -36544,8 +37385,10 @@ function registerDgoinksHubRoutes(app) {
       const buyerMemberId = req.body?.buyerMemberId ? String(req.body.buyerMemberId).trim().toUpperCase() : null;
       const buyerNameInput = String(req.body?.buyerName ?? "").trim();
       const buyerPhone = req.body?.buyerPhone ? String(req.body.buyerPhone).trim() : null;
-      const paymentMethod = String(req.body?.paymentMethod ?? "qris_manual").trim();
-      const cashAmountReceived = req.body?.cashAmountReceived != null ? Number(req.body.cashAmountReceived) : null;
+      const rawPaymentMethod = String(req.body?.paymentMethod ?? "qris_manual").trim();
+      const paymentMethod = rawPaymentMethod === "qris" ? "qris_manual" : rawPaymentMethod;
+      const rawCash = req.body?.cashAmountReceived ?? req.body?.cashReceivedAmount;
+      const cashAmountReceived = rawCash != null ? Number(rawCash) : null;
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
       if (fulfillmentKind === "reseller_stock_purchase" && !ctx.hubProfile.resellerStockSaleEnabled) {
@@ -36960,7 +37803,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/shipping",
-    requireApprovedActiveHub("shipping"),
+    requireApprovedActiveHub("delivery_orders"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -37049,7 +37892,7 @@ function registerDgoinksHubRoutes(app) {
   );
   app.get(
     "/api/hub/resellers",
-    requireApprovedActiveHub("resellers_served"),
+    requireApprovedActiveHub("customers"),
     async (req, res) => {
       const db = getDb();
       const ctx = req.hubCtx;
@@ -37141,8 +37984,8 @@ function registerDgoinksHubRoutes(app) {
         const posResellerStockSales = posRows.filter((p) => p.status === "completed" && p.fulfillmentKind === "reseller_stock_purchase").reduce((s, p) => s + p.totalAmount, 0);
         const poResellerStockSales = rPos.filter((po) => po.status !== "cancelled").reduce((s, po) => s + po.totalAmount, 0);
         const onlineAndPickupSalesTotal = orderRows.filter((o) => !posOrderIds.has(o.id) && o.orderStatus !== "cancelled").reduce((s, o) => s + o.totalAmount, 0);
-        const stockPurchaseTotal = procRows.filter((pr) => !["cancelled", "rejected"].includes(pr.status)).reduce((s, pr) => s + pr.subtotalAmount, 0);
-        const shippingCostTotal = procRows.filter((pr) => !["cancelled", "rejected"].includes(pr.status)).reduce((s, pr) => s + pr.shippingCostAmount, 0);
+        const stockPurchaseTotal = procRows.filter((pr) => !["CANCELLED", "REJECTED"].includes(normalizeHubProcurementStatus(pr.status))).reduce((s, pr) => s + pr.subtotalAmount, 0);
+        const shippingCostTotal = procRows.filter((pr) => !["CANCELLED", "REJECTED"].includes(normalizeHubProcurementStatus(pr.status))).reduce((s, pr) => s + pr.shippingCostAmount, 0);
         const operationalCostTotal = costRows.reduce((s, c) => s + c.amount, 0);
         const approvedCommissionTotal = commRows.reduce((s, c) => s + c.commissionAmount, 0);
         const summary = computeHubOperationalReport({
@@ -37466,6 +38309,7 @@ function registerDgoinksHubAdminRoutes(app) {
         const [
           ownerRows,
           balRows,
+          centralBalRows,
           extRows,
           procRows,
           grnRows,
@@ -37494,6 +38338,15 @@ function registerDgoinksHubAdminRoutes(app) {
             quantityReserved: inventoryBalances.quantityReserved,
             reorderThreshold: inventoryBalances.reorderThreshold
           }).from(inventoryBalances).innerJoin(products, eq19(inventoryBalances.productId, products.id)).leftJoin(productVariants, eq19(inventoryBalances.variantId, productVariants.id)).where(eq19(inventoryBalances.warehouseId, warehouse.id)),
+          db.select({
+            productId: inventoryBalances.productId,
+            productName: products.name,
+            variantId: inventoryBalances.variantId,
+            variantKey: inventoryBalances.variantKey,
+            variantName: productVariants.variantName,
+            quantityAvailable: inventoryBalances.quantityAvailable,
+            quantityReserved: inventoryBalances.quantityReserved
+          }).from(inventoryBalances).innerJoin(products, eq19(inventoryBalances.productId, products.id)).leftJoin(productVariants, eq19(inventoryBalances.variantId, productVariants.id)).where(eq19(inventoryBalances.warehouseId, "wh-main-central")),
           db.select().from(hubStockExtensions).where(eq19(hubStockExtensions.warehouseId, warehouse.id)),
           db.select().from(hubProcurementOrders).where(eq19(hubProcurementOrders.hubPartnerId, partner.id)).orderBy(desc17(hubProcurementOrders.createdAt)).limit(30),
           db.select().from(hubGoodsReceipts).where(eq19(hubGoodsReceipts.hubPartnerId, partner.id)).orderBy(desc17(hubGoodsReceipts.createdAt)).limit(30),
@@ -37536,7 +38389,9 @@ function registerDgoinksHubAdminRoutes(app) {
           return {
             ...b,
             quantityUnsellable: ext?.quantityUnsellable ?? 0,
-            minStockThreshold: ext?.minStockThreshold ?? b.reorderThreshold
+            minStockThreshold: ext?.minStockThreshold ?? b.reorderThreshold,
+            batchCode: ext?.batchCode ?? null,
+            expiryDate: ext?.expiryDate ?? null
           };
         });
         let procItemsByPo = /* @__PURE__ */ new Map();
@@ -37557,15 +38412,27 @@ function registerDgoinksHubAdminRoutes(app) {
             grnItemsByGrn.set(gi.goodsReceiptId, list);
           }
         }
+        const deliveryCoverageAreas = parseHubDeliveryCoverageAreas(
+          hubProfile.deliveryCoverageAreasJson,
+          hubProfile.serviceArea
+        );
         return res.json({
           ok: true,
           owner: ownerRows[0] ?? null,
           partner,
-          hubProfile,
+          hubProfile: {
+            ...hubProfile,
+            deliveryCoverageAreas
+          },
           permissions: parseHubPermissions(hubProfile.permissionsJson),
           warehouse,
           inventory,
-          procurements: procRows.map((p) => ({ ...p, items: procItemsByPo.get(p.id) ?? [] })),
+          centralInventory: centralBalRows,
+          procurements: procRows.map((p) => ({
+            ...p,
+            status: normalizeHubProcurementStatus(p.status),
+            items: procItemsByPo.get(p.id) ?? []
+          })),
           goodsReceipts: grnRows.map((g) => ({ ...g, items: grnItemsByGrn.get(g.id) ?? [] })),
           opnames: opnameRows,
           corrections: corrRows,
@@ -37735,6 +38602,9 @@ function registerDgoinksHubAdminRoutes(app) {
           updatedAt: nowIso
         };
         if (typeof req.body?.pickupEnabled === "boolean") hubUpdates.pickupEnabled = req.body.pickupEnabled;
+        if (typeof req.body?.deliveryEnabled === "boolean") {
+          hubUpdates.deliveryEnabled = req.body.deliveryEnabled;
+        }
         if (typeof req.body?.dropshipEnabled === "boolean") hubUpdates.dropshipEnabled = req.body.dropshipEnabled;
         if (typeof req.body?.posEnabled === "boolean") hubUpdates.posEnabled = req.body.posEnabled;
         if (typeof req.body?.resellerStockSaleEnabled === "boolean") {
@@ -37745,6 +38615,75 @@ function registerDgoinksHubAdminRoutes(app) {
         }
         if (typeof req.body?.trainingCenterEnabled === "boolean") {
           hubUpdates.trainingCenterEnabled = req.body.trainingCenterEnabled;
+        }
+        if (req.body?.deliveryCoverageAreas !== void 0) {
+          const areasRaw = req.body.deliveryCoverageAreas;
+          const normalizedAreas = Array.isArray(areasRaw) ? areasRaw.map((a) => String(a ?? "").trim()).filter(Boolean) : typeof areasRaw === "string" ? areasRaw.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean) : [];
+          hubUpdates.deliveryCoverageAreasJson = JSON.stringify(normalizedAreas);
+        }
+        if (req.body?.deliveryTariffMode !== void 0) {
+          const mode = String(req.body.deliveryTariffMode ?? "").trim().toLowerCase();
+          if (!["unconfigured", "free", "flat"].includes(mode)) {
+            return res.status(400).json({
+              ok: false,
+              message: "Mode tarif pengiriman Hub harus unconfigured, free, atau flat."
+            });
+          }
+          hubUpdates.deliveryTariffMode = mode;
+          if (mode === "free") {
+            hubUpdates.deliveryFlatFeeAmount = 0;
+          } else if (mode === "unconfigured") {
+            hubUpdates.deliveryFlatFeeAmount = null;
+          } else if (mode === "flat") {
+            const fee = Math.round(Number(req.body?.deliveryFlatFeeAmount ?? -1));
+            if (!Number.isFinite(fee) || fee < 0) {
+              return res.status(400).json({
+                ok: false,
+                message: "Tarif pengiriman flat harus diisi angka Rupiah yang valid (>= 0)."
+              });
+            }
+            hubUpdates.deliveryFlatFeeAmount = fee;
+          }
+        } else if (req.body?.deliveryFlatFeeAmount !== void 0) {
+          const rawFee = req.body.deliveryFlatFeeAmount;
+          if (rawFee === null || rawFee === "") {
+            hubUpdates.deliveryFlatFeeAmount = null;
+          } else {
+            const fee = Math.round(Number(rawFee));
+            if (!Number.isFinite(fee) || fee < 0) {
+              return res.status(400).json({
+                ok: false,
+                message: "Tarif flat pengiriman Hub harus bernilai >= 0."
+              });
+            }
+            hubUpdates.deliveryFlatFeeAmount = fee;
+          }
+        }
+        if (req.body?.maxDailyOrders !== void 0) {
+          if (req.body.maxDailyOrders === null || req.body.maxDailyOrders === "") {
+            hubUpdates.maxDailyOrders = null;
+          } else {
+            const cap = Math.floor(Number(req.body.maxDailyOrders));
+            if (!Number.isFinite(cap) || cap < 1) {
+              return res.status(400).json({ ok: false, message: "Batas order harian Hub minimal 1." });
+            }
+            hubUpdates.maxDailyOrders = cap;
+          }
+        }
+        if (req.body?.maxStockCapacityUnits !== void 0) {
+          if (req.body.maxStockCapacityUnits === null || req.body.maxStockCapacityUnits === "") {
+            hubUpdates.maxStockCapacityUnits = null;
+          } else {
+            const cap = Math.floor(Number(req.body.maxStockCapacityUnits));
+            if (!Number.isFinite(cap) || cap < 1) {
+              return res.status(400).json({ ok: false, message: "Kapasitas maksimum stok Hub minimal 1 unit." });
+            }
+            hubUpdates.maxStockCapacityUnits = cap;
+          }
+        }
+        if (typeof req.body?.statusReason === "string" || typeof req.body?.adminNotes === "string") {
+          const noteVal = String(req.body?.statusReason ?? req.body?.adminNotes ?? "").trim();
+          hubUpdates.statusReason = noteVal || null;
         }
         if (typeof req.body?.serviceArea === "string") {
           hubUpdates.serviceArea = req.body.serviceArea.trim() || null;
@@ -37798,6 +38737,9 @@ function registerDgoinksHubAdminRoutes(app) {
             partnerId: partner.id,
             serviceFlags: {
               pickupEnabled: hubUpdates.pickupEnabled ?? hubProfile.pickupEnabled,
+              deliveryEnabled: hubUpdates.deliveryEnabled ?? hubProfile.deliveryEnabled,
+              deliveryTariffMode: hubUpdates.deliveryTariffMode ?? hubProfile.deliveryTariffMode,
+              deliveryFlatFeeAmount: hubUpdates.deliveryFlatFeeAmount !== void 0 ? hubUpdates.deliveryFlatFeeAmount : hubProfile.deliveryFlatFeeAmount,
               dropshipEnabled: hubUpdates.dropshipEnabled ?? hubProfile.dropshipEnabled,
               posEnabled: hubUpdates.posEnabled ?? hubProfile.posEnabled,
               cashPaymentEnabled: hubUpdates.cashPaymentEnabled ?? hubProfile.cashPaymentEnabled,
@@ -37841,6 +38783,7 @@ function registerDgoinksHubAdminRoutes(app) {
           ok: true,
           items: pos.map((po) => ({
             ...po,
+            status: normalizeHubProcurementStatus(po.status),
             hubName: pMap.get(po.hubPartnerId)?.businessName ?? po.hubPartnerId,
             hubCode: pMap.get(po.hubPartnerId)?.partnerCode ?? "-",
             items: itemsByPo.get(po.id) ?? []
@@ -37866,7 +38809,25 @@ function registerDgoinksHubAdminRoutes(app) {
       const courierName = req.body?.courierName ? String(req.body.courierName).trim() : null;
       const trackingNumber = req.body?.trackingNumber ? String(req.body.trackingNumber).trim() : null;
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
-      if (!["approve", "verify_payment", "dispatch", "reject"].includes(action)) {
+      const revisionNotes = req.body?.revisionNotes ? String(req.body.revisionNotes).trim() : notes;
+      const overrideReason = req.body?.approvedOverrideReason ? String(req.body.approvedOverrideReason).trim() : null;
+      const grantCompanyOverride = Boolean(req.body?.companyOverrideApproved);
+      const actionTargetMap = {
+        mark_under_review: "UNDER_REVIEW",
+        request_revision: "REVISION_REQUIRED",
+        approve: "APPROVED",
+        request_payment: "PAYMENT_PENDING",
+        verify_payment: "PAYMENT_VERIFIED",
+        start_processing: "PROCESSING",
+        ready_to_ship: "READY_TO_SHIP",
+        dispatch: "SHIPPED",
+        ship: "SHIPPED",
+        complete: "COMPLETED",
+        reject: "REJECTED",
+        cancel: "CANCELLED"
+      };
+      const targetStatus = actionTargetMap[action];
+      if (!targetStatus) {
         return res.status(400).json({ ok: false, message: "Aksi review pengadaan Hub tidak valid." });
       }
       try {
@@ -37878,69 +38839,170 @@ function registerDgoinksHubAdminRoutes(app) {
           return res.status(404).json({ ok: false, message: "Pesanan pengadaan Hub tidak ditemukan." });
         }
         const po = poRows[0];
+        const currentStatus = normalizeHubProcurementStatus(po.status);
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        if (action !== "verify_payment" && !canTransitionHubProcurementStatus(currentStatus, targetStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Transisi PO pengadaan Hub dari "${currentStatus}" ke "${targetStatus}" tidak diizinkan.`
+          });
+        }
+        if (targetStatus === "REVISION_REQUIRED" && !revisionNotes) {
+          return res.status(400).json({
+            ok: false,
+            message: "Catatan revisi wajib diisi saat meminta revisi PO Hub."
+          });
+        }
         await db.transaction(async (tx) => {
-          if (action === "approve") {
+          if (action === "mark_under_review") {
             await tx.update(hubProcurementOrders).set({
-              status: "approved",
+              status: "UNDER_REVIEW",
+              underReviewAt: nowIso,
+              notes: notes ?? po.notes,
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "request_revision") {
+            await tx.update(hubProcurementOrders).set({
+              status: "REVISION_REQUIRED",
+              revisionNotes: revisionNotes ?? po.revisionNotes,
+              notes: notes ?? po.notes,
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "approve") {
+            await tx.update(hubProcurementOrders).set({
+              status: "APPROVED",
               approvedByUserId: actor.id,
               approvedAt: nowIso,
+              notes: notes ?? po.notes,
+              ...grantCompanyOverride ? {
+                companyOverrideApproved: true,
+                approvedOverrideReason: overrideReason ?? "Disetujui oleh Admin Perusahaan"
+              } : {},
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "request_payment") {
+            await tx.update(hubProcurementOrders).set({
+              status: "PAYMENT_PENDING",
+              paymentStatus: po.paymentStatus === "PAID" ? "PAID" : "PENDING",
               notes: notes ?? po.notes,
               updatedAt: nowIso
             }).where(eq19(hubProcurementOrders.id, poId));
           } else if (action === "verify_payment") {
+            const alreadyPostPayment = [
+              "PROCESSING",
+              "READY_TO_SHIP",
+              "SHIPPED",
+              "PARTIALLY_RECEIVED",
+              "RECEIVED",
+              "COMPLETED"
+            ].includes(currentStatus);
+            const nextStatus = alreadyPostPayment ? currentStatus : "PAYMENT_VERIFIED";
             await tx.update(hubProcurementOrders).set({
               paymentStatus: "PAID",
               paidAt: nowIso,
-              status: po.status === "submitted" ? "payment_verified" : po.status,
+              status: nextStatus,
               approvedByUserId: po.approvedByUserId ?? actor.id,
               approvedAt: po.approvedAt ?? nowIso,
+              notes: notes ?? po.notes,
               updatedAt: nowIso
             }).where(eq19(hubProcurementOrders.id, poId));
-          } else if (action === "dispatch") {
-            if (!["approved", "payment_verified"].includes(po.status)) {
-              throw new Error("Pengadaan harus disetujui terlebih dahulu sebelum dikirim ke Hub.");
+          } else if (action === "start_processing") {
+            await tx.update(hubProcurementOrders).set({
+              status: "PROCESSING",
+              notes: notes ?? po.notes,
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "ready_to_ship") {
+            await tx.update(hubProcurementOrders).set({
+              status: "READY_TO_SHIP",
+              courierName: courierName ?? po.courierName,
+              notes: notes ?? po.notes,
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "dispatch" || action === "ship") {
+            if (po.sourceType !== "hq" && !po.companyOverrideApproved && !grantCompanyOverride) {
+              throw new Error(
+                "Pengadaan stok Hub harus bersumber dari Gudang Pusat PT AINK JAYA SEJAHTERA kecuali dengan override resmi Perusahaan."
+              );
             }
             if (po.paymentTerms === "prepaid" && !["PAID", "TERMS_APPROVED"].includes(po.paymentStatus)) {
               throw new Error("Pembayaran prepaid pengadaan harus diverifikasi PAID sebelum dikirim.");
             }
-            if (po.sourceWarehouseId) {
-              const srcOwner = await getWarehouseOwnerMeta(tx, po.sourceWarehouseId);
-              for (const item of poItems) {
-                const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-                  productId: item.productId,
-                  variantId: item.variantId,
-                  warehouseId: po.sourceWarehouseId,
-                  availableDelta: -item.quantityOrdered
-                });
-                await tx.insert(inventoryMovements).values({
-                  id: crypto24.randomUUID(),
-                  productId: item.productId,
-                  variantId: item.variantId,
-                  warehouseId: po.sourceWarehouseId,
-                  movementType: "transfer_out",
-                  quantityDelta: -item.quantityOrdered,
-                  quantityBefore: beforeAvailable,
-                  quantityAfter: afterAvailable,
-                  referenceType: "hub_procurement",
-                  referenceId: poId,
-                  stockOwnerType: srcOwner.stockOwnerType,
-                  stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
-                  reason: `Pengiriman pengadaan Hub ${po.poNumber}`,
-                  actorUserId: actor.id
-                });
-              }
+            const dispatchValidation = validateProcurementDispatchQuantities(
+              poItems,
+              req.body?.dispatchQuantities
+            );
+            if (!dispatchValidation.valid) {
+              throw new Error(dispatchValidation.message || "Jumlah kirim pengadaan tidak valid.");
+            }
+            const dispatchByItemId = new Map(dispatchValidation.lines.map((l) => [l.id, l.dispatchQty]));
+            const itemBatches = req.body?.itemBatches ?? {};
+            const sourceWhId = po.sourceWarehouseId || "wh-main-central";
+            const srcOwner = await getWarehouseOwnerMeta(tx, sourceWhId);
+            let shippedTotal = 0;
+            for (const item of poItems) {
+              const dispatchQty = dispatchByItemId.get(item.id) ?? item.quantityOrdered;
+              shippedTotal += dispatchQty;
+              const batchMeta = itemBatches[item.id];
+              const batchCode = batchMeta?.batchCode ? String(batchMeta.batchCode).trim() : item.batchCode;
+              const expiryDate = batchMeta?.expiryDate ? String(batchMeta.expiryDate).trim() : item.expiryDate;
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: sourceWhId,
+                availableDelta: -dispatchQty
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto24.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: sourceWhId,
+                movementType: "transfer_out",
+                quantityDelta: -dispatchQty,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: "hub_procurement",
+                referenceId: poId,
+                stockOwnerType: srcOwner.stockOwnerType,
+                stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+                reason: `Pengiriman stok Pusat untuk PO Hub ${po.poNumber}`,
+                actorUserId: actor.id
+              });
+              await tx.update(hubProcurementItems).set({
+                quantityShipped: dispatchQty,
+                batchCode: batchCode ?? null,
+                expiryDate: expiryDate ?? null
+              }).where(eq19(hubProcurementItems.id, item.id));
             }
             await tx.update(hubProcurementOrders).set({
-              status: "dispatched",
+              status: "SHIPPED",
               courierName: courierName ?? po.courierName,
               trackingNumber: trackingNumber ?? po.trackingNumber,
+              shippedQtyTotal: shippedTotal,
               dispatchedAt: nowIso,
+              ...grantCompanyOverride ? {
+                companyOverrideApproved: true,
+                approvedOverrideReason: overrideReason ?? "Override disetujui Admin Pusat"
+              } : {},
+              notes: notes ?? po.notes,
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "complete") {
+            await tx.update(hubProcurementOrders).set({
+              status: "COMPLETED",
+              completedAt: nowIso,
+              notes: notes ?? po.notes,
               updatedAt: nowIso
             }).where(eq19(hubProcurementOrders.id, poId));
           } else if (action === "reject") {
             await tx.update(hubProcurementOrders).set({
-              status: "rejected",
+              status: "REJECTED",
+              notes: notes ?? po.notes,
+              updatedAt: nowIso
+            }).where(eq19(hubProcurementOrders.id, poId));
+          } else if (action === "cancel") {
+            await tx.update(hubProcurementOrders).set({
+              status: "CANCELLED",
               notes: notes ?? po.notes,
               updatedAt: nowIso
             }).where(eq19(hubProcurementOrders.id, poId));
@@ -37952,12 +39014,13 @@ function registerDgoinksHubAdminRoutes(app) {
           `hub_procurement_${action}`,
           "hub_procurement_orders",
           poId,
-          { poNumber: po.poNumber, courierName, trackingNumber, notes },
+          { poNumber: po.poNumber, targetStatus, courierName, trackingNumber, notes },
           { actorRole: actor.roleCode, eventType: "operations" }
         );
         return res.json({
           ok: true,
-          message: `Pengadaan Hub ${po.poNumber} berhasil diperbarui (${action}).`
+          status: targetStatus,
+          message: `Pengadaan Hub ${po.poNumber} berhasil diperbarui (${targetStatus}).`
         });
       } catch (err) {
         return res.status(400).json({

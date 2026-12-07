@@ -805,6 +805,14 @@ export function registerStage2Routes(app: Express) {
       });
     }
 
+    const requestedRoleCode = String(req.body?.roleCode ?? '').trim().toLowerCase();
+    if (requestedRoleCode === 'distributor' || requestedRoleCode === 'strategic_partner') {
+      return res.status(400).json({
+        ok: false,
+        message: 'Role Distributor dan Strategic Partner tidak lagi tersedia dalam struktur operasional resmi DGOINKS.',
+      });
+    }
+
     const payload = {
       fullName: String(req.body?.fullName ?? ''),
       email: String(req.body?.email ?? '').trim().toLowerCase(),

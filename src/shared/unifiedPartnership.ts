@@ -6,7 +6,6 @@ export const AFFILIATE_RESELLER_AGREEMENT_VERSION = '2026.1';
 export const ACTIVE_PARTNERSHIP_TIERS = [
   'reseller',
   'dgoinks_hub',
-  'distributor',
   'supplier',
 ] as const;
 
@@ -108,7 +107,7 @@ export const ADMIN_PARTNERSHIP_SUBMENUS: AdminPartnershipSubmenuDef[] = [
   { id: 'pm_all', labelEn: 'All Applications', labelId: 'Semua Pengajuan' },
   { id: 'pm_resellers', labelEn: 'Affiliate Reseller Applications', labelId: 'Pengajuan Affiliate Reseller' },
   { id: 'pm_hubs', labelEn: 'Hub Applications', labelId: 'Pengajuan DGOINKS Hub' },
-  { id: 'pm_distributors', labelEn: 'Distributor Applications', labelId: 'Pengajuan Distributor' },
+  { id: 'pm_distributors', labelEn: 'Legacy Distributors (Archive)', labelId: 'Arsip Distributor (Nonaktif)' },
   { id: 'pm_suppliers', labelEn: 'Supplier Applications', labelId: 'Pengajuan Supplier' },
   { id: 'pm_pending', labelEn: 'Pending Review', labelId: 'Menunggu Tinjauan' },
   { id: 'pm_revisions', labelEn: 'Revision Requests', labelId: 'Permintaan Revisi' },
@@ -142,15 +141,6 @@ export const UNIFIED_TIER_RULES: Record<ActivePartnershipTierCode, UnifiedPartne
   },
   dgoinks_hub: {
     code: 'dgoinks_hub',
-    registrationFeeIdr: 0,
-    requiresFee: false,
-    requiresAgreement: true,
-    isAffiliateModel: false,
-    requiresStockPurchase: false,
-    monthlyFeeIdr: 0,
-  },
-  distributor: {
-    code: 'distributor',
     registrationFeeIdr: 0,
     requiresFee: false,
     requiresAgreement: true,
@@ -352,7 +342,6 @@ export function resolveUserAvailableWorkspaces(params: {
   const labelMap: Record<ActivePartnershipTierCode, { id: string; en: string }> = {
     reseller: { id: 'Dashboard Affiliate Reseller', en: 'Affiliate Reseller Dashboard' },
     dgoinks_hub: { id: 'Dashboard DGOINKS Hub', en: 'DGOINKS Hub Dashboard' },
-    distributor: { id: 'Dashboard Distributor', en: 'Distributor Dashboard' },
     supplier: { id: 'Dashboard Supplier', en: 'Supplier Dashboard' },
   };
 
@@ -933,7 +922,6 @@ export function resolvePostLoginDestination(params: {
   const priorityOrder: WorkspaceMembershipOption['roleCode'][] = [
     'reseller',
     'dgoinks_hub',
-    'distributor',
     'supplier',
     'customer_member',
   ];

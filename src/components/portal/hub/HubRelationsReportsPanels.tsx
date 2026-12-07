@@ -7,15 +7,21 @@ import { Card } from '../../ui/Card';
 import { StatusBadge } from '../../ui/StatusBadge';
 
 export function HubCustomersPanel() {
+  const [tab, setTab] = useState<'customers' | 'resellers'>('customers');
   const [items, setItems] = useState<any[]>([]);
+  const [resellers, setResellers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
-    apiFetch('/api/hub/customers', { credentials: 'same-origin' })
-      .then((r) => r.json())
-      .then((d) => {
-        if (active) setItems(Array.isArray(d.items) ? d.items : []);
+    Promise.all([
+      apiFetch('/api/hub/customers', { credentials: 'same-origin' }).then((r) => r.json()),
+      apiFetch('/api/hub/resellers', { credentials: 'same-origin' }).then((r) => r.json()),
+    ])
+      .then(([cData, rData]) => {
+        if (!active) return;
+        setItems(Array.isArray(cData?.items) ? cData.items : []);
+        setResellers(Array.isArray(rData?.items) ? rData.items : []);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -27,39 +33,96 @@ export function HubCustomersPanel() {
 
   return (
     <Card padding="lg">
-      <h3 className="font-display text-lg font-bold text-[#171A18] flex items-center gap-2">
-        <Users className="h-5 w-5 text-[#174B3D]" aria-hidden="true" />
-        <span>Pelanggan Terlayani di DGOINKS Hub Ini</span>
-      </h3>
-      <p className="mt-0.5 text-xs text-[#68716B]">
-        Menampilkan khusus pelanggan yang bertransaksi langsung (POS / Pickup / Pengiriman) melalui DGOINKS Hub Anda.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-display text-lg font-bold text-[#171A18] flex items-center gap-2">
+            <Users className="h-5 w-5 text-[#174B3D]" aria-hidden="true" />
+            <span>Pelanggan & Reseller Terlayani di DGOINKS Hub</span>
+          </h3>
+          <p className="mt-0.5 text-xs text-[#68716B]">
+            Menampilkan pelanggan Member & Guest (POS / Pickup / Pengiriman Hub) serta Reseller yang dilayani Hub ini.
+          </p>
+        </div>
+        <div className="inline-flex rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-1 text-xs">
+          <button
+            type="button"
+            onClick={() => setTab('customers')}
+            className={`rounded-[8px] px-3 py-1 font-semibold cursor-pointer ${
+              tab === 'customers' ? 'bg-[#FFFFFF] text-[#174B3D] shadow-xs' : 'text-[#68716B]'
+            }`}
+          >
+            Pelanggan Hub ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('resellers')}
+            className={`rounded-[8px] px-3 py-1 font-semibold cursor-pointer ${
+              tab === 'resellers' ? 'bg-[#FFFFFF] text-[#174B3D] shadow-xs' : 'text-[#68716B]'
+            }`}
+          >
+            Reseller Dilayani ({resellers.length})
+          </button>
+        </div>
+      </div>
+
       {loading ? (
-        <p className="mt-3 text-xs text-[#68716B]">Memuat pelanggan Hub...</p>
-      ) : items.length === 0 ? (
-        <p className="mt-3 text-xs text-[#68716B]">Belum ada pelanggan tercatat di Hub ini.</p>
+        <p className="mt-3 text-xs text-[#68716B]">Memuat data pelanggan Hub...</p>
+      ) : tab === 'customers' ? (
+        items.length === 0 ? (
+          <p className="mt-3 text-xs text-[#68716B]">Belum ada pelanggan tercatat di Hub ini.</p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8FAF8] border-b border-[#E7EBE8] text-[#68716B]">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">Nama</th>
+                  <th className="px-3 py-2 font-semibold">Member ID</th>
+                  <th className="px-3 py-2 font-semibold">Kontak</th>
+                  <th className="px-3 py-2 font-semibold text-right">Transaksi</th>
+                  <th className="px-3 py-2 font-semibold text-right">Total Belanja</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
+                {items.map((c) => (
+                  <tr key={c.key}>
+                    <td className="px-3 py-2 font-semibold text-[#171A18]">{c.name}</td>
+                    <td className="px-3 py-2 font-mono text-[#174B3D]">{c.memberId || 'Guest'}</td>
+                    <td className="px-3 py-2 text-[#68716B]">{c.phone || '-'}</td>
+                    <td className="px-3 py-2 text-right">{c.ordersCount}</td>
+                    <td className="px-3 py-2 text-right font-semibold text-[#174B3D]">
+                      {formatCurrencyAmount(c.totalSpent ?? 0, 'IDR')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : resellers.length === 0 ? (
+        <p className="mt-3 text-xs text-[#68716B]">Belum ada reseller yang bertransaksi di Hub ini.</p>
       ) : (
         <div className="mt-4 overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#F8FAF8] border-b border-[#E7EBE8] text-[#68716B]">
               <tr>
-                <th className="px-3 py-2 font-semibold">Nama</th>
+                <th className="px-3 py-2 font-semibold">Reseller & Kode</th>
                 <th className="px-3 py-2 font-semibold">Member ID</th>
-                <th className="px-3 py-2 font-semibold">Kontak</th>
-                <th className="px-3 py-2 font-semibold text-right">Transaksi</th>
-                <th className="px-3 py-2 font-semibold text-right">Total Belanja</th>
+                <th className="px-3 py-2 font-semibold">Wilayah</th>
+                <th className="px-3 py-2 font-semibold text-right">Beli Stok</th>
+                <th className="px-3 py-2 font-semibold text-right">Dropship</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
-              {items.map((c) => (
-                <tr key={c.key}>
-                  <td className="px-3 py-2 font-semibold text-[#171A18]">{c.name}</td>
-                  <td className="px-3 py-2 font-mono text-[#174B3D]">{c.memberId || 'Tamu'}</td>
-                  <td className="px-3 py-2 text-[#68716B]">{c.phone || '-'}</td>
-                  <td className="px-3 py-2 text-right">{c.ordersCount}</td>
-                  <td className="px-3 py-2 text-right font-semibold text-[#174B3D]">
-                    {formatCurrencyAmount(c.totalSpent ?? 0, 'IDR')}
+              {resellers.map((r) => (
+                <tr key={r.partnerId}>
+                  <td className="px-3 py-2">
+                    <p className="font-semibold text-[#171A18]">{r.businessName}</p>
+                    <p className="font-mono text-[11px] text-[#68716B]">{r.partnerCode}</p>
                   </td>
+                  <td className="px-3 py-2 font-mono text-[#174B3D]">{r.memberId}</td>
+                  <td className="px-3 py-2 text-[#68716B]">{r.cityProvince}</td>
+                  <td className="px-3 py-2 text-right font-semibold">{r.ownStockOrdersCount}</td>
+                  <td className="px-3 py-2 text-right font-semibold text-[#2D5AB8]">{r.dropshipOrdersCount}</td>
                 </tr>
               ))}
             </tbody>
@@ -181,7 +244,7 @@ export function HubReportsPanel() {
           <span>Laporan Operasional & Keuangan Terpisah DGOINKS Hub</span>
         </h3>
         <p className="mt-0.5 text-xs text-[#68716B]">
-          Setiap pos penjualan, pembelian stok, biaya operasional, ongkos kirim, dan komisi resmi disetujui dipisahkan secara jujur.
+          Setiap pos penjualan, pembelian stok ke Pusat, biaya operasional, ongkos kirim, dan komisi resmi disetujui dipisahkan secara jujur.
         </p>
 
         {summary ? (
@@ -189,14 +252,16 @@ export function HubReportsPanel() {
             <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
               <span className="text-[#68716B]">Total Penjualan Hub</span>
               <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
-                {formatCurrencyAmount(summary.totalSalesRevenue ?? 0, 'IDR')}
+                {formatCurrencyAmount(summary.salesTotal ?? 0, 'IDR')}
               </p>
               <p className="mt-0.5 text-[11px] text-[#68716B]">
-                POS: {formatCurrencyAmount(summary.posSalesTotal ?? 0, 'IDR')} · Reseller: {formatCurrencyAmount(summary.resellerStockSalesTotal ?? 0, 'IDR')}
+                Online/Pickup: {formatCurrencyAmount(summary.onlineAndPickupSalesTotal ?? 0, 'IDR')} · POS:{' '}
+                {formatCurrencyAmount(summary.posSalesTotal ?? 0, 'IDR')} · Reseller:{' '}
+                {formatCurrencyAmount(summary.resellerStockSalesTotal ?? 0, 'IDR')}
               </p>
             </div>
             <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
-              <span className="text-[#68716B]">Pembelian Stok (Procurement)</span>
+              <span className="text-[#68716B]">Pembelian Stok ke Pusat</span>
               <p className="mt-1 font-display text-base font-bold text-[#171A18]">
                 {formatCurrencyAmount(summary.stockPurchaseTotal ?? 0, 'IDR')}
               </p>
@@ -214,12 +279,15 @@ export function HubReportsPanel() {
               </p>
             </div>
             <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
-              <span className="text-[#68716B]">Komisi Resmi Disetujui</span>
+              <span className="text-[#68716B]">Laba Kotor & Komisi Disetujui</span>
               <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
-                {formatCurrencyAmount(summary.approvedCommissionTotal ?? 0, 'IDR')}
+                {summary.cogsBasisAvailable
+                  ? formatCurrencyAmount(summary.grossProfitAmount ?? 0, 'IDR')
+                  : 'Basis HPP Belum Tersedia'}
               </p>
               <p className="mt-0.5 text-[11px] text-[#68716B]">
-                {summary.grossProfitStatusNote}
+                Komisi Disetujui: {formatCurrencyAmount(summary.approvedCommissionTotal ?? 0, 'IDR')}
+                {summary.grossProfitStatusNote ? ` · ${summary.grossProfitStatusNote}` : ''}
               </p>
             </div>
           </div>

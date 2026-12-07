@@ -697,8 +697,8 @@ export function AuthPage({
               ) : (
                 <p className="mt-4 text-xs leading-relaxed text-[#5A695E]">
                   {bi(
-                    'Satu akun member DGOINKS (ID anggota otomatis) memberi akses belanja, pelacakan pesanan, serta pengajuan resmi Affiliate Reseller, DGOINKS Hub, Distributor, dan Supplier di menu Kemitraan Saya setelah Anda masuk.',
-                    'A single DGOINKS member account (sequential Member ID) unlocks shopping, order tracking, and official Affiliate Reseller, DGOINKS Hub, Distributor, or Supplier applications inside Kemitraan Saya once signed in.'
+                    'Satu akun member DGOINKS (ID anggota otomatis) memberi akses belanja, pelacakan pesanan, serta pengajuan resmi Affiliate Reseller, DGOINKS Hub, dan Supplier di menu Kemitraan Saya setelah Anda masuk.',
+                    'A single DGOINKS member account (sequential Member ID) unlocks shopping, order tracking, and official Affiliate Reseller, DGOINKS Hub, or Supplier applications inside Kemitraan Saya once signed in.'
                   )}
                 </p>
               )}
@@ -722,7 +722,7 @@ export function AuthPage({
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {getLocalizedRoleArchitecture(language)
-                  .filter((role) => role.code !== 'strategic_partner')
+                  .filter((role) => role.code !== 'strategic_partner' && role.code !== 'distributor')
                   .map((role) => (
                   <div
                     key={role.code}

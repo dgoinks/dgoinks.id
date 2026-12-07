@@ -214,35 +214,56 @@ describe('DGOINKS Prompt 4 Enterprise Operations Integration Tests', () => {
     await assignRole(procOff.id, 'procurement_officer');
     await assignRole(ordMgr.id, 'order_manager');
 
-    // Setup approved Distributor vs pending Reseller (must NOT receive wholesale pricing)
-    const dist = await createAccount('PT Distribu Natural', 'dist@example.com', '+628120000116');
+    // Verify retired Distributor tier is rejected for new registrations, while active Reseller tier succeeds
+    const dist = await createAccount('PT Mitra Natural', 'dist@example.com', '+628120000116');
     distributorCookie = dist.cookie;
-    const distApp = await apiJson('/api/partners/applications', {
+    const retiredDistApp = await apiJson('/api/partners/applications', {
       method: 'POST',
       cookie: distributorCookie,
       body: {
-        applicantName: 'PT Distribu Natural',
-        companyOrStoreName: 'Distribusi Jawa Barat',
+        applicantName: 'PT Mitra Natural',
+        companyOrStoreName: 'Mitra Jawa Barat',
         email: 'dist@example.com',
         phoneWhatsapp: '+628120000116',
         partnershipTier: 'distributor',
         cityProvince: 'Bandung, Jawa Barat',
         district: 'Coblong',
-        businessSummary: 'Official regional distributor for DGOINKS products across West Java.',
+        businessSummary: 'Official regional partner for DGOINKS products across West Java.',
         acceptTerms: true,
         businessDetails: {
           warehouseCoverage: '400 m2 dedicated storage in Bandung with 3 box delivery vans',
-          serviceProvinces: 'West Java & Banten distribution corridor',
+          serviceProvinces: 'West Java & Banten corridor',
         },
       },
     });
-    assert.equal(distApp.status, 201, JSON.stringify(distApp.data));
-    const approveDist = await apiJson(`/api/admin/applications/${distApp.data.id}`, {
+    assert.equal(retiredDistApp.status, 400, JSON.stringify(retiredDistApp.data));
+
+    const partnerApp = await apiJson('/api/partners/applications', {
+      method: 'POST',
+      cookie: distributorCookie,
+      body: {
+        applicantName: 'PT Mitra Natural',
+        companyOrStoreName: 'Mitra Jawa Barat',
+        email: 'dist@example.com',
+        phoneWhatsapp: '+628120000116',
+        partnershipTier: 'reseller',
+        cityProvince: 'Bandung, Jawa Barat',
+        district: 'Coblong',
+        businessSummary: 'Official reseller partner for DGOINKS products across West Java.',
+        acceptTerms: true,
+        businessDetails: {
+          salesChannel: 'Retail & regional community network',
+          storageReadiness: 'Clean indoor storage cabinet ready for product inventory',
+        },
+      },
+    });
+    assert.equal(partnerApp.status, 201, JSON.stringify(partnerApp.data));
+    const approvePartner = await apiJson(`/api/admin/applications/${partnerApp.data.id}`, {
       method: 'PATCH',
       cookie: superAdminCookie,
-      body: { reviewStatus: 'approved', reviewNotes: 'Approved distributor tier' },
+      body: { reviewStatus: 'approved', reviewNotes: 'Approved reseller partner tier' },
     });
-    assert.equal(approveDist.status, 200, JSON.stringify(approveDist.data));
+    assert.equal(approvePartner.status, 200, JSON.stringify(approvePartner.data));
 
     const pendRes = await createAccount('Pending Reseller', 'pendingres@example.com', '+628120000117');
     pendingResellerCookie = pendRes.cookie;
@@ -416,18 +437,18 @@ describe('DGOINKS Prompt 4 Enterprise Operations Integration Tests', () => {
 
     await setPrice(variant250Id, 'retail', 120000);
     await setPrice(variant250Id, 'member', 110000);
-    await setPrice(variant250Id, 'distributor', 85000);
+    await setPrice(variant250Id, 'reseller', 85000);
     await setPrice(null, 'retail', 140000);
     await setPrice(null, 'member', 130000);
-    await setPrice(null, 'distributor', 95000);
+    await setPrice(null, 'reseller', 95000);
 
-    // Public catalog hides distributor tier from guests & unapproved partners; shows to approved distributor
+    // Public catalog hides reseller/hub tiers from guests & unapproved partners; shows to approved reseller
     const guestCat = await apiJson('/api/products');
     assert.equal(guestCat.status, 200);
     const gProd = guestCat.data.items.find((p: any) => p.id === productId);
     assert.equal(gProd.priceAmount, 140000);
     assert.equal(
-      gProd.tierPrices.some((tp: any) => tp.priceType === 'distributor'),
+      gProd.tierPrices.some((tp: any) => tp.priceType === 'reseller'),
       false
     );
 
@@ -435,7 +456,7 @@ describe('DGOINKS Prompt 4 Enterprise Operations Integration Tests', () => {
     const pProd = unapprovedCat.data.items.find((p: any) => p.id === productId);
     assert.equal(pProd.priceAmount, 130000);
     assert.equal(
-      pProd.tierPrices.some((tp: any) => tp.priceType === 'distributor'),
+      pProd.tierPrices.some((tp: any) => tp.priceType === 'reseller'),
       false
     );
 
@@ -443,7 +464,7 @@ describe('DGOINKS Prompt 4 Enterprise Operations Integration Tests', () => {
     const dProd = distCat.data.items.find((p: any) => p.id === productId);
     assert.equal(dProd.priceAmount, 95000);
     assert.equal(
-      dProd.tierPrices.some((tp: any) => tp.priceType === 'distributor'),
+      dProd.tierPrices.some((tp: any) => tp.priceType === 'reseller'),
       true
     );
   });

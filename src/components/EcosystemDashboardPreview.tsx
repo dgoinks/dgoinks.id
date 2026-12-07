@@ -27,10 +27,10 @@ export function EcosystemDashboardPreview({
 
   const ecosystemFlowNodes = [
     { name: bi('Pemasok (Suppliers)', 'Suppliers'), count: bi('Hulu', 'Upstream'), accent: '#A8D92F', barWidth: '88%' },
-    { name: bi('Distributor', 'Distributors'), count: bi('Regional', 'Regional'), accent: '#63C6E8', barWidth: '72%' },
-    { name: 'DGOINKS Hub', count: bi('Lokal', 'Local'), accent: '#57B9B2', barWidth: '64%' },
-    { name: bi('Reseller', 'Resellers'), count: bi('Ritel', 'Retail'), accent: '#9566D9', barWidth: '80%' },
-    { name: bi('Pelanggan', 'Customers'), count: bi('Pengguna Akhir', 'End Users'), accent: '#F0AD55', barWidth: '94%' },
+    { name: bi('Perusahaan Pusat', 'Central Supply'), count: bi('PT AINK JAYA SEJAHTERA', 'HQ Warehouse'), accent: '#63C6E8', barWidth: '82%' },
+    { name: 'DGOINKS Hub', count: bi('Stok & Layanan Lokal', 'Local Stock & Service'), accent: '#57B9B2', barWidth: '72%' },
+    { name: bi('Affiliate Reseller', 'Affiliate Resellers'), count: bi('Promosi Link', 'Affiliate'), accent: '#9566D9', barWidth: '80%' },
+    { name: bi('Pelanggan', 'Customers'), count: bi('Member & Guest', 'Member & Guest'), accent: '#F0AD55', barWidth: '94%' },
   ];
 
   const dbLabel = loading
@@ -73,8 +73,8 @@ export function EcosystemDashboardPreview({
             label={bi('Kategori Kemitraan', 'Partnership Categories')}
             value={PARTNERSHIP_TIERS.length}
             helperText={bi(
-              'Reseller, DGOINKS Hub, Distributor, Mitra Strategis',
-              'Reseller, DGOINKS Hub, Distributor, Strategic Partner'
+              'Affiliate Reseller, DGOINKS Hub, Supplier',
+              'Affiliate Reseller, DGOINKS Hub, Supplier'
             )}
             accent="green"
             icon={<Layers className="h-5 w-5" />}

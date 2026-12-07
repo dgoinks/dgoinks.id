@@ -355,6 +355,13 @@ export async function bootstrapTursoDatabase(options?: {
       });
     }
 
+    // Non-destructively ensure retired roles cannot be publicly registered while preserving historical rows
+    await client.execute(
+      `UPDATE roles
+       SET is_public_registrable = 0
+       WHERE code IN ('distributor', 'strategic_partner') AND is_public_registrable != 0`
+    );
+
     // Seed baseline permissions idempotently
     for (const perm of BASELINE_PERMISSIONS) {
       await client.execute({

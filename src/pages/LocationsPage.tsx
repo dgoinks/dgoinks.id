@@ -38,7 +38,6 @@ export function LocationsPage({
   const tierFilters: { value: PartnershipTierCode | 'all'; label: string }[] = [
     { value: 'all', label: bi('Semua', 'All') },
     { value: 'dgoinks_hub', label: 'DGOINKS Hub' },
-    { value: 'distributor', label: 'Distributor' },
     { value: 'reseller', label: 'Affiliate Reseller' },
     { value: 'supplier', label: 'Supplier' },
   ];
@@ -61,8 +60,8 @@ export function LocationsPage({
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5A695E]">
               {bi(
-                'Temukan DGOINKS Hub, Distributor, dan titik mitra terverifikasi yang disetujui tampil di direktori publik.',
-                'Find verified DGOINKS Hubs, Distributors, and publicly approved partner points.'
+                'Temukan DGOINKS Hub dan titik mitra terverifikasi yang disetujui tampil di direktori publik.',
+                'Find verified DGOINKS Hubs and publicly approved partner points.'
               )}
             </p>
           </div>
@@ -222,8 +221,8 @@ export function LocationsPage({
                 <EmptyState
                   title={bi('Belum Ada Lokasi Publik Disetujui', 'No Approved Public Locations Yet')}
                   description={bi(
-                    'Lokasi DGOINKS Hub, Distributor, dan mitra resmi akan muncul di sini setelah disetujui tampil di direktori. Berminat membuka Hub di kota Anda?',
-                    'Verified DGOINKS Hub, Distributor, and public partner locations will appear here once approved in Turso. Interested in opening a Hub in your city?'
+                    'Lokasi DGOINKS Hub dan mitra resmi akan muncul di sini setelah disetujui tampil di direktori. Berminat membuka Hub di kota Anda?',
+                    'Verified DGOINKS Hub and public partner locations will appear here once approved in Turso. Interested in opening a Hub in your city?'
                   )}
                   action={
                     <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>

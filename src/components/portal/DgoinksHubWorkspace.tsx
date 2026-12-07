@@ -2,11 +2,12 @@ import {
   AlertOctagon,
   BarChart3,
   Bell,
-  Boxes,
+  ClipboardCheck,
   Clock,
   CreditCard,
   FileText,
   HelpCircle,
+  History,
   LayoutDashboard,
   MapPin,
   Package,
@@ -44,13 +45,13 @@ import {
   HubInventoryPanel,
   HubProcurementPanel,
   HubStockMovementsPanel,
+  HubStockOpnamePanel,
 } from './hub/HubWarehousePanels';
 import {
-  HubDropshipOrdersPanel,
+  HubDeliveryOrdersPanel,
   HubIncomingOrdersPanel,
   HubPickupPointPanel,
   HubPosPanel,
-  HubShippingPanel,
   HubTransactionsPanel,
 } from './hub/HubFulfillmentPosPanels';
 import {
@@ -58,7 +59,6 @@ import {
   HubHelpCenterPanel,
   HubNotificationsPanel,
   HubReportsPanel,
-  HubResellersServedPanel,
 } from './hub/HubRelationsReportsPanels';
 
 const HUB_MENU_ICONS: Record<HubMenuKey, typeof LayoutDashboard> = {
@@ -66,18 +66,18 @@ const HUB_MENU_ICONS: Record<HubMenuKey, typeof LayoutDashboard> = {
   hub_profile: Store,
   member_card: CreditCard,
   catalog: Package,
-  inventory: Warehouse,
-  goods_receiving: PackageCheck,
   stock_procurement: ShoppingBag,
+  purchase_order_history: History,
+  goods_receiving: PackageCheck,
+  inventory: Warehouse,
   stock_movements: RefreshCw,
+  stock_opname: ClipboardCheck,
   incoming_orders: FileText,
-  dropship_orders: Truck,
   pickup_point: QrCode,
+  delivery_orders: Truck,
   pos: ShoppingCart,
   transactions: Receipt,
-  shipping: Boxes,
   customers: Users,
-  resellers_served: Users,
   reports: BarChart3,
   notifications: Bell,
   help_center: HelpCircle,
@@ -254,6 +254,7 @@ export function DgoinksHubWorkspace({
 
   const serviceFlags = {
     pickupEnabled: Boolean(hp.pickupEnabled),
+    deliveryEnabled: Boolean(hp.deliveryEnabled),
     dropshipEnabled: Boolean(hp.dropshipEnabled),
     posEnabled: Boolean(hp.posEnabled),
     resellerStockSaleEnabled: Boolean(hp.resellerStockSaleEnabled),
@@ -336,6 +337,7 @@ export function DgoinksHubWorkspace({
         <div className="mt-4 flex flex-wrap gap-2 border-t border-[#E7EBE8] pt-3 text-[11px]">
           {[
             ['Pickup Point', serviceFlags.pickupEnabled],
+            ['Pengiriman Hub', serviceFlags.deliveryEnabled],
             ['Dropship', serviceFlags.dropshipEnabled],
             ['POS Kasir', serviceFlags.posEnabled],
             ['Penjualan Stok Reseller', serviceFlags.resellerStockSaleEnabled],
@@ -411,30 +413,30 @@ export function DgoinksHubWorkspace({
 
           {currentMenu === 'catalog' ? <HubCatalogPanel /> : null}
 
-          {currentMenu === 'inventory' ? (
-            <HubInventoryPanel onRefreshDashboard={refreshDashboardOnly} />
+          {currentMenu === 'stock_procurement' ? (
+            <HubProcurementPanel mode="procure" onRefreshDashboard={refreshDashboardOnly} />
+          ) : null}
+
+          {currentMenu === 'purchase_order_history' ? (
+            <HubProcurementPanel mode="history" onRefreshDashboard={refreshDashboardOnly} />
           ) : null}
 
           {currentMenu === 'goods_receiving' ? (
             <HubGoodsReceivingPanel onRefreshDashboard={refreshDashboardOnly} />
           ) : null}
 
-          {currentMenu === 'stock_procurement' ? (
-            <HubProcurementPanel onRefreshDashboard={refreshDashboardOnly} />
+          {currentMenu === 'inventory' ? (
+            <HubInventoryPanel onRefreshDashboard={refreshDashboardOnly} />
           ) : null}
 
           {currentMenu === 'stock_movements' ? <HubStockMovementsPanel /> : null}
 
-          {currentMenu === 'incoming_orders' ? (
-            <HubIncomingOrdersPanel onRefreshDashboard={refreshDashboardOnly} />
+          {currentMenu === 'stock_opname' ? (
+            <HubStockOpnamePanel onRefreshDashboard={refreshDashboardOnly} />
           ) : null}
 
-          {currentMenu === 'dropship_orders' ? (
-            serviceFlags.dropshipEnabled ? (
-              <HubDropshipOrdersPanel onRefreshDashboard={refreshDashboardOnly} />
-            ) : (
-              renderServiceDisabledNotice('Dropship Hub')
-            )
+          {currentMenu === 'incoming_orders' ? (
+            <HubIncomingOrdersPanel onRefreshDashboard={refreshDashboardOnly} />
           ) : null}
 
           {currentMenu === 'pickup_point' ? (
@@ -442,6 +444,18 @@ export function DgoinksHubWorkspace({
               <HubPickupPointPanel onRefreshDashboard={refreshDashboardOnly} />
             ) : (
               renderServiceDisabledNotice('Pickup Point')
+            )
+          ) : null}
+
+          {currentMenu === 'delivery_orders' ? (
+            serviceFlags.deliveryEnabled || serviceFlags.dropshipEnabled ? (
+              <HubDeliveryOrdersPanel
+                deliveryEnabled={serviceFlags.deliveryEnabled}
+                dropshipEnabled={serviceFlags.dropshipEnabled}
+                onRefreshDashboard={refreshDashboardOnly}
+              />
+            ) : (
+              renderServiceDisabledNotice('Pengiriman & Dropship Hub')
             )
           ) : null}
 
@@ -458,11 +472,7 @@ export function DgoinksHubWorkspace({
 
           {currentMenu === 'transactions' ? <HubTransactionsPanel /> : null}
 
-          {currentMenu === 'shipping' ? <HubShippingPanel /> : null}
-
           {currentMenu === 'customers' ? <HubCustomersPanel /> : null}
-
-          {currentMenu === 'resellers_served' ? <HubResellersServedPanel /> : null}
 
           {currentMenu === 'reports' ? <HubReportsPanel /> : null}
 

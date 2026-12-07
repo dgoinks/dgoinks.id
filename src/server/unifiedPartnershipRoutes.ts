@@ -901,7 +901,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         return res.status(400).json({
           ok: false,
           message:
-            'Kategori kemitraan harus salah satu dari: Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier.',
+            'Kategori kemitraan harus salah satu dari: Affiliate Reseller, DGOINKS Hub, atau Supplier.',
         });
       }
 

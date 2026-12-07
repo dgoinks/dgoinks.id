@@ -884,7 +884,7 @@ export function registerResellerHybridRoutes(app: Express) {
 
         const procurementWarehouses = allWarehouses.filter(
           (w) =>
-            ['main', 'distributor', 'dgoinks_hub'].includes(w.warehouseType) &&
+            ['main', 'dgoinks_hub'].includes(w.warehouseType) &&
             isActiveHubWarehouse(w, 'resellerStockSaleEnabled')
         );
         const dropshipWarehouses = allWarehouses.filter(
@@ -1063,7 +1063,7 @@ export function registerResellerHybridRoutes(app: Express) {
       if (!sourceWarehouseId) {
         return res.status(400).json({
           ok: false,
-          message: 'Pilih sumber pembelian stok (Gudang Pusat / Distributor / DGOINKS Hub).',
+          message: 'Pilih sumber pembelian stok (Gudang Pusat / DGOINKS Hub).',
         });
       }
       if (rawLines.length === 0) {
@@ -1083,10 +1083,10 @@ export function registerResellerHybridRoutes(app: Express) {
           return res.status(404).json({ ok: false, message: 'Gudang sumber tidak ditemukan.' });
         }
         const sourceWh = whRows[0];
-        if (!['main', 'distributor', 'dgoinks_hub'].includes(sourceWh.warehouseType)) {
+        if (!['main', 'dgoinks_hub'].includes(sourceWh.warehouseType)) {
           return res.status(400).json({
             ok: false,
-            message: 'Pembelian stok hanya dapat berasal dari Perusahaan, Distributor, atau DGOINKS Hub.',
+            message: 'Pembelian stok hanya dapat berasal dari Gudang Pusat Perusahaan atau DGOINKS Hub.',
           });
         }
         let targetHubOwnerUserId: string | null = null;
@@ -1126,12 +1126,7 @@ export function registerResellerHybridRoutes(app: Express) {
           targetHubOwnerUserId = partnerRow.userId;
         }
 
-        const sourceTier =
-          sourceWh.warehouseType === 'dgoinks_hub'
-            ? 'dgoinks_hub'
-            : sourceWh.warehouseType === 'distributor'
-              ? 'distributor'
-              : 'hq';
+        const sourceTier = sourceWh.warehouseType === 'dgoinks_hub' ? 'dgoinks_hub' : 'hq';
 
         const prodIds: string[] = Array.from(
           new Set<string>(rawLines.map((l: { productId?: unknown }) => String(l.productId ?? '')))
@@ -1548,12 +1543,12 @@ export function registerResellerHybridRoutes(app: Express) {
       const isApprovedSourcePartner =
         partner &&
         partner.verificationStatus === 'approved' &&
-        (partner.partnerTier === 'dgoinks_hub' || partner.partnerTier === 'distributor');
+        partner.partnerTier === 'dgoinks_hub';
 
       if (!isAdminOrOps && !isApprovedSourcePartner) {
         return res.status(403).json({
           items: [],
-          message: 'Akses hanya untuk Admin, Hub, atau Distributor pengirim stok.',
+          message: 'Akses hanya untuk Admin atau DGOINKS Hub pengirim stok.',
         });
       }
 
@@ -1631,7 +1626,7 @@ export function registerResellerHybridRoutes(app: Express) {
       const isApprovedSourcePartner =
         partner &&
         partner.verificationStatus === 'approved' &&
-        (partner.partnerTier === 'dgoinks_hub' || partner.partnerTier === 'distributor');
+        partner.partnerTier === 'dgoinks_hub';
 
       try {
         const rows = await db

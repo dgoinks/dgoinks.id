@@ -74,7 +74,7 @@ export function AdminReportsView({ canExport }: AdminReportsViewProps) {
     { id: 'payments', label: bi('3. Laporan Pembayaran', '3. Payments Report') },
     { id: 'customers', label: bi('4. Laporan Pelanggan', '4. Customers Report') },
     { id: 'partners', label: bi('5. Laporan Mitra', '5. Partners Report') },
-    { id: 'distributors', label: bi('6. Laporan Distributor', '6. Distributors Report') },
+    { id: 'distributors', label: bi('6. Arsip Distributor (Historis Nonaktif)', '6. Legacy Distributors (Archive)') },
     { id: 'hubs', label: bi('7. Laporan DGOINKS Hub', '7. DGOINKS Hubs Report') },
     { id: 'resellers', label: bi('8. Laporan Reseller', '8. Resellers Report') },
     { id: 'products', label: bi('9. Laporan Produk', '9. Products Report') },
@@ -408,9 +408,8 @@ export function AdminReportsView({ canExport }: AdminReportsViewProps) {
               <option value="">{bi('Semua Jenis Pelanggan', 'All Customer Types')}</option>
               <option value="customer_member">Customer Member</option>
               <option value="guest_customer">Guest Customer</option>
-              <option value="reseller">Reseller</option>
+              <option value="reseller">Affiliate Reseller</option>
               <option value="dgoinks_hub">DGOINKS Hub</option>
-              <option value="distributor">Distributor</option>
             </select>
 
             <select
@@ -422,10 +421,9 @@ export function AdminReportsView({ canExport }: AdminReportsViewProps) {
               className="rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
             >
               <option value="">{bi('Semua Kategori Mitra', 'All Partner Tiers')}</option>
-              <option value="distributor">Distributor</option>
               <option value="dgoinks_hub">DGOINKS Hub</option>
-              <option value="reseller">Reseller</option>
-              <option value="strategic_partner">Mitra Institusional</option>
+              <option value="reseller">Affiliate Reseller</option>
+              <option value="supplier">Supplier</option>
             </select>
 
             <select

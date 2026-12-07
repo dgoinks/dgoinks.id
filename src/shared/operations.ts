@@ -18,8 +18,8 @@ export const PRICE_TIER_LABELS: Record<PriceTierType, string> = {
   member: 'Registered Member',
   reseller: 'Reseller Tier',
   hub: 'DGOINKS Hub Tier',
-  distributor: 'Distributor Tier',
-  institutional: 'Strategic / Institutional Tier',
+  distributor: 'Legacy Distributor Tier (Archive)',
+  institutional: 'Strategic / Institutional Tier (Archive)',
 };
 
 export const WAREHOUSE_TYPES = ['main', 'distributor', 'dgoinks_hub', 'reseller', 'other'] as const;
@@ -27,7 +27,7 @@ export type WarehouseType = (typeof WAREHOUSE_TYPES)[number];
 
 export const WAREHOUSE_TYPE_LABELS: Record<WarehouseType, string> = {
   main: 'Main Warehouse (HQ)',
-  distributor: 'Distributor Warehouse',
+  distributor: 'Legacy Distributor Warehouse (Archive)',
   dgoinks_hub: 'DGOINKS Hub Stock Point',
   reseller: 'Reseller Own-Stock Inventory',
   other: 'Partner / Auxiliary Storage',
@@ -168,11 +168,7 @@ const ROLE_CAPABILITIES: Record<RoleCode, Set<OperationalCapability>> = {
   reporting_officer: new Set<OperationalCapability>([
     'operations.dashboard.read',
   ]),
-  distributor: new Set<OperationalCapability>([
-    'operations.dashboard.read',
-    'transfers.manage',
-    'fulfillments.manage',
-  ]),
+  distributor: new Set<OperationalCapability>([]),
   dgoinks_hub: new Set<OperationalCapability>([
     'operations.dashboard.read',
     'fulfillments.manage',

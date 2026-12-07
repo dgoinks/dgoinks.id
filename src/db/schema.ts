@@ -703,6 +703,15 @@ export const orders = sqliteTable('orders', {
   affiliateAttributionSource: text('affiliate_attribution_source'),
   customerType: text('customer_type'), // guest | member
   affiliateAttributedAt: text('affiliate_attributed_at'),
+  fulfillmentMethod: text('fulfillment_method'), // PICKUP | DELIVERY
+  pickupReadyAt: text('pickup_ready_at'),
+  pickedUpAt: text('picked_up_at'),
+  deliveryCourier: text('delivery_courier'),
+  deliveryTrackingNumber: text('delivery_tracking_number'),
+  shippedAt: text('shipped_at'),
+  deliveredAt: text('delivered_at'),
+  refundStatus: text('refund_status'),
+  refundedAt: text('refunded_at'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -2144,6 +2153,12 @@ export const hubProfiles = sqliteTable(
     documentsJson: text('documents_json'),
     operatingHoursJson: text('operating_hours_json'),
     pickupEnabled: integer('pickup_enabled', { mode: 'boolean' }).notNull().default(true),
+    deliveryEnabled: integer('delivery_enabled', { mode: 'boolean' }).notNull().default(true),
+    deliveryCoverageAreasJson: text('delivery_coverage_areas_json'),
+    deliveryTariffMode: text('delivery_tariff_mode').notNull().default('unconfigured'), // unconfigured | free | flat
+    deliveryFlatFeeAmount: integer('delivery_flat_fee_amount'),
+    maxDailyOrders: integer('max_daily_orders'),
+    maxStockCapacityUnits: integer('max_stock_capacity_units'),
     dropshipEnabled: integer('dropship_enabled', { mode: 'boolean' }).notNull().default(true),
     posEnabled: integer('pos_enabled', { mode: 'boolean' }).notNull().default(true),
     resellerStockSaleEnabled: integer('reseller_stock_sale_enabled', { mode: 'boolean' })
@@ -2191,6 +2206,8 @@ export const hubStockExtensions = sqliteTable(
     variantKey: text('variant_key').notNull().default('__BASE__'),
     quantityUnsellable: integer('quantity_unsellable').notNull().default(0),
     minStockThreshold: integer('min_stock_threshold').notNull().default(5),
+    batchCode: text('batch_code'),
+    expiryDate: text('expiry_date'),
     updatedByUserId: text('updated_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -2295,7 +2312,7 @@ export const hubProcurementOrders = sqliteTable(
       onDelete: 'set null',
     }),
     sourceLabelSnapshot: text('source_label_snapshot').notNull(),
-    status: text('status').notNull().default('submitted'), // draft | submitted | approved | payment_verified | dispatched | partially_received | received | cancelled | rejected
+    status: text('status').notNull().default('SUBMITTED'), // DRAFT | SUBMITTED | UNDER_REVIEW | REVISION_REQUIRED | APPROVED | PAYMENT_PENDING | PAYMENT_VERIFIED | PROCESSING | READY_TO_SHIP | SHIPPED | PARTIALLY_RECEIVED | RECEIVED | COMPLETED | REJECTED | CANCELLED
     adminApprovalRequired: integer('admin_approval_required', { mode: 'boolean' })
       .notNull()
       .default(true),
@@ -2303,6 +2320,8 @@ export const hubProcurementOrders = sqliteTable(
       onDelete: 'set null',
     }),
     approvedAt: text('approved_at'),
+    underReviewAt: text('under_review_at'),
+    revisionNotes: text('revision_notes'),
     paymentMethod: text('payment_method').notNull().default('bank_transfer'),
     paymentTerms: text('payment_terms').notNull().default('prepaid'),
     paymentStatus: text('payment_status').notNull().default('UNPAID'), // UNPAID | PENDING | PAID | TERMS_APPROVED
@@ -2311,6 +2330,16 @@ export const hubProcurementOrders = sqliteTable(
     courierName: text('courier_name'),
     trackingNumber: text('tracking_number'),
     dispatchedAt: text('dispatched_at'),
+    shippedQtyTotal: integer('shipped_qty_total').notNull().default(0),
+    receivedQtyTotal: integer('received_qty_total').notNull().default(0),
+    completedAt: text('completed_at'),
+    centralStockReserved: integer('central_stock_reserved', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    companyOverrideApproved: integer('company_override_approved', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    approvedOverrideReason: text('approved_override_reason'),
     subtotalAmount: integer('subtotal_amount').notNull().default(0),
     shippingCostAmount: integer('shipping_cost_amount').notNull().default(0),
     totalAmount: integer('total_amount').notNull().default(0),
@@ -2346,7 +2375,10 @@ export const hubProcurementItems = sqliteTable(
     skuSnapshot: text('sku_snapshot'),
     unitPriceSnapshot: integer('unit_price_snapshot').notNull(),
     quantityOrdered: integer('quantity_ordered').notNull(),
+    quantityShipped: integer('quantity_shipped').notNull().default(0),
     quantityReceived: integer('quantity_received').notNull().default(0),
+    batchCode: text('batch_code'),
+    expiryDate: text('expiry_date'),
     lineTotalAmount: integer('line_total_amount').notNull(),
   },
   (table) => [index('hub_proc_items_po_idx').on(table.procurementOrderId)]

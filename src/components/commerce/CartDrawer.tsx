@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Minus, Package, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import type { CartItem } from '../../shared/commerce';
 import { formatCurrencyAmount, type AppRoute } from '../../shared/ecosystem';
@@ -26,6 +27,7 @@ export function CartDrawer({
   onNavigate,
 }: CartDrawerProps) {
   const { bi } = useLocalizedCopy();
+  const [failedImgKeys, setFailedImgKeys] = useState<Record<string, boolean>>({});
   if (!open) return null;
 
   const totalUnits = items.reduce((acc, item) => acc + item.quantity, 0);
@@ -107,12 +109,15 @@ export function CartDrawer({
                     className="flex gap-3.5 rounded-[16px] border border-[#DCE8D0] bg-[#FFFFFF] p-3.5"
                   >
                     <div className="h-16 w-16 shrink-0 overflow-hidden rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4]">
-                      {item.imageUrl ? (
+                      {item.imageUrl && !failedImgKeys[key] ? (
                         <img
                           src={item.imageUrl}
                           alt={item.name}
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
+                          onError={() =>
+                            setFailedImgKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
+                          }
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-[#28643B]">

@@ -50,7 +50,14 @@ export interface FulfillmentLocationOption {
   partnerTier: PartnershipTierCode | null;
   publicAddress: string | null;
   operatingHours: string | null;
+  operationalPhone?: string | null;
+  pickupEnabled?: boolean;
+  deliveryEnabled?: boolean;
+  deliveryCoverageAreas?: string[];
+  deliveryTariffMode?: 'unconfigured' | 'free' | 'flat';
+  deliveryFlatFeeAmount?: number | null;
   stockByProductId: Record<string, number>;
+  stockByVariantKey?: Record<string, number>;
 }
 
 export interface ShippingSnapshot {
@@ -143,6 +150,15 @@ export interface OrderRecord {
   fulfillmentPartnerId: string | null;
   fulfillmentLocationLabel: string;
   fulfillmentStatus?: string;
+  fulfillmentMethod?: 'PICKUP' | 'DELIVERY' | string | null;
+  pickupReadyAt?: string | null;
+  pickedUpAt?: string | null;
+  deliveryCourier?: string | null;
+  deliveryTrackingNumber?: string | null;
+  shippedAt?: string | null;
+  deliveredAt?: string | null;
+  refundStatus?: string | null;
+  refundedAt?: string | null;
   shippingAddressId: string | null;
   shippingSnapshot: ShippingSnapshot | null;
   orderChannel: string;
@@ -280,11 +296,16 @@ export function calculateOrderTotals(
 
 export function canLocationFulfillCart(
   location: FulfillmentLocationOption,
-  items: { productId: string; quantity: number }[]
+  items: { productId: string; variantId?: string | null; quantity: number }[]
 ): { eligible: boolean; missingProducts: string[] } {
   const missingProducts: string[] = [];
   for (const item of items) {
-    const avail = location.stockByProductId[item.productId] ?? 0;
+    const avail =
+      item.variantId && location.stockByVariantKey
+        ? (location.stockByVariantKey[`${item.productId}::${item.variantId}`] ??
+          location.stockByProductId[item.productId] ??
+          0)
+        : (location.stockByProductId[item.productId] ?? 0);
     if (avail < item.quantity) {
       missingProducts.push(item.productId);
     }

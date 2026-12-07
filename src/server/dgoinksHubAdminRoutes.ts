@@ -29,8 +29,13 @@ import {
 import {
   HUB_MENU_KEYS,
   buildDefaultHubPermissions,
+  canTransitionHubProcurementStatus,
+  normalizeHubProcurementStatus,
+  parseHubDeliveryCoverageAreas,
   parseHubPermissions,
+  validateProcurementDispatchQuantities,
   type HubMenuPermissions,
+  type HubProcurementStatus,
 } from '../shared/dgoinksHub';
 import { requireEnterprisePermission } from './enterpriseAdminRoutes';
 import {
@@ -121,6 +126,7 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
         const [
           ownerRows,
           balRows,
+          centralBalRows,
           extRows,
           procRows,
           grnRows,
@@ -158,6 +164,20 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             .innerJoin(products, eq(inventoryBalances.productId, products.id))
             .leftJoin(productVariants, eq(inventoryBalances.variantId, productVariants.id))
             .where(eq(inventoryBalances.warehouseId, warehouse.id)),
+          db
+            .select({
+              productId: inventoryBalances.productId,
+              productName: products.name,
+              variantId: inventoryBalances.variantId,
+              variantKey: inventoryBalances.variantKey,
+              variantName: productVariants.variantName,
+              quantityAvailable: inventoryBalances.quantityAvailable,
+              quantityReserved: inventoryBalances.quantityReserved,
+            })
+            .from(inventoryBalances)
+            .innerJoin(products, eq(inventoryBalances.productId, products.id))
+            .leftJoin(productVariants, eq(inventoryBalances.variantId, productVariants.id))
+            .where(eq(inventoryBalances.warehouseId, 'wh-main-central')),
           db
             .select()
             .from(hubStockExtensions)
@@ -251,6 +271,8 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             ...b,
             quantityUnsellable: ext?.quantityUnsellable ?? 0,
             minStockThreshold: ext?.minStockThreshold ?? b.reorderThreshold,
+            batchCode: ext?.batchCode ?? null,
+            expiryDate: ext?.expiryDate ?? null,
           };
         });
 
@@ -280,15 +302,28 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           }
         }
 
+        const deliveryCoverageAreas = parseHubDeliveryCoverageAreas(
+          hubProfile.deliveryCoverageAreasJson,
+          hubProfile.serviceArea
+        );
+
         return res.json({
           ok: true,
           owner: ownerRows[0] ?? null,
           partner,
-          hubProfile,
+          hubProfile: {
+            ...hubProfile,
+            deliveryCoverageAreas,
+          },
           permissions: parseHubPermissions(hubProfile.permissionsJson),
           warehouse,
           inventory,
-          procurements: procRows.map((p) => ({ ...p, items: procItemsByPo.get(p.id) ?? [] })),
+          centralInventory: centralBalRows,
+          procurements: procRows.map((p) => ({
+            ...p,
+            status: normalizeHubProcurementStatus(p.status),
+            items: procItemsByPo.get(p.id) ?? [],
+          })),
           goodsReceipts: grnRows.map((g) => ({ ...g, items: grnItemsByGrn.get(g.id) ?? [] })),
           opnames: opnameRows,
           corrections: corrRows,
@@ -524,6 +559,9 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           updatedAt: nowIso,
         };
         if (typeof req.body?.pickupEnabled === 'boolean') hubUpdates.pickupEnabled = req.body.pickupEnabled;
+        if (typeof req.body?.deliveryEnabled === 'boolean') {
+          hubUpdates.deliveryEnabled = req.body.deliveryEnabled;
+        }
         if (typeof req.body?.dropshipEnabled === 'boolean') hubUpdates.dropshipEnabled = req.body.dropshipEnabled;
         if (typeof req.body?.posEnabled === 'boolean') hubUpdates.posEnabled = req.body.posEnabled;
         if (typeof req.body?.resellerStockSaleEnabled === 'boolean') {
@@ -534,6 +572,82 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
         }
         if (typeof req.body?.trainingCenterEnabled === 'boolean') {
           hubUpdates.trainingCenterEnabled = req.body.trainingCenterEnabled;
+        }
+        if (req.body?.deliveryCoverageAreas !== undefined) {
+          const areasRaw = req.body.deliveryCoverageAreas;
+          const normalizedAreas = Array.isArray(areasRaw)
+            ? areasRaw.map((a: unknown) => String(a ?? '').trim()).filter(Boolean)
+            : typeof areasRaw === 'string'
+              ? areasRaw
+                  .split(/[,;\n]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [];
+          hubUpdates.deliveryCoverageAreasJson = JSON.stringify(normalizedAreas);
+        }
+        if (req.body?.deliveryTariffMode !== undefined) {
+          const mode = String(req.body.deliveryTariffMode ?? '').trim().toLowerCase();
+          if (!['unconfigured', 'free', 'flat'].includes(mode)) {
+            return res.status(400).json({
+              ok: false,
+              message: 'Mode tarif pengiriman Hub harus unconfigured, free, atau flat.',
+            });
+          }
+          hubUpdates.deliveryTariffMode = mode;
+          if (mode === 'free') {
+            hubUpdates.deliveryFlatFeeAmount = 0;
+          } else if (mode === 'unconfigured') {
+            hubUpdates.deliveryFlatFeeAmount = null;
+          } else if (mode === 'flat') {
+            const fee = Math.round(Number(req.body?.deliveryFlatFeeAmount ?? -1));
+            if (!Number.isFinite(fee) || fee < 0) {
+              return res.status(400).json({
+                ok: false,
+                message: 'Tarif pengiriman flat harus diisi angka Rupiah yang valid (>= 0).',
+              });
+            }
+            hubUpdates.deliveryFlatFeeAmount = fee;
+          }
+        } else if (req.body?.deliveryFlatFeeAmount !== undefined) {
+          const rawFee = req.body.deliveryFlatFeeAmount;
+          if (rawFee === null || rawFee === '') {
+            hubUpdates.deliveryFlatFeeAmount = null;
+          } else {
+            const fee = Math.round(Number(rawFee));
+            if (!Number.isFinite(fee) || fee < 0) {
+              return res.status(400).json({
+                ok: false,
+                message: 'Tarif flat pengiriman Hub harus bernilai >= 0.',
+              });
+            }
+            hubUpdates.deliveryFlatFeeAmount = fee;
+          }
+        }
+        if (req.body?.maxDailyOrders !== undefined) {
+          if (req.body.maxDailyOrders === null || req.body.maxDailyOrders === '') {
+            hubUpdates.maxDailyOrders = null;
+          } else {
+            const cap = Math.floor(Number(req.body.maxDailyOrders));
+            if (!Number.isFinite(cap) || cap < 1) {
+              return res.status(400).json({ ok: false, message: 'Batas order harian Hub minimal 1.' });
+            }
+            hubUpdates.maxDailyOrders = cap;
+          }
+        }
+        if (req.body?.maxStockCapacityUnits !== undefined) {
+          if (req.body.maxStockCapacityUnits === null || req.body.maxStockCapacityUnits === '') {
+            hubUpdates.maxStockCapacityUnits = null;
+          } else {
+            const cap = Math.floor(Number(req.body.maxStockCapacityUnits));
+            if (!Number.isFinite(cap) || cap < 1) {
+              return res.status(400).json({ ok: false, message: 'Kapasitas maksimum stok Hub minimal 1 unit.' });
+            }
+            hubUpdates.maxStockCapacityUnits = cap;
+          }
+        }
+        if (typeof req.body?.statusReason === 'string' || typeof req.body?.adminNotes === 'string') {
+          const noteVal = String(req.body?.statusReason ?? req.body?.adminNotes ?? '').trim();
+          hubUpdates.statusReason = noteVal || null;
         }
         if (typeof req.body?.serviceArea === 'string') {
           hubUpdates.serviceArea = req.body.serviceArea.trim() || null;
@@ -593,6 +707,12 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             partnerId: partner.id,
             serviceFlags: {
               pickupEnabled: hubUpdates.pickupEnabled ?? hubProfile.pickupEnabled,
+              deliveryEnabled: hubUpdates.deliveryEnabled ?? hubProfile.deliveryEnabled,
+              deliveryTariffMode: hubUpdates.deliveryTariffMode ?? hubProfile.deliveryTariffMode,
+              deliveryFlatFeeAmount:
+                hubUpdates.deliveryFlatFeeAmount !== undefined
+                  ? hubUpdates.deliveryFlatFeeAmount
+                  : hubProfile.deliveryFlatFeeAmount,
               dropshipEnabled: hubUpdates.dropshipEnabled ?? hubProfile.dropshipEnabled,
               posEnabled: hubUpdates.posEnabled ?? hubProfile.posEnabled,
               cashPaymentEnabled: hubUpdates.cashPaymentEnabled ?? hubProfile.cashPaymentEnabled,
@@ -651,6 +771,7 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           ok: true,
           items: pos.map((po) => ({
             ...po,
+            status: normalizeHubProcurementStatus(po.status),
             hubName: pMap.get(po.hubPartnerId)?.businessName ?? po.hubPartnerId,
             hubCode: pMap.get(po.hubPartnerId)?.partnerCode ?? '-',
             items: itemsByPo.get(po.id) ?? [],
@@ -673,12 +794,33 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
       const db = getDb()!;
       const actor = req.authUser!;
       const poId = String(req.params.id ?? '').trim();
-      const action = String(req.body?.action ?? '').trim(); // approve | verify_payment | dispatch | reject
+      const action = String(req.body?.action ?? '').trim();
       const courierName = req.body?.courierName ? String(req.body.courierName).trim() : null;
       const trackingNumber = req.body?.trackingNumber ? String(req.body.trackingNumber).trim() : null;
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+      const revisionNotes = req.body?.revisionNotes ? String(req.body.revisionNotes).trim() : notes;
+      const overrideReason = req.body?.approvedOverrideReason
+        ? String(req.body.approvedOverrideReason).trim()
+        : null;
+      const grantCompanyOverride = Boolean(req.body?.companyOverrideApproved);
 
-      if (!['approve', 'verify_payment', 'dispatch', 'reject'].includes(action)) {
+      const actionTargetMap: Record<string, HubProcurementStatus> = {
+        mark_under_review: 'UNDER_REVIEW',
+        request_revision: 'REVISION_REQUIRED',
+        approve: 'APPROVED',
+        request_payment: 'PAYMENT_PENDING',
+        verify_payment: 'PAYMENT_VERIFIED',
+        start_processing: 'PROCESSING',
+        ready_to_ship: 'READY_TO_SHIP',
+        dispatch: 'SHIPPED',
+        ship: 'SHIPPED',
+        complete: 'COMPLETED',
+        reject: 'REJECTED',
+        cancel: 'CANCELLED',
+      };
+
+      const targetStatus = actionTargetMap[action];
+      if (!targetStatus) {
         return res.status(400).json({ ok: false, message: 'Aksi review pengadaan Hub tidak valid.' });
       }
 
@@ -691,75 +833,205 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           return res.status(404).json({ ok: false, message: 'Pesanan pengadaan Hub tidak ditemukan.' });
         }
         const po = poRows[0];
+        const currentStatus = normalizeHubProcurementStatus(po.status);
         const nowIso = new Date().toISOString();
 
+        if (action !== 'verify_payment' && !canTransitionHubProcurementStatus(currentStatus, targetStatus)) {
+          return res.status(400).json({
+            ok: false,
+            message: `Transisi PO pengadaan Hub dari "${currentStatus}" ke "${targetStatus}" tidak diizinkan.`,
+          });
+        }
+
+        if (targetStatus === 'REVISION_REQUIRED' && !revisionNotes) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Catatan revisi wajib diisi saat meminta revisi PO Hub.',
+          });
+        }
+
         await db.transaction(async (tx) => {
-          if (action === 'approve') {
+          if (action === 'mark_under_review') {
             await tx
               .update(hubProcurementOrders)
               .set({
-                status: 'approved',
+                status: 'UNDER_REVIEW',
+                underReviewAt: nowIso,
+                notes: notes ?? po.notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'request_revision') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'REVISION_REQUIRED',
+                revisionNotes: revisionNotes ?? po.revisionNotes,
+                notes: notes ?? po.notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'approve') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'APPROVED',
                 approvedByUserId: actor.id,
                 approvedAt: nowIso,
+                notes: notes ?? po.notes,
+                ...(grantCompanyOverride
+                  ? {
+                      companyOverrideApproved: true,
+                      approvedOverrideReason: overrideReason ?? 'Disetujui oleh Admin Perusahaan',
+                    }
+                  : {}),
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'request_payment') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'PAYMENT_PENDING',
+                paymentStatus: po.paymentStatus === 'PAID' ? 'PAID' : 'PENDING',
                 notes: notes ?? po.notes,
                 updatedAt: nowIso,
               })
               .where(eq(hubProcurementOrders.id, poId));
           } else if (action === 'verify_payment') {
+            const alreadyPostPayment = [
+              'PROCESSING',
+              'READY_TO_SHIP',
+              'SHIPPED',
+              'PARTIALLY_RECEIVED',
+              'RECEIVED',
+              'COMPLETED',
+            ].includes(currentStatus);
+            const nextStatus = alreadyPostPayment ? currentStatus : 'PAYMENT_VERIFIED';
             await tx
               .update(hubProcurementOrders)
               .set({
                 paymentStatus: 'PAID',
                 paidAt: nowIso,
-                status: po.status === 'submitted' ? 'payment_verified' : po.status,
+                status: nextStatus,
                 approvedByUserId: po.approvedByUserId ?? actor.id,
                 approvedAt: po.approvedAt ?? nowIso,
+                notes: notes ?? po.notes,
                 updatedAt: nowIso,
               })
               .where(eq(hubProcurementOrders.id, poId));
-          } else if (action === 'dispatch') {
-            if (!['approved', 'payment_verified'].includes(po.status)) {
-              throw new Error('Pengadaan harus disetujui terlebih dahulu sebelum dikirim ke Hub.');
+          } else if (action === 'start_processing') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'PROCESSING',
+                notes: notes ?? po.notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'ready_to_ship') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'READY_TO_SHIP',
+                courierName: courierName ?? po.courierName,
+                notes: notes ?? po.notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'dispatch' || action === 'ship') {
+            if (po.sourceType !== 'hq' && !po.companyOverrideApproved && !grantCompanyOverride) {
+              throw new Error(
+                'Pengadaan stok Hub harus bersumber dari Gudang Pusat PT AINK JAYA SEJAHTERA kecuali dengan override resmi Perusahaan.'
+              );
             }
             if (po.paymentTerms === 'prepaid' && !['PAID', 'TERMS_APPROVED'].includes(po.paymentStatus)) {
               throw new Error('Pembayaran prepaid pengadaan harus diverifikasi PAID sebelum dikirim.');
             }
 
-            if (po.sourceWarehouseId) {
-              const srcOwner = await getWarehouseOwnerMeta(tx, po.sourceWarehouseId);
-              for (const item of poItems) {
-                const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-                  productId: item.productId,
-                  variantId: item.variantId,
-                  warehouseId: po.sourceWarehouseId,
-                  availableDelta: -item.quantityOrdered,
-                });
-                await tx.insert(inventoryMovements).values({
-                  id: crypto.randomUUID(),
-                  productId: item.productId,
-                  variantId: item.variantId,
-                  warehouseId: po.sourceWarehouseId,
-                  movementType: 'transfer_out',
-                  quantityDelta: -item.quantityOrdered,
-                  quantityBefore: beforeAvailable,
-                  quantityAfter: afterAvailable,
-                  referenceType: 'hub_procurement',
-                  referenceId: poId,
-                  stockOwnerType: srcOwner.stockOwnerType,
-                  stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
-                  reason: `Pengiriman pengadaan Hub ${po.poNumber}`,
-                  actorUserId: actor.id,
-                });
-              }
+            const dispatchValidation = validateProcurementDispatchQuantities(
+              poItems,
+              req.body?.dispatchQuantities as Record<string, number> | undefined
+            );
+            if (!dispatchValidation.valid) {
+              throw new Error(dispatchValidation.message || 'Jumlah kirim pengadaan tidak valid.');
+            }
+            const dispatchByItemId = new Map(dispatchValidation.lines.map((l) => [l.id, l.dispatchQty]));
+            const itemBatches = (req.body?.itemBatches ?? {}) as Record<
+              string,
+              { batchCode?: string | null; expiryDate?: string | null }
+            >;
+
+            const sourceWhId = po.sourceWarehouseId || 'wh-main-central';
+            const srcOwner = await getWarehouseOwnerMeta(tx, sourceWhId);
+            let shippedTotal = 0;
+
+            for (const item of poItems) {
+              const dispatchQty = dispatchByItemId.get(item.id) ?? item.quantityOrdered;
+              shippedTotal += dispatchQty;
+              const batchMeta = itemBatches[item.id];
+              const batchCode = batchMeta?.batchCode ? String(batchMeta.batchCode).trim() : item.batchCode;
+              const expiryDate = batchMeta?.expiryDate ? String(batchMeta.expiryDate).trim() : item.expiryDate;
+
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: sourceWhId,
+                availableDelta: -dispatchQty,
+              });
+
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: sourceWhId,
+                movementType: 'transfer_out',
+                quantityDelta: -dispatchQty,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'hub_procurement',
+                referenceId: poId,
+                stockOwnerType: srcOwner.stockOwnerType,
+                stockOwnerPartnerId: srcOwner.stockOwnerPartnerId,
+                reason: `Pengiriman stok Pusat untuk PO Hub ${po.poNumber}`,
+                actorUserId: actor.id,
+              });
+
+              await tx
+                .update(hubProcurementItems)
+                .set({
+                  quantityShipped: dispatchQty,
+                  batchCode: batchCode ?? null,
+                  expiryDate: expiryDate ?? null,
+                })
+                .where(eq(hubProcurementItems.id, item.id));
             }
 
             await tx
               .update(hubProcurementOrders)
               .set({
-                status: 'dispatched',
+                status: 'SHIPPED',
                 courierName: courierName ?? po.courierName,
                 trackingNumber: trackingNumber ?? po.trackingNumber,
+                shippedQtyTotal: shippedTotal,
                 dispatchedAt: nowIso,
+                ...(grantCompanyOverride
+                  ? {
+                      companyOverrideApproved: true,
+                      approvedOverrideReason: overrideReason ?? 'Override disetujui Admin Pusat',
+                    }
+                  : {}),
+                notes: notes ?? po.notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'complete') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'COMPLETED',
+                completedAt: nowIso,
+                notes: notes ?? po.notes,
                 updatedAt: nowIso,
               })
               .where(eq(hubProcurementOrders.id, poId));
@@ -767,7 +1039,16 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             await tx
               .update(hubProcurementOrders)
               .set({
-                status: 'rejected',
+                status: 'REJECTED',
+                notes: notes ?? po.notes,
+                updatedAt: nowIso,
+              })
+              .where(eq(hubProcurementOrders.id, poId));
+          } else if (action === 'cancel') {
+            await tx
+              .update(hubProcurementOrders)
+              .set({
+                status: 'CANCELLED',
                 notes: notes ?? po.notes,
                 updatedAt: nowIso,
               })
@@ -781,13 +1062,14 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           `hub_procurement_${action}`,
           'hub_procurement_orders',
           poId,
-          { poNumber: po.poNumber, courierName, trackingNumber, notes },
+          { poNumber: po.poNumber, targetStatus, courierName, trackingNumber, notes },
           { actorRole: actor.roleCode, eventType: 'operations' }
         );
 
         return res.json({
           ok: true,
-          message: `Pengadaan Hub ${po.poNumber} berhasil diperbarui (${action}).`,
+          status: targetStatus,
+          message: `Pengadaan Hub ${po.poNumber} berhasil diperbarui (${targetStatus}).`,
         });
       } catch (err) {
         return res.status(400).json({

@@ -107,14 +107,14 @@ export function AdminFinancePreparationView({ mode }: AdminFinancePreparationVie
             </p>
           </Card>
           <Card padding="sm">
-            <p className="text-xs text-[#5A695E]">{bi('Distributor Disetujui', 'Approved Distributors')}</p>
-            <p className="mt-1 font-display text-2xl font-bold tabular-nums text-[#28643B]">
+            <p className="text-xs text-[#5A695E]">{bi('Arsip Distributor (Nonaktif)', 'Legacy Distributors')}</p>
+            <p className="mt-1 font-display text-2xl font-bold tabular-nums text-[#5A695E]">
               {counts.distributors ?? 0}
             </p>
           </Card>
           <Card padding="sm">
-            <p className="text-xs text-[#5A695E]">{bi('Mitra Strategis', 'Strategic Partners')}</p>
-            <p className="mt-1 font-display text-2xl font-bold tabular-nums text-[#28643B]">
+            <p className="text-xs text-[#5A695E]">{bi('Arsip Mitra Strategis (Nonaktif)', 'Legacy Strategic Partners')}</p>
+            <p className="mt-1 font-display text-2xl font-bold tabular-nums text-[#5A695E]">
               {counts.strategicPartners ?? 0}
             </p>
           </Card>

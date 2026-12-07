@@ -268,8 +268,8 @@ export function AdminOverviewView({ onNavigateSection }: AdminOverviewViewProps)
       label: bi('Jaringan Mitra Aktif', 'Active Partners Network'),
       value: String(kpis.activePartners),
       sub: bi(
-        `${kpis.distributorsCount} Dist · ${kpis.hubsCount} Hub · ${kpis.resellersCount} Reseller`,
-        `${kpis.distributorsCount} Dist · ${kpis.hubsCount} Hubs · ${kpis.resellersCount} Reseller`
+        `${kpis.hubsCount} DGOINKS Hub · ${kpis.resellersCount} Affiliate Reseller`,
+        `${kpis.hubsCount} DGOINKS Hubs · ${kpis.resellersCount} Affiliate Resellers`
       ),
       bg: 'bg-[#F8FAFF] border-[#D0E0F7]',
       accent: 'text-[#1E448A]',

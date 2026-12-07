@@ -338,7 +338,7 @@ export function registerPrompt3Routes(app: Express) {
     if (requestedTier === 'strategic_partner' || (requestedTier && !isActivePartnershipTier(requestedTier))) {
       return res.status(400).json({
         ok: false,
-        message: 'Kategori kemitraan ini tidak tersedia. Pilih Affiliate Reseller, DGOINKS Hub, Distributor, atau Supplier.',
+        message: 'Kategori kemitraan ini tidak tersedia. Pilih Affiliate Reseller, DGOINKS Hub, atau Supplier.',
       });
     }
 

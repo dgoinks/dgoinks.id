@@ -1,8 +1,11 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
   CreditCard,
   MapPin,
+  Phone,
   Plus,
   ShoppingBag,
   Store,
@@ -20,6 +23,7 @@ import {
   type OrderRecord,
   type PaymentMethod,
 } from '../shared/commerce';
+import { resolveHubDeliveryTariff } from '../shared/dgoinksHub';
 import {
   formatCurrencyAmount,
   validateAddressInput,
@@ -193,6 +197,76 @@ export function CheckoutPage({
     return canLocationFulfillCart(selectedLocation, items);
   }, [selectedLocation, items]);
 
+  const alternativeStockedLocations = useMemo(
+    () =>
+      fulfillmentOptions.filter(
+        (loc) =>
+          (loc.partnerProfileId ?? 'central') !== selectedPartnerId &&
+          canLocationFulfillCart(loc, items).eligible
+      ),
+    [fulfillmentOptions, items, selectedPartnerId]
+  );
+
+  const selectedMemberAddress = useMemo(
+    () => addresses.find((a) => a.id === selectedAddressId) ?? null,
+    [addresses, selectedAddressId]
+  );
+
+  useEffect(() => {
+    if (!selectedLocation) return;
+    if (deliveryMode === 'pickup' && selectedLocation.pickupEnabled === false && selectedLocation.deliveryEnabled !== false) {
+      setDeliveryMode('delivery');
+    } else if (deliveryMode === 'delivery' && selectedLocation.deliveryEnabled === false && selectedLocation.pickupEnabled !== false) {
+      setDeliveryMode('pickup');
+    }
+  }, [selectedLocation, deliveryMode]);
+
+  const deliveryTariffEvaluation = useMemo(() => {
+    if (deliveryMode !== 'delivery' || !selectedLocation) {
+      return {
+        allowed: true,
+        mode: 'free' as const,
+        shippingFeeAmount: 0,
+        coverageMatched: true,
+        reason: undefined,
+      };
+    }
+    if (selectedLocation.partnerTier !== 'dgoinks_hub') {
+      return {
+        allowed: true,
+        mode: 'free' as const,
+        shippingFeeAmount: 0,
+        coverageMatched: true,
+        reason: undefined,
+      };
+    }
+    const customerCity = authUser ? selectedMemberAddress?.city : guestCity.trim();
+    const customerDistrict = authUser ? selectedMemberAddress?.district : guestDistrict.trim();
+    const customerProvince = authUser ? selectedMemberAddress?.province : guestProvince.trim();
+    return resolveHubDeliveryTariff({
+      deliveryEnabled: Boolean(selectedLocation.deliveryEnabled),
+      tariffMode: selectedLocation.deliveryTariffMode ?? 'unconfigured',
+      flatFeeAmount: selectedLocation.deliveryFlatFeeAmount ?? null,
+      coverageAreas: selectedLocation.deliveryCoverageAreas ?? [],
+      customerCity: customerCity || undefined,
+      customerDistrict: customerDistrict || undefined,
+      customerProvince: customerProvince || undefined,
+    });
+  }, [
+    authUser,
+    deliveryMode,
+    guestCity,
+    guestDistrict,
+    guestProvince,
+    selectedLocation,
+    selectedMemberAddress,
+  ]);
+
+  const estimatedShippingCost = deliveryMode === 'delivery' && deliveryTariffEvaluation.allowed
+    ? deliveryTariffEvaluation.shippingFeeAmount
+    : 0;
+  const grandTotal = subtotal + estimatedShippingCost;
+
   const handleSaveInlineAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddrErrors({});
@@ -253,6 +327,17 @@ export function CheckoutPage({
           'Silakan pilih gudang pusat atau DGOINKS Hub yang memiliki stok untuk semua produk di keranjang.',
           'Please select a fulfillment warehouse or Hub that holds stock for all items.'
         )
+      );
+      return;
+    }
+
+    if (deliveryMode === 'delivery' && !deliveryTariffEvaluation.allowed) {
+      setSubmitError(
+        deliveryTariffEvaluation.reason ??
+          bi(
+            'Pengiriman dari Hub ini belum tersedia atau tujuan di luar jangkauan.',
+            'Delivery from this Hub is unavailable or destination is outside coverage.'
+          )
       );
       return;
     }
@@ -562,12 +647,12 @@ export function CheckoutPage({
                   <Store className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
                   <div>
                     <h2 className="font-display text-base font-bold text-[#17211B]">
-                      {bi('1. Pilih Sumber Pengiriman', '1. Select Fulfillment Source')}
+                      {bi('1. Pilih Sumber Pengiriman & DGOINKS Hub', '1. Select Fulfillment Source & DGOINKS Hub')}
                     </h2>
                     <p className="mt-0.5 text-xs text-[#5A695E]">
                       {bi(
-                        'Pilih Gudang Pusat atau DGOINKS Hub terverifikasi yang memiliki stok tersedia.',
-                        'Choose Central Warehouse or a verified DGOINKS Partner Hub holding available stock.'
+                        'Pilih Gudang Pusat atau DGOINKS Hub resmi dengan stok tersedia. Sistem tidak mengalihkan Hub pilihan Anda secara otomatis.',
+                        'Choose Central Warehouse or an active DGOINKS Hub holding live stock. Your selected Hub will never be switched automatically.'
                       )}
                     </p>
                   </div>
@@ -578,47 +663,165 @@ export function CheckoutPage({
                     const key = loc.partnerProfileId ?? 'central';
                     const check = canLocationFulfillCart(loc, items);
                     const isSelected = selectedPartnerId === key;
+                    const isHub = loc.partnerTier === 'dgoinks_hub';
+                    const tariffLabel = !isHub
+                      ? bi('Pengiriman Pusat Resmi', 'Official Central Fulfillment')
+                      : loc.deliveryEnabled === false
+                        ? bi('Khusus Pickup', 'Pickup Only')
+                        : loc.deliveryTariffMode === 'free'
+                          ? bi('Kirim Hub: Gratis', 'Hub Delivery: Free')
+                          : loc.deliveryTariffMode === 'flat' && loc.deliveryFlatFeeAmount != null
+                            ? bi(
+                                `Kirim Hub: ${formatCurrencyAmount(loc.deliveryFlatFeeAmount, 'IDR')}`,
+                                `Hub Delivery: ${formatCurrencyAmount(loc.deliveryFlatFeeAmount, 'IDR')}`
+                              )
+                            : bi('Tarif Kirim Belum Diatur Admin', 'Delivery Tariff Unconfigured');
                     return (
                       <label
                         key={key}
-                        className={`flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 rounded-[12px] border p-3.5 text-xs transition-colors ${
+                        data-testid={`fulfillment-option-${key}`}
+                        className={`flex flex-col gap-2.5 rounded-[12px] border p-3.5 text-xs transition-colors ${
                           !check.eligible
-                            ? 'border-[#DCE8D0] bg-[#FAFFF4] opacity-60 cursor-not-allowed'
+                            ? 'border-[#DCE8D0] bg-[#FAFFF4] opacity-70 cursor-pointer'
                             : isSelected
                               ? 'border-[#28643B] bg-[#DDF2C5]/55 cursor-pointer'
                               : 'border-[#DCE8D0] bg-[#FFFFFF] hover:border-[#C5D8BE] cursor-pointer'
                         }`}
                       >
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <input
-                            type="radio"
-                            name="fulfillmentLocation"
-                            value={key}
-                            checked={isSelected}
-                            disabled={!check.eligible}
-                            onChange={() => setSelectedPartnerId(key)}
-                            className="mt-0.5 h-4 w-4 accent-[#28643B] shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="font-semibold text-[#17211B]">{loc.locationLabel}</p>
-                            <p className="mt-0.5 text-[#5A695E]">
-                              {loc.cityProvince}
-                              {loc.operatingHours ? ` · ${loc.operatingHours}` : ''}
-                            </p>
+                        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <input
+                              type="radio"
+                              name="fulfillmentLocation"
+                              value={key}
+                              checked={isSelected}
+                              onChange={() => setSelectedPartnerId(key)}
+                              className="mt-0.5 h-4 w-4 accent-[#28643B] shrink-0"
+                            />
+                            <div className="min-w-0 space-y-1">
+                              <p className="font-semibold text-[#17211B]">{loc.locationLabel}</p>
+                              <p className="text-[#5A695E]">
+                                {loc.publicAddress ? `${loc.publicAddress} · ` : ''}
+                                {loc.cityProvince}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#5A695E]">
+                                {loc.operatingHours ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Clock className="h-3 w-3 text-[#28643B]" aria-hidden="true" />
+                                    {loc.operatingHours}
+                                  </span>
+                                ) : null}
+                                {loc.operationalPhone ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Phone className="h-3 w-3 text-[#28643B]" aria-hidden="true" />
+                                    {loc.operationalPhone}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
                           </div>
+                          <StatusBadge
+                            tone={check.eligible ? 'success' : 'warning'}
+                            label={
+                              check.eligible
+                                ? bi('Stok Tersedia', 'In Stock')
+                                : bi('Stok Tidak Cukup', 'Insufficient Stock')
+                            }
+                          />
                         </div>
-                        <StatusBadge
-                          tone={check.eligible ? 'success' : 'neutral'}
-                          label={
-                            check.eligible
-                              ? bi('Stok Tersedia', 'In Stock')
-                              : bi('Stok Tidak Cukup', 'Insufficient Stock')
-                          }
-                        />
+
+                        <div className="flex flex-wrap items-center gap-2 pl-6 text-[11px]">
+                          {loc.pickupEnabled !== false ? (
+                            <span className="rounded-[6px] bg-[#EAF6E5] px-2 py-0.5 font-medium text-[#174B3D]">
+                              {bi('Ambil di Hub', 'Pickup Ready')}
+                            </span>
+                          ) : null}
+                          {loc.deliveryEnabled !== false ? (
+                            <span
+                              className={`rounded-[6px] px-2 py-0.5 font-medium ${
+                                isHub && loc.deliveryTariffMode === 'unconfigured'
+                                  ? 'bg-[#FDF4D9] text-[#7D570C]'
+                                  : 'bg-[#ECF9FE] text-[#0E5A75]'
+                              }`}
+                            >
+                              {tariffLabel}
+                            </span>
+                          ) : null}
+                          {loc.deliveryCoverageAreas && loc.deliveryCoverageAreas.length > 0 ? (
+                            <span className="text-[#5A695E]">
+                              {bi('Jangkauan:', 'Coverage:')} {loc.deliveryCoverageAreas.join(', ')}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {items.length > 0 ? (
+                          <div className="flex flex-wrap gap-2 pl-6 text-[11px] text-[#5A695E]">
+                            {items.map((it) => {
+                              const qtyAvail =
+                                it.variantId && loc.stockByVariantKey
+                                  ? (loc.stockByVariantKey[`${it.productId}::${it.variantId}`] ??
+                                    loc.stockByProductId[it.productId] ??
+                                    0)
+                                  : (loc.stockByProductId[it.productId] ?? 0);
+                              return (
+                                <span
+                                  key={`${it.productId}::${it.variantId ?? 'b'}`}
+                                  className={`rounded-[6px] border px-2 py-0.5 tabular-nums ${
+                                    qtyAvail >= it.quantity
+                                      ? 'border-[#DCE8D0] bg-[#FFFFFF] text-[#17211B]'
+                                      : 'border-[#F2CDD2] bg-[#FCEEEF] text-[#9F303F]'
+                                  }`}
+                                >
+                                  {it.name}
+                                  {it.variantName ? ` (${it.variantName})` : ''}: {qtyAvail} {bi('tersedia', 'avail')}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : null}
                       </label>
                     );
                   })}
                 </div>
+
+                {!selectedLocationCheck.eligible ? (
+                  <div className="mt-4 rounded-[12px] border border-[#E7CFA2] bg-[#FDF4D9]/70 p-3.5 text-xs text-[#6B4A08] space-y-2">
+                    <div className="flex items-start gap-2 font-semibold">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {bi(
+                          'Stok pada lokasi pilihan Anda tidak mencukupi untuk seluruh item di keranjang. Silakan pilih lokasi lain secara manual:',
+                          'Selected location lacks sufficient stock for all items. Please manually pick an alternative stocked location:'
+                        )}
+                      </span>
+                    </div>
+                    {alternativeStockedLocations.length > 0 ? (
+                      <div className="flex flex-wrap gap-2 pl-6">
+                        {alternativeStockedLocations.map((alt) => {
+                          const altKey = alt.partnerProfileId ?? 'central';
+                          return (
+                            <Button
+                              key={altKey}
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setSelectedPartnerId(altKey)}
+                            >
+                              {alt.locationLabel}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="pl-6 text-[11px]">
+                        {bi(
+                          'Kurangi jumlah item atau hubungi admin untuk ketersediaan stok terbaru.',
+                          'Reduce item quantities or contact support for restock availability.'
+                        )}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
               </Card>
 
               {/* Step 2: Delivery Mode & Address */}
@@ -631,8 +834,8 @@ export function CheckoutPage({
                     </h2>
                     <p className="mt-0.5 text-xs text-[#5A695E]">
                       {bi(
-                        'Kirim ke alamat Anda atau ambil langsung di Hub yang dipilih.',
-                        'Deliver to your saved address or pick up directly at the selected fulfillment hub.'
+                        'Kirim dari Hub ke alamat Anda atau ambil langsung di Hub yang dipilih.',
+                        'Deliver from the selected Hub to your address or pick up directly at the Hub.'
                       )}
                     </p>
                   </div>
@@ -641,27 +844,39 @@ export function CheckoutPage({
                 <div className="mt-4 grid grid-cols-2 gap-2 rounded-[12px] bg-[#F1F3F2] p-1">
                   <button
                     type="button"
+                    disabled={selectedLocation?.deliveryEnabled === false}
                     onClick={() => setDeliveryMode('delivery')}
-                    className={`min-h-[40px] rounded-[9px] px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[40px] rounded-[9px] px-3 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       deliveryMode === 'delivery'
                         ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs'
                         : 'text-[#5A695E] hover:text-[#17211B]'
                     }`}
                   >
-                    {bi('Kirim ke Alamat', 'Home Delivery')}
+                    {bi('Kirim dari Hub', 'Delivery from Hub')}
                   </button>
                   <button
                     type="button"
+                    disabled={selectedLocation?.pickupEnabled === false}
                     onClick={() => setDeliveryMode('pickup')}
-                    className={`min-h-[40px] rounded-[9px] px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[40px] rounded-[9px] px-3 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       deliveryMode === 'pickup'
                         ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs'
                         : 'text-[#5A695E] hover:text-[#17211B]'
                     }`}
                   >
-                    {bi('Ambil di Hub', 'Pickup at Hub')}
+                    {bi('Ambil Sendiri di Hub', 'Pickup at Hub')}
                   </button>
                 </div>
+
+                {deliveryMode === 'delivery' && !deliveryTariffEvaluation.allowed ? (
+                  <div
+                    role="alert"
+                    data-testid="checkout-tariff-warning"
+                    className="mt-3 rounded-[12px] border border-[#E7CFA2] bg-[#FDF4D9] px-3.5 py-2.5 text-xs text-[#6B4A08]"
+                  >
+                    {deliveryTariffEvaluation.reason}
+                  </div>
+                ) : null}
 
                 {!authUser ? (
                   <div className="mt-4 space-y-3">
@@ -1008,10 +1223,26 @@ export function CheckoutPage({
                       {formatCurrencyAmount(subtotal, 'IDR')}
                     </span>
                   </div>
+                  <div className="flex justify-between text-[#5A695E]">
+                    <span>
+                      {deliveryMode === 'pickup'
+                        ? bi('Pengambilan di Hub', 'Hub Pickup')
+                        : bi('Ongkos Kirim Hub', 'Hub Delivery Fee')}
+                    </span>
+                    <span className="tabular-nums text-[#17211B]">
+                      {deliveryMode === 'pickup'
+                        ? bi('Gratis (Ambil di Hub)', 'Free (Pickup)')
+                        : deliveryTariffEvaluation.allowed
+                          ? estimatedShippingCost === 0
+                            ? bi('Gratis', 'Free')
+                            : formatCurrencyAmount(estimatedShippingCost, 'IDR')
+                          : bi('Belum Tersedia', 'Unavailable')}
+                    </span>
+                  </div>
                   <div className="flex justify-between border-t border-[#DCE8D0] pt-3 text-base font-bold text-[#17211B]">
                     <span>{bi('Total Tagihan', 'Total Amount')}</span>
                     <span className="font-display tabular-nums text-[#28643B]">
-                      {formatCurrencyAmount(subtotal, 'IDR')}
+                      {formatCurrencyAmount(grandTotal, 'IDR')}
                     </span>
                   </div>
                 </div>
@@ -1031,7 +1262,11 @@ export function CheckoutPage({
                   size="lg"
                   fullWidth
                   className="mt-5"
-                  disabled={submitting || !selectedLocationCheck.eligible}
+                  disabled={
+                    submitting ||
+                    !selectedLocationCheck.eligible ||
+                    (deliveryMode === 'delivery' && !deliveryTariffEvaluation.allowed)
+                  }
                 >
                   {submitting
                     ? bi('Mengonfirmasi Pesanan...', 'Confirming Order...')

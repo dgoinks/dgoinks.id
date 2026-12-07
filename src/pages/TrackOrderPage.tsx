@@ -4,7 +4,9 @@ import {
   ClipboardList,
   Clock,
   FileText,
+  MapPin,
   Package,
+  QrCode,
   Search,
   Truck,
   XCircle,
@@ -17,6 +19,7 @@ import { EmptyState } from '../components/ui/StateViews';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import {
   buildOrderTrackingSteps,
+  canBuyerCancelOrder,
   formatDeliveryModeLabel,
   formatOrderStatusLabel,
   formatPaymentMethodLabel,
@@ -51,6 +54,61 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [cancellingOrder, setCancellingOrder] = useState(false);
+  const [cancelFeedback, setCancelFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleCancelOrder = async () => {
+    if (!trackedOrder) return;
+    setCancelFeedback(null);
+    setCancellingOrder(true);
+    try {
+      const res = await apiFetch('/api/orders/track/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          orderNumber: trackedOrder.orderNumber,
+          contact: contact.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setCancelFeedback({
+          type: 'error',
+          text: json.message ?? bi('Gagal membatalkan pesanan.', 'Unable to cancel order.'),
+        });
+        return;
+      }
+      setTrackedOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              orderStatus: 'cancelled',
+              fulfillmentStatus: 'cancelled',
+              pickupRecord: prev.pickupRecord
+                ? { ...prev.pickupRecord, status: 'CANCELLED' }
+                : prev.pickupRecord,
+            }
+          : prev
+      );
+      setCancelFeedback({
+        type: 'success',
+        text:
+          json.message ??
+          bi('Pesanan berhasil dibatalkan dan reservasi stok dikembalikan.', 'Order cancelled and stock released.'),
+      });
+    } catch {
+      setCancelFeedback({
+        type: 'error',
+        text: bi('Gangguan jaringan saat membatalkan pesanan.', 'Network error cancelling order.'),
+      });
+    } finally {
+      setCancellingOrder(false);
+    }
+  };
 
   const handleSubmitPaymentReference = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,6 +235,7 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
       }
       setTrackedOrder(json.order);
       setPayRefFeedback(null);
+      setCancelFeedback(null);
       setPayRefInput(json.order.payment?.paymentReference || '');
     } catch {
       setErrorMsg(
@@ -393,6 +452,18 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                       label={formatPaymentStatusLabel(trackedOrder.payment.paymentStatus, language)}
                     />
                   ) : null}
+                  {trackedOrder.refundStatus ? (
+                    <StatusBadge
+                      tone={trackedOrder.refundStatus === 'refund_completed' ? 'success' : 'warning'}
+                      label={
+                        trackedOrder.refundStatus === 'refund_completed'
+                          ? bi('Refund Selesai', 'Refund Completed')
+                          : trackedOrder.refundStatus === 'partial_refund'
+                            ? bi('Refund Sebagian', 'Partial Refund')
+                            : bi('Menunggu Refund', 'Refund Pending')
+                      }
+                    />
+                  ) : null}
                 </div>
               </div>
 
@@ -456,31 +527,60 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                   })}
                 </div>
 
-                {latestFulfillment ? (
+                {latestFulfillment || trackedOrder.deliveryCourier || trackedOrder.deliveryTrackingNumber ? (
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#DCE8D0] pt-3 text-xs">
                     <div className="flex items-center gap-2 text-[#28643B]">
                       <Truck className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
                         {bi('Pemenuhan', 'Fulfillment')}{' '}
-                        <strong className="font-mono">{latestFulfillment.fulfillmentNumber}</strong>
-                        {latestFulfillment.warehouseName
+                        {latestFulfillment ? (
+                          <strong className="font-mono">{latestFulfillment.fulfillmentNumber}</strong>
+                        ) : (
+                          <strong>{trackedOrder.fulfillmentLocationLabel}</strong>
+                        )}
+                        {latestFulfillment?.warehouseName
                           ? ` · ${latestFulfillment.warehouseName}`
                           : ''}
                       </span>
                     </div>
                     <div className="text-[#5A695E]">
-                      {latestFulfillment.courierName ? (
+                      {latestFulfillment?.courierName || trackedOrder.deliveryCourier ? (
                         <span>
                           {bi('Kurir:', 'Courier:')}{' '}
-                          <strong className="text-[#17211B]">{latestFulfillment.courierName}</strong>
+                          <strong className="text-[#17211B]">
+                            {latestFulfillment?.courierName || trackedOrder.deliveryCourier}
+                          </strong>
                         </span>
                       ) : null}
-                      {latestFulfillment.trackingNumber ? (
+                      {latestFulfillment?.trackingNumber || trackedOrder.deliveryTrackingNumber ? (
                         <span className="ml-2 font-mono font-semibold text-[#28643B]">
-                          {bi('Nomor Resi:', 'Tracking #:')} {latestFulfillment.trackingNumber}
+                          {bi('Nomor Resi:', 'Tracking #:')}{' '}
+                          {latestFulfillment?.trackingNumber || trackedOrder.deliveryTrackingNumber}
                         </span>
                       ) : null}
                     </div>
+                  </div>
+                ) : null}
+
+                {trackedOrder.pickupRecord ? (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#B9DBA0] bg-[#EAF6E5]/70 px-3.5 py-2.5 text-xs text-[#174B3D]">
+                    <div className="flex items-center gap-2">
+                      <QrCode className="h-4 w-4 shrink-0 text-[#28643B]" aria-hidden="true" />
+                      <div>
+                        <p className="font-semibold">
+                          {bi('Kode Pengambilan Hub:', 'Hub Pickup Code:')}{' '}
+                          <span className="font-mono text-[#28643B]">{trackedOrder.pickupRecord.pickupCode}</span>
+                        </p>
+                        <p className="text-[11px] text-[#5A695E] flex items-center gap-1 mt-0.5">
+                          <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{trackedOrder.fulfillmentLocationLabel}</span>
+                        </p>
+                      </div>
+                    </div>
+                    <StatusBadge
+                      tone={trackedOrder.pickupRecord.status === 'PICKED_UP' ? 'success' : trackedOrder.pickupRecord.status === 'CANCELLED' ? 'error' : 'info'}
+                      label={trackedOrder.pickupRecord.status}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -550,6 +650,36 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                         </p>
                       ) : null}
                     </form>
+                  ) : null}
+
+                  {canBuyerCancelOrder(trackedOrder.orderStatus) &&
+                  trackedOrder.payment?.paymentStatus !== 'paid' ? (
+                    <div className="pt-2 border-t border-[#DCE8D0] space-y-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={cancellingOrder}
+                        onClick={handleCancelOrder}
+                      >
+                        <XCircle className="h-3.5 w-3.5 text-[#9F303F]" aria-hidden="true" />
+                        <span>
+                          {cancellingOrder
+                            ? bi('Membatalkan...', 'Cancelling...')
+                            : bi('Batalkan Pesanan (Pra-Bayar)', 'Cancel Order (Pre-Payment)')}
+                        </span>
+                      </Button>
+                      {cancelFeedback ? (
+                        <p
+                          role={cancelFeedback.type === 'error' ? 'alert' : 'status'}
+                          className={`text-[11px] font-medium ${
+                            cancelFeedback.type === 'success' ? 'text-[#28643B]' : 'text-[#9F303F]'
+                          }`}
+                        >
+                          {cancelFeedback.text}
+                        </p>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
 

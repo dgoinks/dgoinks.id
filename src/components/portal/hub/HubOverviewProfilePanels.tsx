@@ -12,7 +12,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatCurrencyAmount, type AppRoute, type AuthenticatedUser } from '../../../shared/ecosystem';
-import { formatHubOperationalStatusLabel } from '../../../shared/dgoinksHub';
+import {
+  formatHubOperationalStatusLabel,
+  parseHubDeliveryCoverageAreas,
+} from '../../../shared/dgoinksHub';
 import { apiFetch } from '../../../utils/sessionClient';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
@@ -34,13 +37,13 @@ export function HubDashboardPanel({
     { label: 'Total Pesanan Hari Ini', val: String(kpis.ordersToday ?? 0), accent: 'text-[#174B3D]', tab: 'incoming_orders' },
     { label: 'Menunggu Pemrosesan', val: String(kpis.ordersAwaitingProcessing ?? 0), accent: 'text-[#8F5810]', tab: 'incoming_orders' },
     { label: 'Pesanan Siap Diambil', val: String(kpis.ordersReadyForPickup ?? 0), accent: 'text-[#174B3D]', tab: 'pickup_point' },
-    { label: 'Dropship Harus Diproses', val: String(kpis.dropshipOrdersToProcess ?? 0), accent: 'text-[#2D5AB8]', tab: 'dropship_orders' },
+    { label: 'Pengiriman & Dropship', val: String(kpis.dropshipOrdersToProcess ?? 0), accent: 'text-[#2D5AB8]', tab: 'delivery_orders' },
     { label: 'Total Stok Hub (Unit)', val: String(kpis.totalHubStock ?? 0), accent: 'text-[#174B3D]', tab: 'inventory' },
     { label: 'Produk Stok Rendah', val: String(kpis.lowStockProductsCount ?? 0), accent: (kpis.lowStockProductsCount ?? 0) > 0 ? 'text-[#9F303F]' : 'text-[#171A18]', tab: 'inventory' },
     { label: 'Total Transaksi POS', val: String(kpis.posTransactionsCount ?? 0), accent: 'text-[#174B3D]', tab: 'pos' },
     { label: 'Total Penjualan Hub', val: formatCurrencyAmount(kpis.totalHubSales ?? 0, 'IDR'), accent: 'text-[#174B3D]', tab: 'reports' },
-    { label: 'Reseller yang Dilayani', val: String(kpis.resellersServedCount ?? 0), accent: 'text-[#174B3D]', tab: 'resellers_served' },
-    { label: 'Pesanan Dikirim / Selesai', val: String(kpis.shippedOrdersCount ?? 0), accent: 'text-[#174B3D]', tab: 'shipping' },
+    { label: 'Pelanggan & Reseller', val: String(kpis.resellersServedCount ?? 0), accent: 'text-[#174B3D]', tab: 'customers' },
+    { label: 'Pesanan Dikirim / Selesai', val: String(kpis.shippedOrdersCount ?? 0), accent: 'text-[#174B3D]', tab: 'delivery_orders' },
   ];
 
   return (
@@ -149,6 +152,12 @@ export function HubProfilePanel({
     }
   })();
 
+  const coverageAreas = parseHubDeliveryCoverageAreas(
+    hp.deliveryCoverageAreasJson,
+    hp.serviceArea
+  );
+  const tariffMode = String(hp.deliveryTariffMode ?? 'unconfigured').toLowerCase();
+
   const [streetAddress, setStreetAddress] = useState(hp.streetAddress || pp.publicAddress || '');
   const [district, setDistrict] = useState(hp.district || '');
   const [cityProvince, setCityProvince] = useState(pp.cityProvince || '');
@@ -191,153 +200,195 @@ export function HubProfilePanel({
   };
 
   return (
-    <Card padding="lg">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EBE8] pb-4">
-        <div>
-          <h3 className="font-display text-lg font-bold text-[#171A18]">Profil & Konfigurasi DGOINKS Hub</h3>
-          <p className="mt-0.5 text-xs text-[#68716B]">
-            Alamat lokasi fisik, jam layanan pickup, kapasitas mini warehouse, dan kontak operasional resmi.
-          </p>
-        </div>
-        <StatusBadge
-          tone={statusData?.operationalStatus === 'ACTIVE' ? 'success' : 'warning'}
-          label={formatHubOperationalStatusLabel(statusData?.operationalStatus)}
-        />
-      </div>
-
-      <form onSubmit={handleSave} className="mt-5 grid gap-4 sm:grid-cols-2 text-xs">
-        <div className="sm:col-span-2">
-          <label htmlFor="hub-prof-street" className="block font-semibold text-[#171A18]">
-            Alamat Lengkap Lokasi Hub *
-          </label>
-          <input
-            id="hub-prof-street"
-            type="text"
-            required
-            value={streetAddress}
-            onChange={(e) => setStreetAddress(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="hub-prof-city" className="block font-semibold text-[#171A18]">
-            Kota & Provinsi *
-          </label>
-          <input
-            id="hub-prof-city"
-            type="text"
-            required
-            value={cityProvince}
-            onChange={(e) => setCityProvince(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="hub-prof-district" className="block font-semibold text-[#171A18]">
-            Kecamatan / Wilayah
-          </label>
-          <input
-            id="hub-prof-district"
-            type="text"
-            value={district}
-            onChange={(e) => setDistrict(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="hub-prof-phone" className="block font-semibold text-[#171A18]">
-            Kontak Operasional (HP/WA) *
-          </label>
-          <input
-            id="hub-prof-phone"
-            type="text"
-            required
-            value={operationalPhone}
-            onChange={(e) => setOperationalPhone(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="hub-prof-postal" className="block font-semibold text-[#171A18]">
-            Kode Pos
-          </label>
-          <input
-            id="hub-prof-postal"
-            type="text"
-            value={postalCode}
-            onChange={(e) => setPostalCode(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="hub-prof-hours" className="block font-semibold text-[#171A18]">
-            Jam Operasional & Pickup *
-          </label>
-          <input
-            id="hub-prof-hours"
-            type="text"
-            required
-            value={operatingHours}
-            onChange={(e) => setOperatingHours(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="hub-prof-area" className="block font-semibold text-[#171A18]">
-            Area Layanan Distribusi & Dropship *
-          </label>
-          <input
-            id="hub-prof-area"
-            type="text"
-            required
-            value={serviceArea}
-            onChange={(e) => setServiceArea(e.target.value)}
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="hub-prof-cap" className="block font-semibold text-[#171A18]">
-            Kapasitas Mini Warehouse & Fasilitas Penyimpanan
-          </label>
-          <input
-            id="hub-prof-cap"
-            type="text"
-            value={storageCapacityNote}
-            onChange={(e) => setStorageCapacityNote(e.target.value)}
-            placeholder="Contoh: Gudang berpendingin 24m², rak palet kering, meja pickup & konsultasi"
-            className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
-          />
-        </div>
-        <label className="sm:col-span-2 flex items-center gap-2 rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 font-medium text-[#171A18] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={isPublicListed}
-            onChange={(e) => setIsPublicListed(e.target.checked)}
-            className="accent-[#174B3D]"
-          />
-          <span>Tampilkan alamat DGOINKS Hub pada Direktori Lokasi & Pickup Point Publik</span>
-        </label>
-
-        {feedback ? (
-          <div
-            className={`sm:col-span-2 rounded-[10px] border px-3.5 py-2.5 text-xs ${
-              feedback.type === 'success'
-                ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
-                : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
-            }`}
-          >
-            {feedback.message}
+    <div className="space-y-6">
+      <Card padding="lg">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EBE8] pb-4">
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#171A18]">Profil & Konfigurasi DGOINKS Hub</h3>
+            <p className="mt-0.5 text-xs text-[#68716B]">
+              Alamat lokasi fisik, jam layanan pickup, kapasitas mini warehouse, dan kontak operasional resmi.
+            </p>
           </div>
-        ) : null}
-
-        <div className="sm:col-span-2">
-          <Button type="submit" variant="primary" disabled={saving}>
-            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-            <span>{saving ? 'Menyimpan...' : 'Simpan Konfigurasi Operasional Hub'}</span>
-          </Button>
+          <StatusBadge
+            tone={statusData?.operationalStatus === 'ACTIVE' ? 'success' : 'warning'}
+            label={formatHubOperationalStatusLabel(statusData?.operationalStatus)}
+          />
         </div>
-      </form>
-    </Card>
+
+        <form onSubmit={handleSave} className="mt-5 grid gap-4 sm:grid-cols-2 text-xs">
+          <div className="sm:col-span-2">
+            <label htmlFor="hub-prof-street" className="block font-semibold text-[#171A18]">
+              Alamat Lengkap Lokasi Hub *
+            </label>
+            <input
+              id="hub-prof-street"
+              type="text"
+              required
+              value={streetAddress}
+              onChange={(e) => setStreetAddress(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="hub-prof-city" className="block font-semibold text-[#171A18]">
+              Kota & Provinsi *
+            </label>
+            <input
+              id="hub-prof-city"
+              type="text"
+              required
+              value={cityProvince}
+              onChange={(e) => setCityProvince(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="hub-prof-district" className="block font-semibold text-[#171A18]">
+              Kecamatan / Wilayah
+            </label>
+            <input
+              id="hub-prof-district"
+              type="text"
+              value={district}
+              onChange={(e) => setDistrict(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="hub-prof-phone" className="block font-semibold text-[#171A18]">
+              Kontak Operasional (HP/WA) *
+            </label>
+            <input
+              id="hub-prof-phone"
+              type="text"
+              required
+              value={operationalPhone}
+              onChange={(e) => setOperationalPhone(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="hub-prof-postal" className="block font-semibold text-[#171A18]">
+              Kode Pos
+            </label>
+            <input
+              id="hub-prof-postal"
+              type="text"
+              value={postalCode}
+              onChange={(e) => setPostalCode(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="hub-prof-hours" className="block font-semibold text-[#171A18]">
+              Jam Operasional & Pickup *
+            </label>
+            <input
+              id="hub-prof-hours"
+              type="text"
+              required
+              value={operatingHours}
+              onChange={(e) => setOperatingHours(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="hub-prof-area" className="block font-semibold text-[#171A18]">
+              Area Layanan Pengiriman & Pickup *
+            </label>
+            <input
+              id="hub-prof-area"
+              type="text"
+              required
+              value={serviceArea}
+              onChange={(e) => setServiceArea(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="hub-prof-cap" className="block font-semibold text-[#171A18]">
+              Kapasitas Mini Warehouse & Fasilitas Penyimpanan
+            </label>
+            <input
+              id="hub-prof-cap"
+              type="text"
+              value={storageCapacityNote}
+              onChange={(e) => setStorageCapacityNote(e.target.value)}
+              placeholder="Contoh: Gudang berpendingin 24m², rak palet kering, meja pickup & konsultasi"
+              className="mt-1 h-10 w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+            />
+          </div>
+          <label className="sm:col-span-2 flex items-center gap-2 rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 font-medium text-[#171A18] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isPublicListed}
+              onChange={(e) => setIsPublicListed(e.target.checked)}
+              className="accent-[#174B3D]"
+            />
+            <span>Tampilkan alamat DGOINKS Hub pada Direktori Lokasi & Pickup Point Publik</span>
+          </label>
+
+          {feedback ? (
+            <div
+              className={`sm:col-span-2 rounded-[10px] border px-3.5 py-2.5 text-xs ${
+                feedback.type === 'success'
+                  ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                  : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+              }`}
+            >
+              {feedback.message}
+            </div>
+          ) : null}
+
+          <div className="sm:col-span-2">
+            <Button type="submit" variant="primary" disabled={saving}>
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              <span>{saving ? 'Menyimpan...' : 'Simpan Konfigurasi Operasional Hub'}</span>
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <Card padding="lg" className="border-[#E7EBE8] bg-[#F8FAF8]">
+        <h4 className="font-display text-sm font-bold text-[#171A18]">
+          Ketentuan Pengiriman & Kapasitas (Ditetapkan Perusahaan Pusat)
+        </h4>
+        <p className="mt-0.5 text-xs text-[#68716B]">
+          Tarif pengiriman dan jangkauan area Hub dikendalikan secara terpusat oleh Administrator PT AINK JAYA SEJAHTERA.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs tabular-nums">
+          <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-3">
+            <span className="text-[#68716B]">Layanan Pickup / Delivery</span>
+            <p className="mt-1 font-semibold text-[#171A18]">
+              Pickup: {hp.pickupEnabled ? 'Aktif' : 'Nonaktif'} · Kirim: {hp.deliveryEnabled ? 'Aktif' : 'Nonaktif'}
+            </p>
+          </div>
+          <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-3">
+            <span className="text-[#68716B]">Tarif Pengiriman Resmi</span>
+            <p className="mt-1 font-semibold text-[#174B3D]">
+              {tariffMode === 'free'
+                ? 'Gratis Ongkir Hub'
+                : tariffMode === 'flat' && hp.deliveryFlatFeeAmount != null
+                  ? `Flat ${formatCurrencyAmount(hp.deliveryFlatFeeAmount, 'IDR')}`
+                  : 'Belum Ditetapkan Admin'}
+            </p>
+          </div>
+          <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-3">
+            <span className="text-[#68716B]">Batas Order / Kapasitas</span>
+            <p className="mt-1 font-semibold text-[#171A18]">
+              {hp.maxDailyOrders ? `${hp.maxDailyOrders} order/hari` : 'Tanpa batas harian'} ·{' '}
+              {hp.maxStockCapacityUnits ? `${hp.maxStockCapacityUnits} unit` : 'Kapasitas fleksibel'}
+            </p>
+          </div>
+          <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-3">
+            <span className="text-[#68716B]">Area Cakupan Terdaftar</span>
+            <p className="mt-1 font-medium text-[#171A18]">
+              {coverageAreas.length > 0 ? coverageAreas.join(', ') : hp.serviceArea || '-'}
+            </p>
+          </div>
+        </div>
+      </Card>
+    </div>
   );
 }
 
@@ -405,7 +456,7 @@ export function HubCatalogPanel() {
             Katalog Produk Fisik & Harga Resmi Perusahaan
           </h3>
           <p className="mt-0.5 text-xs text-[#68716B]">
-            Referensi harga resmi Retail, Member, Reseller, dan Pengadaan Hub beserta saldo stok mini warehouse Anda.
+            Referensi harga resmi Retail, Member, Reseller, dan Pengadaan Hub langsung dari PT AINK JAYA SEJAHTERA.
           </p>
         </div>
       </div>
@@ -416,59 +467,63 @@ export function HubCatalogPanel() {
         <p className="mt-4 text-xs text-[#68716B]">Belum ada produk fisik aktif dalam katalog.</p>
       ) : (
         <div className="mt-4 grid gap-4 md:grid-cols-2">
-          {items.map((p) => (
-            <div key={p.id} className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4 text-xs space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="font-mono text-[11px] text-[#174B3D]">{p.sku}</p>
-                  <p className="font-display text-sm font-bold text-[#171A18]">{p.name}</p>
-                  <p className="text-[#68716B]">
-                    {p.categoryName || 'Produk Alami'} · {p.unitLabel || 'Unit'}
-                  </p>
+          {items.map((p) => {
+            const hubConfigured = Boolean(p.pricing?.hubPriceConfigured && p.pricing?.hubPrice != null);
+            return (
+              <div key={p.id} className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4 text-xs space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-[11px] text-[#174B3D]">{p.sku}</p>
+                    <p className="font-display text-sm font-bold text-[#171A18]">{p.name}</p>
+                    <p className="text-[#68716B]">
+                      {p.categoryName || 'Produk Alami'} · {p.unitLabel || 'Unit'}
+                    </p>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <span className="inline-block rounded-[8px] border border-[#B9DBA0] bg-[#EAF6E5] px-2 py-1 font-bold text-[#174B3D]">
+                      Stok: {p.hubStock?.available ?? 0}
+                    </span>
+                    <p className="mt-1 text-[11px] text-[#68716B]">
+                      Cadangan: {p.hubStock?.reserved ?? 0} · Rusak: {p.hubStock?.unsellable ?? 0}
+                    </p>
+                  </div>
                 </div>
-                <div className="text-right tabular-nums">
-                  <span className="inline-block rounded-[8px] border border-[#B9DBA0] bg-[#EAF6E5] px-2 py-1 font-bold text-[#174B3D]">
-                    Stok: {p.hubStock?.available ?? 0}
-                  </span>
-                  <p className="mt-1 text-[11px] text-[#68716B]">
-                    Cadangan: {p.hubStock?.reserved ?? 0} · Rusak: {p.hubStock?.unsellable ?? 0}
-                  </p>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5 tabular-nums">
-                <div>
-                  <span className="text-[#68716B]">Harga Retail:</span>
-                  <p className="font-semibold text-[#171A18]">
-                    {p.pricing?.retailPrice != null ? formatCurrencyAmount(p.pricing.retailPrice, 'IDR') : '-'}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[#68716B]">Harga Member:</span>
-                  <p className="font-semibold text-[#171A18]">
-                    {p.pricing?.memberPrice != null ? formatCurrencyAmount(p.pricing.memberPrice, 'IDR') : '-'}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[#68716B]">Harga Reseller:</span>
-                  <p className="font-semibold text-[#174B3D]">
-                    {p.pricing?.resellerPrice != null ? formatCurrencyAmount(p.pricing.resellerPrice, 'IDR') : '-'}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[#68716B]">Harga Pengadaan Hub:</span>
-                  <p className="font-semibold text-[#174B3D]">
-                    {p.pricing?.hubPrice != null ? formatCurrencyAmount(p.pricing.hubPrice, 'IDR') : '-'}
-                  </p>
+                <div className="grid grid-cols-2 gap-2 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5 tabular-nums">
+                  <div>
+                    <span className="text-[#68716B]">Harga Retail:</span>
+                    <p className="font-semibold text-[#171A18]">
+                      {p.pricing?.retailPrice != null ? formatCurrencyAmount(p.pricing.retailPrice, 'IDR') : '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#68716B]">Harga Member:</span>
+                    <p className="font-semibold text-[#171A18]">
+                      {p.pricing?.memberPrice != null ? formatCurrencyAmount(p.pricing.memberPrice, 'IDR') : '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#68716B]">Harga Reseller:</span>
+                    <p className="font-semibold text-[#174B3D]">
+                      {p.pricing?.resellerPrice != null ? formatCurrencyAmount(p.pricing.resellerPrice, 'IDR') : '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#68716B]">Harga Beli Hub (Pusat):</span>
+                    <p className={`font-semibold ${hubConfigured ? 'text-[#174B3D]' : 'text-[#9F303F]'}`}>
+                      {hubConfigured
+                        ? formatCurrencyAmount(p.pricing.hubPrice, 'IDR')
+                        : 'Belum Ditetapkan Admin'}
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </Card>
   );
 }
 
-// Re-export unused icons check clean
 export { Boxes, Package, QrCode, ShoppingBag, Store, Truck, Users };

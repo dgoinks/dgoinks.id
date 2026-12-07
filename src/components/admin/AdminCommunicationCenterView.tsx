@@ -933,9 +933,9 @@ export function AdminCommunicationCenterView({
                         >
                           <option value="all">{bi('Semua Peran Aktif', 'All Active Roles')}</option>
                           <option value="customer">Customer</option>
-                          <option value="reseller">Reseller</option>
+                          <option value="reseller">Affiliate Reseller</option>
                           <option value="dgoinks_hub">DGOINKS Hub</option>
-                          <option value="distributor">Distributor</option>
+                          <option value="supplier">Supplier</option>
                         </select>
                         <select
                           value={bulkGroup}

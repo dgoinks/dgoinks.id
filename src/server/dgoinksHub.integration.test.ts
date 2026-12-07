@@ -551,7 +551,7 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     // Fetch PO details to get item IDs
     const poList = await apiJson('/api/hub/procurement', { cookie: hubACookie });
     const poObj = poList.data.items.find((p: any) => p.id === poId);
-    assert.equal(poObj.status, 'dispatched');
+    assert.equal(poObj.status, 'SHIPPED');
     const itemA = poObj.items.find((i: any) => i.productId === prodAId);
     const itemB = poObj.items.find((i: any) => i.productId === prodBId);
 

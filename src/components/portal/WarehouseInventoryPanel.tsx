@@ -645,8 +645,8 @@ export function WarehouseInventoryPanel({
               <EmptyState
                 title={bi('Belum Ada Transfer Stok', 'No Stock Transfers Created')}
                 description={bi(
-                  'Ajukan pemindahan stok antargudang antara Gudang Pusat, Distributor, dan DGOINKS Hub.',
-                  'Request an inter-warehouse stock movement between Main Warehouse, Distributors, and DGOINKS Hubs.'
+                  'Ajukan pemindahan stok antargudang antara Gudang Pusat dan DGOINKS Hub.',
+                  'Request an inter-warehouse stock movement between Main Warehouse and DGOINKS Hubs.'
                 )}
               />
             ) : (

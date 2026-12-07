@@ -435,11 +435,11 @@ export const ROLE_ARCHITECTURE: RoleArchitectureItem[] = [
   },
   {
     code: 'distributor',
-    label: 'Distributor',
-    tierGroup: 'Partner Network',
+    label: 'Legacy Distributor (Inactive)',
+    tierGroup: 'Legacy Records',
     publiclyRegistrable: false,
     requiresAdminApproval: true,
-    summary: 'Regional distribution partner managing larger regional supply and hub replenishment.',
+    summary: 'Historical regional distributor record preserved read-only for audit continuity. Not an active operational role.',
   },
   {
     code: 'supplier',
@@ -447,7 +447,7 @@ export const ROLE_ARCHITECTURE: RoleArchitectureItem[] = [
     tierGroup: 'Partner Network',
     publiclyRegistrable: false,
     requiresAdminApproval: true,
-    summary: 'Verified producer or ingredient/finished-goods supplier submitting natural products for DGOINKS curation and procurement.',
+    summary: 'Verified producer or ingredient/finished-goods supplier submitting natural products for PT AINK JAYA SEJAHTERA central procurement.',
   },
   {
     code: 'strategic_partner',
@@ -581,37 +581,17 @@ export const PARTNERSHIP_TIERS: PartnershipTierDefinition[] = [
     approvalRule: 'Subject to administrative review, verification, and Hub activation.',
   },
   {
-    code: 'distributor',
-    title: 'Distributor',
-    subtitle: 'Regional Supply Network',
-    operationalRole: 'Provincial/regional supply & hub replenishment',
-    accentColor: 'blue',
-    description:
-      'Established regional distribution partners responsible for broader territory supply, warehousing, logistics coordination, and supporting multiple DGOINKS Hubs.',
-    responsibilities: [
-      'Coordinate regional warehousing and reliable distribution to DGOINKS Hubs.',
-      'Uphold consistent supply continuity and quality preservation across transit.',
-      'Collaborate with PT AINK JAYA SEJAHTERA on sustainable regional market development.',
-    ],
-    requirements: [
-      'Registered commercial entity or established regional distribution operation.',
-      'Structured warehousing and regional logistics capability.',
-      'Compliance with PT AINK JAYA SEJAHTERA quality and administrative standards.',
-    ],
-    approvalRule: 'Requires formal business review and administrative approval.',
-  },
-  {
     code: 'supplier',
     title: 'Supplier',
     subtitle: 'Natural Ingredients & Finished Goods Producer',
-    operationalRole: 'Upstream supply & curated product proposals',
+    operationalRole: 'Upstream supply to Central Company & curated product proposals',
     accentColor: 'purple',
     description:
-      'Verified producers and suppliers providing natural raw ingredients or halal-compliant finished products for curation by PT AINK JAYA SEJAHTERA.',
+      'Verified producers and suppliers providing natural raw ingredients or halal-compliant finished products for curation and central procurement by PT AINK JAYA SEJAHTERA.',
     responsibilities: [
       'Supply natural, halal, and thoyyib ingredients or finished products meeting DGOINKS quality specs.',
       'Submit complete product proposals, HPP structures, and certificates for administrative review.',
-      'Fulfill approved purchase orders with consistent batch traceability.',
+      'Fulfill approved central purchase orders with consistent batch traceability.',
     ],
     requirements: [
       'Verifiable producer, UMKM, cooperative, or corporate supplier profile.',
@@ -621,6 +601,12 @@ export const PARTNERSHIP_TIERS: PartnershipTierDefinition[] = [
     approvalRule: 'Evaluated and approved by PT AINK JAYA SEJAHTERA administration prior to activation.',
   },
 ];
+
+export const HISTORICAL_PARTNER_TIERS = ['distributor', 'strategic_partner'] as const;
+
+export function isHistoricalPartnerTier(tier: string | null | undefined): boolean {
+  return tier === 'distributor' || tier === 'strategic_partner';
+}
 
 export const BASELINE_PLATFORM_FAQS: FaqRecord[] = [
   {
@@ -634,9 +620,9 @@ export const BASELINE_PLATFORM_FAQS: FaqRecord[] = [
   {
     id: 'faq-partner-approval',
     category: 'Partnership',
-    question: 'Does registering an account automatically make me a Reseller or DGOINKS Hub?',
+    question: 'Does registering an account automatically make me an Affiliate Reseller or DGOINKS Hub?',
     answer:
-      'No. Public account registration only establishes a Registered Customer / Member baseline. Reseller, DGOINKS Hub, Distributor, and Strategic Partner roles require a submitted application and formal administrative review by PT AINK JAYA SEJAHTERA.',
+      'No. Public account registration only establishes a Registered Customer / Member baseline. Affiliate Reseller, DGOINKS Hub, and Supplier roles require a submitted application and formal administrative review by PT AINK JAYA SEJAHTERA.',
     sortOrder: 2,
   },
   {
@@ -644,7 +630,7 @@ export const BASELINE_PLATFORM_FAQS: FaqRecord[] = [
     category: 'Partnership',
     question: 'Is DGOINKS a multi-level marketing (MLM) recruitment program?',
     answer:
-      'No. DGOINKS operates a structured product distribution ecosystem (Supplier → Distributor → DGOINKS Hub → Reseller → Customer) where each tier carries distinct operational supply and fulfillment responsibilities.',
+      'No. DGOINKS operates a centralized direct product distribution ecosystem (Supplier → Central Company Warehouse → DGOINKS Hub → Customer, supported by Level-1 Affiliate Resellers) where each tier carries distinct operational responsibilities.',
     sortOrder: 3,
   },
   {
@@ -669,17 +655,17 @@ export const BASELINE_PLATFORM_FAQS_ID: FaqRecord[] = [
   {
     id: 'faq-browse-guest',
     category: 'Umum',
-    question: 'Apakah saya perlu akun untuk melihat produk dan lokasi mitra DGOINKS?',
+    question: 'Apakah saya perlu akun untuk melihat produk dan lokasi DGOINKS Hub?',
     answer:
-      'Tidak. Halaman publik—termasuk Profil Perusahaan, Katalog Produk, Kandungan & Manfaat, Lokasi Hub & Mitra, serta Informasi Kemitraan—dapat diakses langsung oleh Pengunjung Tamu tanpa masuk akun.',
+      'Tidak. Halaman publik—termasuk Profil Perusahaan, Katalog Produk, Kandungan & Manfaat, Lokasi DGOINKS Hub, serta Informasi Kemitraan—dapat diakses langsung oleh Pengunjung Tamu tanpa masuk akun.',
     sortOrder: 1,
   },
   {
     id: 'faq-partner-approval',
     category: 'Kemitraan',
-    question: 'Apakah mendaftar akun otomatis menjadikan saya Reseller atau DGOINKS Hub?',
+    question: 'Apakah mendaftar akun otomatis menjadikan saya Affiliate Reseller atau DGOINKS Hub?',
     answer:
-      'Tidak. Pendaftaran akun publik hanya membuat akun Pelanggan Terdaftar / Member. Peran Reseller, DGOINKS Hub, Distributor, maupun Mitra Strategis wajib melalui pengajuan dan tinjauan persetujuan administratif resmi PT AINK JAYA SEJAHTERA.',
+      'Tidak. Pendaftaran akun publik hanya membuat akun Pelanggan Terdaftar / Member. Peran Affiliate Reseller, DGOINKS Hub, maupun Supplier wajib melalui pengajuan dan tinjauan persetujuan administratif resmi PT AINK JAYA SEJAHTERA.',
     sortOrder: 2,
   },
   {
@@ -687,7 +673,7 @@ export const BASELINE_PLATFORM_FAQS_ID: FaqRecord[] = [
     category: 'Kemitraan',
     question: 'Apakah DGOINKS merupakan program perekrutan multi-level marketing (MLM)?',
     answer:
-      'Bukan. DGOINKS menjalankan ekosistem distribusi produk terstruktur (Pemasok → Distributor → DGOINKS Hub → Reseller → Pelanggan) di mana setiap jenjang memiliki peran pasokan dan pemenuhan operasional nyata, bukan skema komisi berjenjang.',
+      'Bukan. DGOINKS menjalankan ekosistem pasokan terpusat (Supplier → Gudang Pusat PT AINK JAYA SEJAHTERA → DGOINKS Hub → Pelanggan, didukung promosi Affiliate Reseller Level-1) dengan peran operasional yang jelas, bukan skema komisi berjenjang.',
     sortOrder: 3,
   },
   {
@@ -1035,7 +1021,7 @@ export function formatPartnerTierLabel(tier: string, lang: 'id' | 'en' = 'id'): 
       case 'dgoinks_hub':
         return 'DGOINKS Hub';
       case 'distributor':
-        return 'Distributor';
+        return 'Legacy Distributor (Inactive)';
       case 'supplier':
         return 'Supplier';
       case 'strategic_partner':
@@ -1052,7 +1038,7 @@ export function formatPartnerTierLabel(tier: string, lang: 'id' | 'en' = 'id'): 
     case 'dgoinks_hub':
       return 'DGOINKS Hub';
     case 'distributor':
-      return 'Distributor';
+      return 'Distributor (Historis / Nonaktif)';
     case 'supplier':
       return 'Supplier';
     case 'strategic_partner':
@@ -1083,7 +1069,7 @@ export function formatRoleLabel(
     case 'dgoinks_hub':
       return 'DGOINKS Hub';
     case 'distributor':
-      return 'Distributor';
+      return 'Distributor (Historis / Nonaktif)';
     case 'supplier':
       return 'Supplier';
     case 'strategic_partner':
@@ -1120,8 +1106,8 @@ export function getLocalizedRoleArchitecture(lang: 'id' | 'en' = 'id'): RoleArch
     customer_member: 'Akun dasar saat mendaftar; dapat mengajukan kemitraan resmi dari dalam dashboard akun.',
     reseller: 'Mitra pemasaran afiliasi digital yang mempromosikan produk melalui tautan & QR tanpa wajib stok barang.',
     dgoinks_hub: 'Titik layanan lokal, mini warehouse, pickup point, pemenuhan dropship, dan layanan pelanggan.',
-    distributor: 'Mitra distribusi regional untuk pasokan wilayah luas dan pengisian stok DGOINKS Hub.',
-    supplier: 'Pemasok bahan baku alami maupun produk jadi yang mengajukan kurasi produk resmi PT AINK JAYA SEJAHTERA.',
+    distributor: 'Catatan historis peran distributor yang dinonaktifkan dan dipertahankan baca-saja untuk audit.',
+    supplier: 'Pemasok bahan baku alami maupun produk jadi kepada perusahaan pusat PT AINK JAYA SEJAHTERA.',
     strategic_partner: 'Catatan mitra institusional historis yang dipertahankan untuk audit.',
     inventory_manager: 'Mengelola saldo stok, penyesuaian, transfer antargudang, dan laporan inventaris.',
     warehouse_manager: 'Mengoperasikan penerimaan barang gudang, pengemasan, dan konfirmasi transfer.',
@@ -1152,11 +1138,13 @@ export function getLocalizedPartnershipTiers(
   lang: 'id' | 'en' = 'id'
 ): PartnershipTierDefinition[] {
   if (lang === 'en') return PARTNERSHIP_TIERS;
-  const idOverrides: Record<
-    PartnershipTierCode,
-    Pick<
-      PartnershipTierDefinition,
-      'title' | 'subtitle' | 'operationalRole' | 'description' | 'responsibilities' | 'requirements' | 'approvalRule'
+  const idOverrides: Partial<
+    Record<
+      PartnershipTierCode,
+      Pick<
+        PartnershipTierDefinition,
+        'title' | 'subtitle' | 'operationalRole' | 'description' | 'responsibilities' | 'requirements' | 'approvalRule'
+      >
     >
   > = {
     reseller: {
@@ -1194,24 +1182,6 @@ export function getLocalizedPartnershipTiers(
         'Dokumen identitas dan kesiapan operasional Hub.',
       ],
       approvalRule: 'Melalui peninjauan administratif, verifikasi lokasi, dan aktivasi Hub oleh admin.',
-    },
-    distributor: {
-      title: 'Distributor',
-      subtitle: 'Jaringan Pasokan Regional',
-      operationalRole: 'Pasokan provinsi/wilayah & pengisian stok Hub',
-      description:
-        'Mitra distribusi wilayah mapan yang bertanggung jawab atas pasokan cakupan luas, pergudangan, koordinasi logistik, dan dukungan ke beberapa DGOINKS Hub.',
-      responsibilities: [
-        'Mengelola pergudangan wilayah serta distribusi andal ke DGOINKS Hub.',
-        'Menjaga kesinambungan pasokan dan kualitas produk selama pengiriman.',
-        'Berkolaborasi dengan PT AINK JAYA SEJAHTERA dalam pengembangan pasar wilayah berkelanjutan.',
-      ],
-      requirements: [
-        'Badan usaha terdaftar atau operasional distribusi regional yang telah berjalan.',
-        'Memiliki gudang terstruktur serta armada atau kapabilitas logistik wilayah.',
-        'Mematuhi standar mutu dan administrasi resmi PT AINK JAYA SEJAHTERA.',
-      ],
-      approvalRule: 'Wajib melalui tinjauan kelayakan bisnis formal dan persetujuan administratif.',
     },
     supplier: {
       title: 'Supplier',

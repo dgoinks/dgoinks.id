@@ -313,7 +313,7 @@ export function EnterpriseAdminPage({
     users: 'Pengguna',
     customers: 'Pelanggan',
     partners: 'Mitra',
-    distributors: 'Distributor',
+    distributors: 'Arsip Distributor (Nonaktif)',
     hubs: 'DGOINKS Hub',
     resellers: 'Reseller',
     suppliers: 'Pemasok',

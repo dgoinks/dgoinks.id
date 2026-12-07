@@ -172,71 +172,49 @@ export function RoleDashboardView({
         <Card padding="lg" className="border-[#E7EBE8] bg-[#FFFFFF]">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p className="text-xs font-semibold text-[#174B3D]">
-                {bi('Virtual Office Distributor Regional', 'Regional Distributor Virtual Office')} ·{' '}
+              <p className="text-xs font-semibold text-[#8F5810]">
+                {bi('Arsip Historis Distributor (Nonaktif)', 'Legacy Distributor Archive (Inactive)')} ·{' '}
                 {user.memberId}
               </p>
               <h2 className="mt-1 font-display text-2xl font-bold text-[#171A18]">{distName}</h2>
               <p className="mt-1 text-xs text-[#68716B]">
-                {bi('Kode Distributor:', 'Distributor Code:')}{' '}
-                <span className="font-mono font-semibold text-[#5B8DEF]">{distCode}</span>
+                {bi('Kode Arsip:', 'Archive Code:')}{' '}
+                <span className="font-mono font-semibold text-[#5A695E]">{distCode}</span>
                 {' · '}
-                {bi('Cakupan:', 'Coverage:')} {distCity}
+                {bi('Wilayah Tercatat:', 'Recorded Region:')} {distCity}
               </p>
             </div>
-            <StatusBadge tone="info" label={bi('Distributor Aktif', 'Active Distributor')} />
+            <StatusBadge tone="neutral" label={bi('Historis / Nonaktif', 'Historical / Inactive')} />
           </div>
 
-          <div className="mt-6 grid gap-4 sm:grid-cols-3">
+          <div className="mt-4 rounded-[12px] border border-[#F4DF9B] bg-[#FFFDF5] p-4 text-xs leading-relaxed text-[#734A08]">
+            {bi(
+              'Sesuai arsitektur bisnis resmi DGOINKS PT AINK JAYA SEJAHTERA, peran Distributor telah dinonaktifkan. Data dan riwayat akun lama tetap dipertahankan secara aman (read-only) untuk keperluan arsip dan pemeriksaan administratif.',
+              'Under PT AINK JAYA SEJAHTERA final architecture, the Distributor role is inactive. Historical records remain preserved read-only for administrative inspection.'
+            )}
+          </div>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4">
               <p className="text-xs text-[#68716B]">
-                {bi('Status Pasokan Regional', 'Regional Supply Status')}
+                {bi('Saldo Stok Historis Tercatat', 'Recorded Historical Warehouse Stock')}
               </p>
-              <p className="mt-1 font-display text-lg font-bold text-[#174B3D]">
-                {bi('Beroperasi', 'Operational')}
-              </p>
-              <p className="mt-1 text-xs text-[#68716B]">
-                {bi(
-                  'Pengisian ulang wilayah & koordinasi pasokan gudang.',
-                  'Territory replenishment & warehouse supply coordination.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4">
-              <p className="text-xs text-[#68716B]">
-                {bi('Stok Gudang Regional', 'Regional Warehouse Stock')}
-              </p>
-              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#5B8DEF]">
+              <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#174B3D]">
                 {totalPartnerStock} {bi('unit', 'units')}
               </p>
-              <p className="mt-1 text-xs text-[#68716B]">
-                {partnerInventory.length} {bi('SKU terlacak', 'tracked SKUs')}
-              </p>
             </div>
             <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4">
-              <p className="text-xs text-[#68716B]">{bi('Status Direktori', 'Directory Status')}</p>
-              <p className="mt-1 font-display text-lg font-bold text-[#171A18]">
-                {user.partnerProfile?.isPublicListed
-                  ? bi('Ditampilkan', 'Listed')
-                  : bi('Privat', 'Private')}
-              </p>
-              <p className="mt-1 text-xs text-[#68716B]">
-                {bi('Diatur oleh aturan visibilitas resmi', 'Controlled by approved visibility rules')}
+              <p className="text-xs text-[#68716B]">{bi('Status Operasional', 'Operational Status')}</p>
+              <p className="mt-1 font-display text-lg font-bold text-[#68716B]">
+                {bi('Read-Only (Arsip)', 'Read-Only Archive')}
               </p>
             </div>
           </div>
 
-          <div className="mt-6 flex flex-wrap gap-3">
-            <Button variant="primary" size="sm" onClick={() => onSwitchPortalTab('fulfillment')}>
+          <div className="mt-5 flex flex-wrap gap-3">
+            <Button variant="outline" size="sm" onClick={() => onSwitchPortalTab('orders')}>
               <Package className="h-4 w-4" aria-hidden="true" />
-              <span>{bi('Antrean Pemenuhan Regional', 'Regional Fulfillment Queue')}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onSwitchPortalTab('partner_directory')}
-            >
-              <span>{bi('Perbarui Stok Gudang', 'Update Warehouse Stock')}</span>
+              <span>{bi('Lihat Riwayat Pesanan', 'Inspect Order History')}</span>
             </Button>
           </div>
         </Card>

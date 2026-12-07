@@ -396,13 +396,13 @@ export function AdminBiAnalyticsView({ onNavigateSection }: AdminBiAnalyticsView
               </p>
             </Card>
             <Card padding="sm" className="border-[#E7EBE8]">
-              <p className="text-xs text-[#68716B]">Distributor</p>
+              <p className="text-xs text-[#68716B]">{bi('Arsip Distributor (Nonaktif)', 'Legacy Distributors')}</p>
               <p className="mt-1 font-display text-2xl font-bold text-[#5B8DEF]">
                 {partnerAnalytics.tierCounts.distributor}
               </p>
             </Card>
             <Card padding="sm" className="border-[#E7EBE8]">
-              <p className="text-xs text-[#68716B]">{bi('Institusional', 'Institutional')}</p>
+              <p className="text-xs text-[#68716B]">{bi('Arsip Institusional (Nonaktif)', 'Legacy Institutional')}</p>
               <p className="mt-1 font-display text-2xl font-bold text-[#9566D9]">
                 {partnerAnalytics.tierCounts.strategic_partner}
               </p>

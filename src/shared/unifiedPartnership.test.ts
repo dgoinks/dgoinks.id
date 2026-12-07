@@ -26,12 +26,12 @@ import {
   validateRegistrationPaymentAmount,
 } from './unifiedPartnership';
 
-test('Affiliate Reseller requires exact Rp50.000 fee while Hub, Distributor, and Supplier do not', () => {
+test('Affiliate Reseller requires exact Rp50.000 fee while Hub and Supplier do not', () => {
   assert.equal(requiresRegistrationFee('reseller'), true);
   assert.equal(getRequiredRegistrationFeeAmount('reseller'), AFFILIATE_RESELLER_REGISTRATION_FEE_IDR);
   assert.equal(getInitialPaymentStatusForTier('reseller'), 'UNPAID');
 
-  for (const freeTier of ['dgoinks_hub', 'distributor', 'supplier']) {
+  for (const freeTier of ['dgoinks_hub', 'supplier']) {
     assert.equal(requiresRegistrationFee(freeTier), false);
     assert.equal(getRequiredRegistrationFeeAmount(freeTier), 0);
     assert.equal(getInitialPaymentStatusForTier(freeTier), 'NOT_REQUIRED');
@@ -53,6 +53,18 @@ test('Partner application submission & cancellation rules enforce agreement and 
       companyOrStoreName: 'Toko Budi',
       cityProvince: 'Bandung',
       businessSummary: 'Valid partnership description here.',
+    }).allowed,
+    false
+  );
+  assert.equal(
+    canSubmitPartnerApplication({
+      currentStatus: 'DRAFT',
+      tier: 'distributor',
+      hasAcceptedAgreement: true,
+      applicantName: 'Budi',
+      companyOrStoreName: 'PT Distributor Lama',
+      cityProvince: 'Bandung',
+      businessSummary: 'Retired distributor tier must be rejected.',
     }).allowed,
     false
   );

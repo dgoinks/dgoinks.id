@@ -712,17 +712,21 @@ describe('DGOINKS Reseller Hybrid & Digital Removal Integration Tests', () => {
     });
     assert.equal(crossCust.status, 403);
 
-    // Dashboard & Finance return real SQL aggregates and gate commission when no policy active
+    // Dashboard & Finance return real SQL aggregates and reflect official 5% commission policy
     const dashRes = await apiJson('/api/reseller/dashboard', { cookie: reseller1Cookie });
     assert.equal(dashRes.status, 200);
-    assert.equal(dashRes.data.commissionPolicyActive, false);
+    assert.equal(dashRes.data.commissionPolicyActive, true);
     assert.equal(dashRes.data.metrics.ownStockSalesAmount, 100000);
     assert.equal(dashRes.data.metrics.dropshipSalesAmount, 190000);
 
     const finRes = await apiJson('/api/reseller/finance', { cookie: reseller1Cookie });
     assert.equal(finRes.status, 200);
-    assert.equal(finRes.data.commissionPolicy.enabled, false);
-    assert.equal(finRes.data.wallet, null);
+    assert.equal(finRes.data.commissionPolicy.enabled, true);
+    assert.ok(
+      finRes.data.commissionPolicy.activePolicies.some(
+        (p: any) => p.code === 'OFFICIAL_AFFILIATE_5PCT'
+      )
+    );
 
     // Services Level-1 referral check
     const srvRes = await apiJson('/api/reseller/services', { cookie: reseller1Cookie });

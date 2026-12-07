@@ -1995,7 +1995,7 @@ export function ResellerHybridWorkspace({
                   <form onSubmit={submitStockPo} className="mt-3 space-y-3">
                     <SelectField
                       id="po-source-wh"
-                      label={bi('Sumber Pasokan (Perusahaan / Distributor / Hub)', 'Supply Source')}
+                      label={bi('Sumber Pasokan (Perusahaan / DGOINKS Hub)', 'Supply Source')}
                       value={poSourceWhId}
                       onChange={(e) => setPoSourceWhId(e.target.value)}
                       options={allProcurementWarehouses.map((w) => ({

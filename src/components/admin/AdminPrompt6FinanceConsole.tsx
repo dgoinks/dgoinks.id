@@ -1133,8 +1133,6 @@ export function AdminPrompt6FinanceConsole({
                     <option value="all">{bi('Semua Mitra Terverifikasi', 'All Approved Partners')}</option>
                     <option value="reseller">{formatPartnerTierLabel('reseller', language)}</option>
                     <option value="dgoinks_hub">{formatPartnerTierLabel('dgoinks_hub', language)}</option>
-                    <option value="distributor">{formatPartnerTierLabel('distributor', language)}</option>
-                    <option value="strategic_partner">{formatPartnerTierLabel('strategic_partner', language)}</option>
                   </select>
                 </div>
                 <div>

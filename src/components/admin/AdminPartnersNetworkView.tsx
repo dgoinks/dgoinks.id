@@ -10,7 +10,10 @@ import { EmptyState, ErrorState, LoadingState } from '../ui/StateViews';
 import { StatusBadge } from '../ui/StatusBadge';
 
 import { formatPackagePaymentStatusLabel } from '../../shared/resellerPackages';
-import { formatHubOperationalStatusLabel } from '../../shared/dgoinksHub';
+import {
+  formatHubOperationalStatusLabel,
+  normalizeHubProcurementStatus,
+} from '../../shared/dgoinksHub';
 import { AdminHubGovernanceDrawer } from './AdminHubGovernanceDrawer';
 
 type NetworkMode = 'partners' | 'distributors' | 'hubs' | 'resellers';
@@ -50,6 +53,10 @@ export function AdminPartnersNetworkView({
   const [hubCourierDraft, setHubCourierDraft] = useState<Record<string, string>>({});
   const [hubResiDraft, setHubResiDraft] = useState<Record<string, string>>({});
   const [hubNoteDraft, setHubNoteDraft] = useState<Record<string, string>>({});
+  const [hubDispatchQtyDraft, setHubDispatchQtyDraft] = useState<Record<string, Record<string, string>>>({});
+  const [hubBatchDraft, setHubBatchDraft] = useState<
+    Record<string, Record<string, { batchCode: string; expiryDate: string }>>
+  >({});
   const [selectedHubPartnerId, setSelectedHubPartnerId] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
@@ -186,10 +193,48 @@ export function AdminPartnersNetworkView({
   };
 
   const handleHubProcurementAction = async (
-    poId: string,
-    action: 'approve' | 'verify_payment' | 'dispatch' | 'reject'
+    po: any,
+    action:
+      | 'mark_under_review'
+      | 'request_revision'
+      | 'approve'
+      | 'request_payment'
+      | 'verify_payment'
+      | 'start_processing'
+      | 'ready_to_ship'
+      | 'dispatch'
+      | 'complete'
+      | 'reject'
+      | 'cancel'
   ) => {
     setFeedback(null);
+    const poId = po.id;
+    const noteText = (hubNoteDraft[poId] ?? '').trim();
+    if (action === 'request_revision' && !noteText) {
+      setFeedback({
+        type: 'error',
+        message: 'Tuliskan catatan revisi pada kolom catatan sebelum meminta revisi PO.',
+      });
+      return;
+    }
+
+    const dispatchQuantities: Record<string, number> = {};
+    const itemBatches: Record<string, { batchCode?: string | null; expiryDate?: string | null }> = {};
+    if (action === 'dispatch' && Array.isArray(po.items)) {
+      for (const it of po.items) {
+        const rawQty = hubDispatchQtyDraft[poId]?.[it.id];
+        dispatchQuantities[it.id] =
+          rawQty !== undefined && rawQty !== '' ? Number(rawQty) : Number(it.quantityOrdered ?? 0);
+        const batchEntry = hubBatchDraft[poId]?.[it.id];
+        if (batchEntry && (batchEntry.batchCode?.trim() || batchEntry.expiryDate?.trim())) {
+          itemBatches[it.id] = {
+            batchCode: batchEntry.batchCode?.trim() || null,
+            expiryDate: batchEntry.expiryDate?.trim() || null,
+          };
+        }
+      }
+    }
+
     const res = await apiFetch(
       `/api/enterprise/hub-procurement/${encodeURIComponent(poId)}/review`,
       {
@@ -200,7 +245,10 @@ export function AdminPartnersNetworkView({
           action,
           courierName: hubCourierDraft[poId] || undefined,
           trackingNumber: hubResiDraft[poId] || undefined,
-          notes: hubNoteDraft[poId] || undefined,
+          notes: noteText || undefined,
+          revisionNotes: action === 'request_revision' ? noteText : undefined,
+          dispatchQuantities: action === 'dispatch' ? dispatchQuantities : undefined,
+          itemBatches: action === 'dispatch' ? itemBatches : undefined,
         }),
       }
     );
@@ -320,10 +368,10 @@ export function AdminPartnersNetworkView({
       ),
     },
     distributors: {
-      h: bi('Manajemen Distributor', 'Distributor Management'),
+      h: bi('Arsip Historis Distributor (Nonaktif)', 'Historical Distributor Archive (Read-Only)'),
       sub: bi(
-        'Profil distributor wilayah, DGOINKS Hub terhubung, gudang, serta volume pesanan.',
-        'Regional distributor profiles, linked DGOINKS Hubs, warehouses, and order volume.'
+        'Distributor bukan role operasional aktif DGOINKS. Data historis dipertahankan tanpa penghapusan destruktif untuk pemeriksaan audit Admin.',
+        'Distributor is no longer an active operational role. Historical records are preserved read-only for Admin audit.'
       ),
     },
     hubs: {
@@ -360,6 +408,23 @@ export function AdminPartnersNetworkView({
           {bi('Total Mitra:', 'Records:')} <span className="font-mono tabular-nums">{partners.length}</span>
         </span>
       </div>
+
+      {mode === 'distributors' ? (
+        <div className="rounded-[12px] border border-[#E7CB97] bg-[#FFF8EB] px-4 py-3 text-xs text-[#8F5810]">
+          <p className="font-semibold">
+            {bi(
+              'Mode Arsip Historis (Read-Only) — Role Distributor Dinonaktifkan',
+              'Read-Only Historical Archive — Distributor Role Retired'
+            )}
+          </p>
+          <p className="mt-0.5 leading-relaxed">
+            {bi(
+              'Sesuai arsitektur final PT AINK JAYA SEJAHTERA, seluruh DGOINKS Hub melakukan pengadaan stok langsung ke perusahaan pusat. Akun/transaksi Distributor lama tetap tersimpan utuh di database dan tidak dapat dipakai untuk transaksi operasional baru.',
+              'Under the final business architecture, DGOINKS Hubs procure directly from Central Supply. Legacy distributor records remain preserved for audit inspection only.'
+            )}
+          </p>
+        </div>
+      ) : null}
 
       {mode === 'hubs' ? (
         <div className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1 text-xs">
@@ -535,63 +600,266 @@ export function AdminPartnersNetworkView({
           {mode === 'hubs' && hubViewTab === 'procurement' ? (
             <Card padding="lg">
               <h3 className="font-display text-base font-bold text-[#17211B]">
-                {bi('Antrean Pengadaan Stok DGOINKS Hub', 'DGOINKS Hub Stock Procurement Queue')}
+                {bi(
+                  'Antrean Pengadaan Stok DGOINKS Hub (15 Tahap Pusat)',
+                  'DGOINKS Hub Central Stock Procurement Queue (15-Stage)'
+                )}
               </h3>
               {hubProcurements.length === 0 ? (
                 <p className="mt-3 text-xs text-[#5A695E]">Belum ada pesanan pengadaan stok Hub.</p>
               ) : (
                 <div className="mt-4 space-y-3 text-xs">
-                  {hubProcurements.map((po) => (
-                    <div key={po.id} className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-mono font-bold text-[#17211B]">{po.poNumber}</span> ·{' '}
-                          <strong>{po.hubName}</strong> ({po.hubCode}) · Sumber: {po.sourceName}
+                  {hubProcurements.map((po) => {
+                    const poStatus = normalizeHubProcurementStatus(po.status);
+                    const isTerminal = ['COMPLETED', 'REJECTED', 'CANCELLED'].includes(poStatus);
+                    const canDispatch = ['APPROVED', 'PAYMENT_VERIFIED', 'PROCESSING', 'READY_TO_SHIP'].includes(
+                      poStatus
+                    );
+                    return (
+                      <div key={po.id} className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-bold text-[#17211B]">{po.poNumber}</span> ·{' '}
+                            <strong>{po.hubName}</strong> ({po.hubCode}) · Sumber: {po.sourceName}
+                          </div>
+                          <StatusBadge
+                            tone={
+                              ['SHIPPED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED'].includes(poStatus)
+                                ? 'success'
+                                : ['REJECTED', 'CANCELLED', 'REVISION_REQUIRED'].includes(poStatus)
+                                  ? 'error'
+                                  : 'warning'
+                            }
+                            label={`${poStatus} · Bayar: ${po.paymentStatus}`}
+                          />
                         </div>
-                        <StatusBadge
-                          tone={po.status === 'received' || po.status === 'dispatched' ? 'success' : po.status === 'rejected' ? 'error' : 'warning'}
-                          label={`${po.status} · Bayar: ${po.paymentStatus}`}
-                        />
-                      </div>
-                      <p className="text-[#5A695E]">
-                        Total: Rp {Number(po.totalAmount ?? 0).toLocaleString('id-ID')} · Termin: {po.paymentTerms}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={hubCourierDraft[po.id] ?? po.courierName ?? ''}
-                          onChange={(e) => setHubCourierDraft((prev) => ({ ...prev, [po.id]: e.target.value }))}
-                          placeholder="Ekspedisi..."
-                          className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
-                        />
-                        <input
-                          type="text"
-                          value={hubResiDraft[po.id] ?? po.trackingNumber ?? ''}
-                          onChange={(e) => setHubResiDraft((prev) => ({ ...prev, [po.id]: e.target.value }))}
-                          placeholder="No. Resi..."
-                          className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
-                        />
-                        {canApprovePartners && po.status !== 'dispatched' && po.status !== 'received' ? (
-                          <>
-                            <Button variant="outline" size="sm" onClick={() => handleHubProcurementAction(po.id, 'approve')}>
-                              Setujui PO
-                            </Button>
-                            {po.paymentStatus !== 'PAID' ? (
-                              <Button variant="outline" size="sm" onClick={() => handleHubProcurementAction(po.id, 'verify_payment')}>
-                                Verifikasi PAID
-                              </Button>
-                            ) : null}
-                            <Button variant="primary" size="sm" onClick={() => handleHubProcurementAction(po.id, 'dispatch')}>
-                              Kirim ke Hub (Dispatch)
-                            </Button>
-                            <Button variant="outline" size="sm" onClick={() => handleHubProcurementAction(po.id, 'reject')}>
-                              Tolak
-                            </Button>
-                          </>
+                        <p className="text-[#5A695E]">
+                          Total: Rp {Number(po.totalAmount ?? 0).toLocaleString('id-ID')} · Termin: {po.paymentTerms}
+                          {po.courierName ? ` · Ekspedisi: ${po.courierName}` : ''}
+                          {po.trackingNumber ? ` (${po.trackingNumber})` : ''}
+                        </p>
+                        {po.revisionNotes ? (
+                          <p className="rounded-[8px] border border-[#F4CCD1] bg-[#FCEEEF] px-2.5 py-1.5 text-[#9F303F]">
+                            Catatan Revisi: {po.revisionNotes}
+                          </p>
+                        ) : null}
+
+                        {Array.isArray(po.items) && po.items.length > 0 ? (
+                          <div className="space-y-1.5 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5">
+                            {po.items.map((it: any) => (
+                              <div
+                                key={it.id}
+                                className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F3F2] pb-1.5 last:border-b-0 last:pb-0"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#17211B]">{it.productNameSnapshot}</p>
+                                  <p className="text-[11px] text-[#5A695E] tabular-nums">
+                                    Dipesan: {it.quantityOrdered} · Dikirim: {it.quantityShipped ?? 0} · Diterima:{' '}
+                                    {it.quantityReceived ?? 0} @ Rp {Number(it.unitCost ?? 0).toLocaleString('id-ID')}
+                                  </p>
+                                </div>
+                                {canApprovePartners && canDispatch ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={it.quantityOrdered}
+                                      aria-label={`Qty kirim ${it.productNameSnapshot}`}
+                                      value={hubDispatchQtyDraft[po.id]?.[it.id] ?? String(it.quantityOrdered)}
+                                      onChange={(e) =>
+                                        setHubDispatchQtyDraft((prev) => ({
+                                          ...prev,
+                                          [po.id]: { ...(prev[po.id] ?? {}), [it.id]: e.target.value },
+                                        }))
+                                      }
+                                      className="h-7 w-16 rounded-[6px] border border-[#DCE8D0] px-2 tabular-nums"
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="Batch"
+                                      value={hubBatchDraft[po.id]?.[it.id]?.batchCode ?? it.batchCode ?? ''}
+                                      onChange={(e) =>
+                                        setHubBatchDraft((prev) => ({
+                                          ...prev,
+                                          [po.id]: {
+                                            ...(prev[po.id] ?? {}),
+                                            [it.id]: {
+                                              batchCode: e.target.value,
+                                              expiryDate: prev[po.id]?.[it.id]?.expiryDate ?? it.expiryDate ?? '',
+                                            },
+                                          },
+                                        }))
+                                      }
+                                      className="h-7 w-24 rounded-[6px] border border-[#DCE8D0] px-2"
+                                    />
+                                    <input
+                                      type="date"
+                                      aria-label={`Expiry ${it.productNameSnapshot}`}
+                                      value={hubBatchDraft[po.id]?.[it.id]?.expiryDate ?? it.expiryDate ?? ''}
+                                      onChange={(e) =>
+                                        setHubBatchDraft((prev) => ({
+                                          ...prev,
+                                          [po.id]: {
+                                            ...(prev[po.id] ?? {}),
+                                            [it.id]: {
+                                              batchCode: prev[po.id]?.[it.id]?.batchCode ?? it.batchCode ?? '',
+                                              expiryDate: e.target.value,
+                                            },
+                                          },
+                                        }))
+                                      }
+                                      className="h-7 rounded-[6px] border border-[#DCE8D0] px-1.5"
+                                    />
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {canApprovePartners && !isTerminal ? (
+                          <div className="space-y-2">
+                            <div className="grid gap-2 sm:grid-cols-3">
+                              <input
+                                type="text"
+                                value={hubCourierDraft[po.id] ?? po.courierName ?? ''}
+                                onChange={(e) =>
+                                  setHubCourierDraft((prev) => ({ ...prev, [po.id]: e.target.value }))
+                                }
+                                placeholder="Ekspedisi Pusat..."
+                                className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                              />
+                              <input
+                                type="text"
+                                value={hubResiDraft[po.id] ?? po.trackingNumber ?? ''}
+                                onChange={(e) =>
+                                  setHubResiDraft((prev) => ({ ...prev, [po.id]: e.target.value }))
+                                }
+                                placeholder="No. Resi Pengiriman..."
+                                className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                              />
+                              <input
+                                type="text"
+                                value={hubNoteDraft[po.id] ?? ''}
+                                onChange={(e) =>
+                                  setHubNoteDraft((prev) => ({ ...prev, [po.id]: e.target.value }))
+                                }
+                                placeholder="Catatan / alasan revisi Admin..."
+                                className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5"
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {['SUBMITTED'].includes(poStatus) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'mark_under_review')}
+                                >
+                                  Tandai Ditinjau
+                                </Button>
+                              ) : null}
+                              {['SUBMITTED', 'UNDER_REVIEW'].includes(poStatus) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'request_revision')}
+                                >
+                                  Minta Revisi
+                                </Button>
+                              ) : null}
+                              {['SUBMITTED', 'UNDER_REVIEW'].includes(poStatus) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'approve')}
+                                >
+                                  Setujui PO
+                                </Button>
+                              ) : null}
+                              {['SUBMITTED', 'UNDER_REVIEW', 'APPROVED'].includes(poStatus) &&
+                              po.paymentStatus !== 'PAID' ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'request_payment')}
+                                >
+                                  Tagih Bayar
+                                </Button>
+                              ) : null}
+                              {po.paymentStatus !== 'PAID' &&
+                              ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'PAYMENT_PENDING'].includes(poStatus) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'verify_payment')}
+                                >
+                                  Verifikasi PAID
+                                </Button>
+                              ) : null}
+                              {['APPROVED', 'PAYMENT_VERIFIED'].includes(poStatus) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'start_processing')}
+                                >
+                                  Proses Gudang
+                                </Button>
+                              ) : null}
+                              {['APPROVED', 'PAYMENT_VERIFIED', 'PROCESSING'].includes(poStatus) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'ready_to_ship')}
+                                >
+                                  Siap Kirim
+                                </Button>
+                              ) : null}
+                              {canDispatch ? (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'dispatch')}
+                                >
+                                  Kirim ke Hub (SHIPPED)
+                                </Button>
+                              ) : null}
+                              {['SHIPPED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(poStatus) ? (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'complete')}
+                                >
+                                  Selesaikan PO (COMPLETED)
+                                </Button>
+                              ) : null}
+                              {['SUBMITTED', 'UNDER_REVIEW', 'REVISION_REQUIRED', 'APPROVED', 'PAYMENT_PENDING', 'PAYMENT_VERIFIED'].includes(
+                                poStatus
+                              ) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'reject')}
+                                >
+                                  Tolak
+                                </Button>
+                              ) : null}
+                              {['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'REVISION_REQUIRED', 'APPROVED', 'PAYMENT_PENDING', 'PAYMENT_VERIFIED', 'PROCESSING', 'READY_TO_SHIP'].includes(
+                                poStatus
+                              ) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleHubProcurementAction(po, 'cancel')}
+                                >
+                                  Batalkan PO
+                                </Button>
+                              ) : null}
+                            </div>
+                          </div>
                         ) : null}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </Card>
@@ -848,9 +1116,15 @@ export function AdminPartnersNetworkView({
                             )}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <Button variant="outline" size="sm" onClick={() => openEditDrawer(p)}>
-                              {mode === 'hubs' ? bi('Kelola Hub', 'Manage Hub') : bi('Atur', 'Configure')}
-                            </Button>
+                            {mode === 'distributors' ? (
+                              <span className="inline-flex rounded-[8px] border border-[#E7CB97] bg-[#FFF8EB] px-2.5 py-1 text-[11px] font-semibold text-[#8F5810]">
+                                {bi('Arsip (Read-Only)', 'Historical Archive')}
+                              </span>
+                            ) : (
+                              <Button variant="outline" size="sm" onClick={() => openEditDrawer(p)}>
+                                {mode === 'hubs' ? bi('Kelola Hub', 'Manage Hub') : bi('Atur', 'Configure')}
+                              </Button>
+                            )}
                           </td>
                         </tr>
                       ))}

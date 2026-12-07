@@ -30,16 +30,25 @@ test('role architecture enforces admin isolation and partner approval rules', ()
   assert.equal(superAdminRole?.publiclyRegistrable, false);
 
   const partnerRoles = ROLE_ARCHITECTURE.filter((r) => r.tierGroup === 'Partner Network');
-  assert.equal(partnerRoles.length, 4);
+  assert.equal(partnerRoles.length, 3);
   for (const role of partnerRoles) {
     assert.equal(role.requiresAdminApproval, true);
     assert.equal(role.publiclyRegistrable, false);
   }
+
+  const legacyRoles = ROLE_ARCHITECTURE.filter((r) => r.tierGroup === 'Legacy Records');
+  assert.deepEqual(
+    legacyRoles.map((r) => r.code).sort(),
+    ['distributor', 'strategic_partner']
+  );
+  for (const role of legacyRoles) {
+    assert.equal(role.publiclyRegistrable, false);
+  }
 });
 
-test('partnership tiers contain the 4 required categories with requirements', () => {
+test('partnership tiers contain the 3 active operational categories with requirements', () => {
   const codes = PARTNERSHIP_TIERS.map((t) => t.code);
-  assert.deepEqual(codes, ['reseller', 'dgoinks_hub', 'distributor', 'supplier']);
+  assert.deepEqual(codes, ['reseller', 'dgoinks_hub', 'supplier']);
   for (const tier of PARTNERSHIP_TIERS) {
     assert.ok(tier.requirements.length >= 3);
     assert.ok(tier.operationalRole.length > 0);

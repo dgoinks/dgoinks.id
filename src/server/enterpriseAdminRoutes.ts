@@ -420,6 +420,9 @@ export function registerEnterpriseAdminRoutes(app: Express) {
         }));
 
         const approvedPartners = partnerRows.filter((p) => p.verificationStatus === 'approved');
+        const activeOnlyPartners = approvedPartners.filter((p) =>
+          ['reseller', 'dgoinks_hub', 'supplier'].includes(p.partnerTier)
+        );
         const pendingOrdersCount = allOrders.filter((o) =>
           ['pending', 'awaiting_payment', 'pending_payment', 'payment_pending_verification'].includes(
             o.orderStatus
@@ -433,10 +436,11 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             totalUsers: userRoleRows.length,
             activeUsers: userRoleRows.filter((u) => u.accountStatus === 'active').length,
             registeredMembers: userRoleRows.filter((u) => u.roleCode === 'customer_member').length,
-            activePartners: approvedPartners.length,
-            distributorsCount: approvedPartners.filter((p) => p.partnerTier === 'distributor').length,
-            hubsCount: approvedPartners.filter((p) => p.partnerTier === 'dgoinks_hub').length,
-            resellersCount: approvedPartners.filter((p) => p.partnerTier === 'reseller').length,
+            activePartners: activeOnlyPartners.length,
+            distributorsCount: 0,
+            historicalDistributorsCount: approvedPartners.filter((p) => p.partnerTier === 'distributor').length,
+            hubsCount: activeOnlyPartners.filter((p) => p.partnerTier === 'dgoinks_hub').length,
+            resellersCount: activeOnlyPartners.filter((p) => p.partnerTier === 'reseller').length,
             totalProducts: productRows.length,
             activeProducts: productRows.filter((p) => p.status === 'active').length,
             totalOrders: allOrders.length,
@@ -791,6 +795,17 @@ export function registerEnterpriseAdminRoutes(app: Express) {
 
         if (!check.allowed) {
           return res.status(403).json({ ok: false, message: check.reason });
+        }
+
+        const retiredRoles = new Set(['distributor', 'strategic_partner']);
+        if (
+          (nextRoleCode && retiredRoles.has(nextRoleCode)) ||
+          (secondaryRoleCodes && secondaryRoleCodes.some((r) => retiredRoles.has(r)))
+        ) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Role Distributor dan Strategic Partner sudah dinonaktifkan dan tidak dapat ditetapkan sebagai role aktif.',
+          });
         }
 
         if (
@@ -1650,7 +1665,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             return false;
           }
           if (
-            paymentStatusFilter !== 'all' &&
+            paymentStatusFilter !== 'ALL' &&
             String(p.packagePaymentStatus ?? '').toUpperCase() !== paymentStatusFilter
           ) {
             return false;
@@ -1674,7 +1689,21 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           };
         });
 
-      return res.json({ ok: true, items: filtered, statusHistory });
+      return res.json({
+        ok: true,
+        isHistorical: tierCode === 'distributor',
+        readOnly: tierCode === 'distributor',
+        archiveNotice:
+          tierCode === 'distributor'
+            ? 'Distributor tidak lagi menjadi role operasional aktif DGOINKS. Data historis dipertahankan secara read-only untuk audit administratif.'
+            : undefined,
+        items: filtered.map((item) =>
+          tierCode === 'distributor'
+            ? { ...item, isHistorical: true, readOnly: true }
+            : item
+        ),
+        statusHistory,
+      });
     } catch (err) {
       return res.status(500).json({
         ok: false,

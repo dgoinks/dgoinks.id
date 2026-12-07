@@ -1844,8 +1844,8 @@ export function CatalogOperationsPanel({
                     <EmptyState
                       title={bi('Belum Ada Harga Tingkatan Khusus', 'No Explicit Tier Prices Configured')}
                       description={bi(
-                        'Simpan harga Eceran, Member, Reseller, Hub, Distributor, atau Mitra Strategis di atas.',
-                        'Save a Retail, Member, Reseller, Hub, Distributor, or Institutional price above.'
+                        'Simpan harga Eceran, Member, Affiliate Reseller, atau DGOINKS Hub di atas.',
+                        'Save a Retail, Member, Affiliate Reseller, or DGOINKS Hub price above.'
                       )}
                     />
                   ) : (

@@ -16,18 +16,18 @@ export const HUB_MENU_KEYS = [
   'hub_profile',
   'member_card',
   'catalog',
-  'inventory',
-  'goods_receiving',
   'stock_procurement',
+  'purchase_order_history',
+  'goods_receiving',
+  'inventory',
   'stock_movements',
+  'stock_opname',
   'incoming_orders',
-  'dropship_orders',
   'pickup_point',
+  'delivery_orders',
   'pos',
   'transactions',
-  'shipping',
   'customers',
-  'resellers_served',
   'reports',
   'notifications',
   'help_center',
@@ -58,126 +58,126 @@ export const HUB_MENU_DEFINITIONS: HubMenuDefinition[] = [
     labelId: 'Profil Hub',
     labelEn: 'Hub Profile',
     group: 'overview',
-    descriptionId: 'Identitas resmi Hub, alamat, jam operasional, dan wilayah layanan.',
+    descriptionId: 'Identitas resmi Hub, alamat, jam operasional, cakupan area, dan tarif kirim.',
   },
   {
     key: 'member_card',
-    labelId: 'Kartu Anggota / Identitas Hub',
-    labelEn: 'Member & Hub Identity Card',
+    labelId: 'Kartu Identitas Hub',
+    labelEn: 'Hub Identity Card',
     group: 'overview',
-    descriptionId: 'Kartu identitas resmi mitra PT AINK JAYA SEJAHTERA dan verifikasi QR.',
+    descriptionId: 'Kartu identitas resmi DGOINKS Hub PT AINK JAYA SEJAHTERA dan verifikasi QR.',
   },
   {
     key: 'catalog',
     labelId: 'Katalog Produk',
     labelEn: 'Product Catalog',
     group: 'warehouse',
-    descriptionId: 'Katalog fisik DGOINKS, variasi, harga resmi Hub/Reseller/Eceran, dan stok.',
-  },
-  {
-    key: 'inventory',
-    labelId: 'Inventaris Hub',
-    labelEn: 'Hub Inventory',
-    group: 'warehouse',
-    descriptionId: 'Stok tersedia, cadangan, rusak/karantina, batas minimum, opname, dan koreksi.',
-  },
-  {
-    key: 'goods_receiving',
-    labelId: 'Penerimaan Barang',
-    labelEn: 'Goods Receiving',
-    group: 'warehouse',
-    descriptionId: 'Penerimaan stok dari Pusat, Distributor, atau Supplier resmi + catatan selisih.',
+    descriptionId: 'Katalog resmi perusahaan dengan harga beli Hub, harga Member/Eceran, dan stok.',
   },
   {
     key: 'stock_procurement',
     labelId: 'Pengadaan Stok',
     labelEn: 'Stock Procurement',
     group: 'warehouse',
-    descriptionId: 'Pemesanan stok resmi dari Pusat, Distributor, atau Supplier terverifikasi.',
+    descriptionId: 'Pemesanan stok langsung ke Perusahaan Pusat (PT AINK JAYA SEJAHTERA).',
+  },
+  {
+    key: 'purchase_order_history',
+    labelId: 'Riwayat Purchase Order',
+    labelEn: 'Purchase Order History',
+    group: 'warehouse',
+    descriptionId: 'Pelacakan status 15 tahap PO pengadaan stok Pusat, edit draft/revisi, dan resi.',
+  },
+  {
+    key: 'goods_receiving',
+    labelId: 'Penerimaan Barang',
+    labelEn: 'Goods Receiving',
+    group: 'warehouse',
+    descriptionId: 'Konfirmasi GRN dari pengiriman Pusat lengkap dengan batch, expiry, dan selisih.',
+  },
+  {
+    key: 'inventory',
+    labelId: 'Inventaris Hub',
+    labelEn: 'Hub Inventory',
+    group: 'warehouse',
+    descriptionId: 'Stok tersedia, cadangan, rusak/karantina, batas minimum, dan koreksi admin.',
   },
   {
     key: 'stock_movements',
-    labelId: 'Mutasi Stok',
+    labelId: 'Stock Movement',
     labelEn: 'Stock Movements',
     group: 'warehouse',
-    descriptionId: 'Buku besar pergerakan stok masuk, keluar, reservasi, POS, dan koreksi.',
+    descriptionId: 'Buku besar mutasi stok masuk, reservasi checkout, pengantaran, POS, dan retur.',
+  },
+  {
+    key: 'stock_opname',
+    labelId: 'Stock Opname',
+    labelEn: 'Stock Opname',
+    group: 'warehouse',
+    descriptionId: 'Audit fisik stok Hub terhadap saldo sistem dan pengajuan koreksi ke Admin.',
   },
   {
     key: 'incoming_orders',
-    labelId: 'Pesanan Masuk',
-    labelEn: 'Incoming Orders',
+    labelId: 'Pesanan Pelanggan',
+    labelEn: 'Customer Orders',
     group: 'fulfillment',
-    descriptionId: 'Antrean pesanan pelanggan langsung, pengambilan Hub, dan pembelian stok reseller.',
-  },
-  {
-    key: 'dropship_orders',
-    labelId: 'Pesanan Dropship',
-    labelEn: 'Dropship Orders',
-    group: 'fulfillment',
-    descriptionId: 'Pemrosesan pesanan Dropship reseller dari stok Hub hingga pengiriman.',
+    descriptionId: 'Antrean pesanan pelanggan Member & Guest yang memilih pemenuhan dari Hub ini.',
   },
   {
     key: 'pickup_point',
-    labelId: 'Pickup Point',
-    labelEn: 'Pickup Point',
+    labelId: 'Pickup Management',
+    labelEn: 'Pickup Management',
     group: 'fulfillment',
-    descriptionId: 'Penyiapan pesanan ambil di tempat, kode Pickup/QR unik, dan serah terima.',
+    descriptionId: 'Penyiapan pesanan ambil di Hub, Kode Pickup PKP unik, QR, dan serah terima.',
+  },
+  {
+    key: 'delivery_orders',
+    labelId: 'Delivery Management',
+    labelEn: 'Delivery Management',
+    group: 'fulfillment',
+    descriptionId: 'Pengelolaan pengemasan, input kurir/resi, dan pengantaran pesanan dari Hub.',
   },
   {
     key: 'pos',
     labelId: 'POS / Penjualan Langsung',
     labelEn: 'Hub POS / Direct Sale',
     group: 'fulfillment',
-    descriptionId: 'Kasir penjualan langsung Hub dengan pemindai SKU/barcode dan struk resmi.',
+    descriptionId: 'Kasir penjualan langsung Hub dengan lookup Member, barcode, dan struk resmi.',
   },
   {
     key: 'transactions',
     labelId: 'Riwayat Transaksi',
     labelEn: 'Transaction History',
     group: 'fulfillment',
-    descriptionId: 'Arsip transaksi POS, penjualan langsung, Pickup, Dropship, dan stok reseller.',
-  },
-  {
-    key: 'shipping',
-    labelId: 'Pengiriman',
-    labelEn: 'Shipping',
-    group: 'fulfillment',
-    descriptionId: 'Input ekspedisi, nomor resi, dan pemantauan pengiriman dari Hub.',
+    descriptionId: 'Arsip transaksi POS, Pickup, Pengiriman Hub, dan pembelian stok resmi.',
   },
   {
     key: 'customers',
     labelId: 'Pelanggan',
     labelEn: 'Customers',
     group: 'relations',
-    descriptionId: 'Pelanggan yang berbelanja atau mengambil pesanan melalui Hub ini.',
-  },
-  {
-    key: 'resellers_served',
-    labelId: 'Reseller yang Dilayani',
-    labelEn: 'Resellers Served',
-    group: 'relations',
-    descriptionId: 'Daftar reseller yang memesan stok atau mengirim Dropship via Hub ini.',
+    descriptionId: 'Daftar pelanggan Member & Guest serta reseller yang dilayani oleh Hub ini.',
   },
   {
     key: 'reports',
-    labelId: 'Laporan Operasional',
-    labelEn: 'Operational Reports',
+    labelId: 'Laporan',
+    labelEn: 'Reports',
     group: 'relations',
-    descriptionId: 'Laporan penjualan, pengadaan stok, biaya operasional, dan laba kotor terpisah.',
+    descriptionId: 'Laporan penjualan, pembelian stok ke Pusat, biaya operasional, dan stok.',
   },
   {
     key: 'notifications',
     labelId: 'Notifikasi',
     labelEn: 'Notifications',
     group: 'relations',
-    descriptionId: 'Pemberitahuan pesanan masuk, pembayaran, stok rendah, dan pengadaan.',
+    descriptionId: 'Pemberitahuan pesanan masuk, PO pengadaan, stok rendah, dan pengiriman.',
   },
   {
     key: 'help_center',
-    labelId: 'Pusat Bantuan',
+    labelId: 'Bantuan',
     labelEn: 'Help Center',
     group: 'relations',
-    descriptionId: 'Panduan SOP Hub, konsultasi produk, dan pusat pelatihan bila diaktifkan.',
+    descriptionId: 'Panduan SOP operasional Hub, kontak pusat, dan pelatihan bila diaktifkan.',
   },
 ];
 
@@ -187,18 +187,18 @@ export function buildDefaultHubPermissions(overrides?: Partial<HubMenuPermission
     hub_profile: true,
     member_card: true,
     catalog: true,
-    inventory: true,
-    goods_receiving: true,
     stock_procurement: true,
+    purchase_order_history: true,
+    goods_receiving: true,
+    inventory: true,
     stock_movements: true,
+    stock_opname: true,
     incoming_orders: true,
-    dropship_orders: true,
     pickup_point: true,
+    delivery_orders: true,
     pos: true,
     transactions: true,
-    shipping: true,
     customers: true,
-    resellers_served: true,
     reports: true,
     notifications: true,
     help_center: true,
@@ -220,6 +220,12 @@ export function parseHubPermissions(rawJson: string | null | undefined): HubMenu
     for (const key of HUB_MENU_KEYS) {
       if (typeof parsed[key] === 'boolean') {
         normalized[key] = parsed[key] as boolean;
+      }
+    }
+    if (normalized.delivery_orders === undefined) {
+      if (typeof parsed.shipping === 'boolean') normalized.delivery_orders = parsed.shipping;
+      else if (typeof parsed.dropship_orders === 'boolean') {
+        normalized.delivery_orders = parsed.dropship_orders;
       }
     }
     return buildDefaultHubPermissions(normalized);
@@ -870,3 +876,246 @@ export function computeHubOperationalReport(params: {
     cogsBasisAvailable,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Direct Central-to-Hub 15-Stage Procurement & Hub Delivery Governance
+// ---------------------------------------------------------------------------
+
+export const HUB_PROCUREMENT_STATUSES = [
+  'DRAFT',
+  'SUBMITTED',
+  'UNDER_REVIEW',
+  'REVISION_REQUIRED',
+  'APPROVED',
+  'PAYMENT_PENDING',
+  'PAYMENT_VERIFIED',
+  'PROCESSING',
+  'READY_TO_SHIP',
+  'SHIPPED',
+  'PARTIALLY_RECEIVED',
+  'RECEIVED',
+  'COMPLETED',
+  'REJECTED',
+  'CANCELLED',
+] as const;
+
+export type HubProcurementStatus = (typeof HUB_PROCUREMENT_STATUSES)[number];
+
+export function normalizeHubProcurementStatus(raw: string | null | undefined): HubProcurementStatus {
+  const s = String(raw ?? 'SUBMITTED').trim().toUpperCase();
+  if (s === 'DISPATCHED') return 'SHIPPED';
+  if ((HUB_PROCUREMENT_STATUSES as readonly string[]).includes(s)) {
+    return s as HubProcurementStatus;
+  }
+  return 'SUBMITTED';
+}
+
+export function canTransitionHubProcurementStatus(
+  fromRaw: string | null | undefined,
+  toRaw: string | null | undefined
+): boolean {
+  const from = normalizeHubProcurementStatus(fromRaw);
+  const to = normalizeHubProcurementStatus(toRaw);
+  if (from === to) return true;
+  switch (from) {
+    case 'DRAFT':
+      return ['SUBMITTED', 'CANCELLED'].includes(to);
+    case 'SUBMITTED':
+      return [
+        'UNDER_REVIEW',
+        'REVISION_REQUIRED',
+        'APPROVED',
+        'PAYMENT_PENDING',
+        'PAYMENT_VERIFIED',
+        'REJECTED',
+        'CANCELLED',
+      ].includes(to);
+    case 'UNDER_REVIEW':
+      return [
+        'REVISION_REQUIRED',
+        'APPROVED',
+        'PAYMENT_PENDING',
+        'PAYMENT_VERIFIED',
+        'REJECTED',
+        'CANCELLED',
+      ].includes(to);
+    case 'REVISION_REQUIRED':
+      return ['SUBMITTED', 'CANCELLED', 'REJECTED'].includes(to);
+    case 'APPROVED':
+      return [
+        'PAYMENT_PENDING',
+        'PAYMENT_VERIFIED',
+        'PROCESSING',
+        'READY_TO_SHIP',
+        'SHIPPED',
+        'REJECTED',
+        'CANCELLED',
+      ].includes(to);
+    case 'PAYMENT_PENDING':
+      return ['PAYMENT_VERIFIED', 'REJECTED', 'CANCELLED'].includes(to);
+    case 'PAYMENT_VERIFIED':
+      return ['PROCESSING', 'READY_TO_SHIP', 'SHIPPED', 'REJECTED', 'CANCELLED'].includes(to);
+    case 'PROCESSING':
+      return ['READY_TO_SHIP', 'SHIPPED', 'CANCELLED'].includes(to);
+    case 'READY_TO_SHIP':
+      return ['SHIPPED', 'CANCELLED'].includes(to);
+    case 'SHIPPED':
+      return ['PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED'].includes(to);
+    case 'PARTIALLY_RECEIVED':
+      return ['RECEIVED', 'COMPLETED'].includes(to);
+    case 'RECEIVED':
+      return ['COMPLETED'].includes(to);
+    case 'COMPLETED':
+    case 'REJECTED':
+    case 'CANCELLED':
+      return false;
+  }
+}
+
+export function validateProcurementDispatchQuantities(
+  items: Array<{ id: string; productNameSnapshot: string; quantityOrdered: number; quantityShipped?: number | null }>,
+  requestedDispatchMap?: Record<string, number>
+): {
+  valid: boolean;
+  message?: string;
+  lines: Array<{ id: string; dispatchQty: number }>;
+} {
+  const lines: Array<{ id: string; dispatchQty: number }> = [];
+  for (const it of items) {
+    const raw =
+      requestedDispatchMap && requestedDispatchMap[it.id] !== undefined
+        ? requestedDispatchMap[it.id]
+        : it.quantityOrdered;
+    const qty = Math.floor(Number(raw));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return {
+        valid: false,
+        message: `Jumlah kirim untuk "${it.productNameSnapshot}" harus lebih dari 0.`,
+        lines: [],
+      };
+    }
+    if (qty > it.quantityOrdered) {
+      return {
+        valid: false,
+        message: `Jumlah kirim (${qty}) untuk "${it.productNameSnapshot}" tidak boleh melebihi jumlah dipesan (${it.quantityOrdered}).`,
+        lines: [],
+      };
+    }
+    lines.push({ id: it.id, dispatchQty: qty });
+  }
+  return { valid: true, lines };
+}
+
+export type HubDeliveryTariffMode = 'unconfigured' | 'free' | 'flat';
+
+export function parseHubDeliveryCoverageAreas(rawJson: string | null | undefined, fallbackArea?: string | null): string[] {
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.map((v) => String(v ?? '').trim()).filter(Boolean);
+        if (cleaned.length > 0) return cleaned;
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  if (fallbackArea && fallbackArea.trim()) {
+    return fallbackArea
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function resolveHubDeliveryTariff(params: {
+  deliveryEnabled: boolean;
+  tariffMode: string | null | undefined;
+  flatFeeAmount: number | null | undefined;
+  coverageAreas: string[];
+  customerCity?: string | null;
+  customerDistrict?: string | null;
+  customerProvince?: string | null;
+}): {
+  allowed: boolean;
+  mode: HubDeliveryTariffMode;
+  shippingFeeAmount: number;
+  coverageMatched: boolean;
+  reason?: string;
+} {
+  const rawMode = String(params.tariffMode ?? 'unconfigured').toLowerCase();
+  const mode: HubDeliveryTariffMode =
+    rawMode === 'free' || rawMode === 'flat' ? rawMode : 'unconfigured';
+
+  if (!params.deliveryEnabled) {
+    return {
+      allowed: false,
+      mode,
+      shippingFeeAmount: 0,
+      coverageMatched: false,
+      reason: 'Layanan pengiriman dari Hub ini sedang dinonaktifkan oleh Administrator.',
+    };
+  }
+
+  let coverageMatched = true;
+  if (params.coverageAreas.length > 0 && (params.customerCity || params.customerDistrict || params.customerProvince)) {
+    const haystack = [params.customerDistrict, params.customerCity, params.customerProvince]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    coverageMatched = params.coverageAreas.some((area) => {
+      const needle = area.trim().toLowerCase();
+      if (!needle) return false;
+      const tokens = needle.split(/[\s&-]+/).filter((t) => t.length >= 3);
+      return haystack.includes(needle) || tokens.some((t) => haystack.includes(t));
+    });
+    if (!coverageMatched) {
+      return {
+        allowed: false,
+        mode,
+        shippingFeeAmount: 0,
+        coverageMatched: false,
+        reason: `Alamat tujuan belum masuk area jangkauan pengiriman Hub (${params.coverageAreas.join(', ')}). Silakan pilih Hub lain atau metode Ambil di Hub.`,
+      };
+    }
+  }
+
+  if (mode === 'unconfigured') {
+    return {
+      allowed: false,
+      mode,
+      shippingFeeAmount: 0,
+      coverageMatched,
+      reason: 'Tarif pengiriman untuk Hub ini belum ditetapkan Administrator. Silakan pilih Ambil di Hub (Pickup) atau Hub lain yang memiliki tarif pengiriman.',
+    };
+  }
+
+  if (mode === 'free') {
+    return {
+      allowed: true,
+      mode,
+      shippingFeeAmount: 0,
+      coverageMatched,
+    };
+  }
+
+  const fee = Math.round(Number(params.flatFeeAmount ?? -1));
+  if (!Number.isFinite(fee) || fee < 0) {
+    return {
+      allowed: false,
+      mode: 'unconfigured',
+      shippingFeeAmount: 0,
+      coverageMatched,
+      reason: 'Tarif flat pengiriman Hub tidak valid. Hubungi Administrator.',
+    };
+  }
+
+  return {
+    allowed: true,
+    mode: 'flat',
+    shippingFeeAmount: fee,
+    coverageMatched,
+  };
+}
+

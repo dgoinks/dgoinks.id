@@ -140,8 +140,8 @@ export function ResellerStockOrdersQueuePanel({
           <EmptyState
             title={bi('Belum Ada PO Pembelian Stok Reseller', 'No Reseller Stock POs Yet')}
             description={bi(
-              'Pesanan pembelian Own Stock yang dibuat reseller dari gudang pusat, distributor, atau Hub akan tampil di sini.',
-              'Own-Stock purchase orders placed by resellers against HQ, Distributor, or Hub warehouses appear here.'
+              'Pesanan pembelian Own Stock yang dibuat reseller dari Gudang Pusat atau DGOINKS Hub akan tampil di sini.',
+              'Own-Stock purchase orders placed by resellers against HQ or Hub warehouses appear here.'
             )}
           />
         ) : (

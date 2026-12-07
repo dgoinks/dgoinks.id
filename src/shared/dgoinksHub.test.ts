@@ -198,4 +198,58 @@ describe('DGOINKS Hub Pure Domain Logic', () => {
     assert.equal(report.grossProfitAmount, 550000);
     assert.equal(report.approvedCommissionTotal, 0);
   });
+
+  it('enforces 15-stage Hub Procurement transitions, over-ship prevention & Hub delivery tariff governance', async () => {
+    const mod = await import('./dgoinksHub');
+    assert.equal(mod.HUB_PROCUREMENT_STATUSES.length, 15);
+    assert.equal(mod.normalizeHubProcurementStatus('dispatched'), 'SHIPPED');
+    assert.equal(mod.canTransitionHubProcurementStatus('DRAFT', 'SUBMITTED'), true);
+    assert.equal(mod.canTransitionHubProcurementStatus('SHIPPED', 'PARTIALLY_RECEIVED'), true);
+    assert.equal(mod.canTransitionHubProcurementStatus('RECEIVED', 'COMPLETED'), true);
+    assert.equal(mod.canTransitionHubProcurementStatus('COMPLETED', 'CANCELLED'), false);
+
+    const overShip = mod.validateProcurementDispatchQuantities(
+      [{ id: 'item-1', productNameSnapshot: 'Jahe', quantityOrdered: 10 }],
+      { 'item-1': 12 }
+    );
+    assert.equal(overShip.valid, false);
+
+    const validShip = mod.validateProcurementDispatchQuantities(
+      [{ id: 'item-1', productNameSnapshot: 'Jahe', quantityOrdered: 10 }],
+      { 'item-1': 8 }
+    );
+    assert.equal(validShip.valid, true);
+    assert.equal(validShip.lines[0].dispatchQty, 8);
+
+    const unconfiguredDeliv = mod.resolveHubDeliveryTariff({
+      deliveryEnabled: true,
+      tariffMode: 'unconfigured',
+      flatFeeAmount: null,
+      coverageAreas: ['Bandung'],
+      customerCity: 'Bandung',
+    });
+    assert.equal(unconfiguredDeliv.allowed, false);
+
+    const flatDeliv = mod.resolveHubDeliveryTariff({
+      deliveryEnabled: true,
+      tariffMode: 'flat',
+      flatFeeAmount: 15000,
+      coverageAreas: ['Bandung Selatan', 'Lengkong'],
+      customerCity: 'Bandung',
+      customerDistrict: 'Lengkong',
+    });
+    assert.equal(flatDeliv.allowed, true);
+    assert.equal(flatDeliv.shippingFeeAmount, 15000);
+
+    const outOfArea = mod.resolveHubDeliveryTariff({
+      deliveryEnabled: true,
+      tariffMode: 'flat',
+      flatFeeAmount: 15000,
+      coverageAreas: ['Bandung Selatan'],
+      customerCity: 'Surabaya',
+    });
+    assert.equal(outOfArea.allowed, false);
+    assert.equal(outOfArea.coverageMatched, false);
+  });
 });
+

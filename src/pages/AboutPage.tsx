@@ -35,8 +35,8 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
     {
       title: bi('Komitmen Kemitraan Berkelanjutan', 'Partnership Commitment'),
       body: bi(
-        'Kami memandang pemasok, distributor, DGOINKS Hub, dan reseller sebagai mitra ekosistem jangka panjang, didukung peninjauan terstruktur dan tata kelola operasional yang transparan.',
-        'We view suppliers, distributors, DGOINKS Hubs, and resellers as long-term ecosystem collaborators rather than isolated transactions, supported by structured review and transparent operations.'
+        'Kami memandang pemasok, DGOINKS Hub, dan reseller sebagai mitra ekosistem jangka panjang, didukung peninjauan terstruktur dan tata kelola operasional yang transparan.',
+        'We view suppliers, DGOINKS Hubs, and resellers as long-term ecosystem collaborators rather than isolated transactions, supported by structured review and transparent operations.'
       ),
       Icon: HeartHandshake,
     },
@@ -78,8 +78,8 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
                 )}{' '}
                 <strong className="font-semibold text-[#17211B]">PT AINK JAYA SEJAHTERA</strong>.{' '}
                 {bi(
-                  'Platform digital kami menghubungkan pemasok hulu, distributor regional, DGOINKS Hub lokal, reseller komunitas, dan pelanggan akhir dalam satu sistem yang terkoordinasi.',
-                  'Our digital foundation brings together upstream suppliers, regional distributors, local DGOINKS Hubs, community resellers, and end customers on a single coordinated platform.'
+                  'Platform digital kami menghubungkan pemasok hulu, gudang pusat perusahaan, DGOINKS Hub lokal, reseller komunitas, dan pelanggan akhir dalam satu sistem yang terkoordinasi.',
+                  'Our digital foundation brings together upstream suppliers, central company supply, local DGOINKS Hubs, community resellers, and end customers on a single coordinated platform.'
                 )}
               </p>
               <p className="mt-3 text-sm leading-relaxed text-[#5A695E]">
@@ -163,8 +163,8 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
                 </li>
                 <li>
                   · {bi(
-                    'Menghubungkan pemasok, distributor, DGOINKS Hub, dan reseller secara transparan.',
-                    'Connect suppliers, distributors, DGOINKS Hubs, and resellers transparently.'
+                    'Menghubungkan pemasok, DGOINKS Hub, dan reseller secara transparan.',
+                    'Connect suppliers, DGOINKS Hubs, and resellers transparently.'
                   )}
                 </li>
                 <li>

@@ -6,6 +6,7 @@ import {
   fulfillments,
   goodsReceiptItems,
   goodsReceipts,
+  hubStockExtensions,
   inventoryBalances,
   inventoryMovements,
   inventoryStocks,
@@ -33,6 +34,7 @@ import {
   getAllowedNextOrderStatuses,
   isStockCommittedStatus,
   isStockReservedStatus,
+  normalizeOrderLookupInput,
   type OrderStatus,
 } from '../shared/commerce';
 import {
@@ -1792,6 +1794,10 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           .update(orders)
           .set({
             fulfillmentStatus: nextStatus,
+            deliveryCourier: courierName ?? order.deliveryCourier,
+            deliveryTrackingNumber: trackingNumber ?? order.deliveryTrackingNumber,
+            shippedAt: nextStatus === 'shipped' ? (order.shippedAt ?? nowIso) : order.shippedAt,
+            deliveredAt: nextStatus === 'delivered' ? nowIso : order.deliveredAt,
             orderStatus:
               nextStatus === 'delivered'
                 ? 'completed'
@@ -1875,6 +1881,16 @@ export function registerPrompt4OperationsRoutes(app: Express) {
             .update(orders)
             .set({
               fulfillmentStatus: nextStatus,
+              deliveryCourier:
+                req.body?.courierName !== undefined
+                  ? (String(req.body.courierName ?? '').trim() || null)
+                  : undefined,
+              deliveryTrackingNumber:
+                req.body?.trackingNumber !== undefined
+                  ? (String(req.body.trackingNumber ?? '').trim() || null)
+                  : undefined,
+              shippedAt: nextStatus === 'shipped' ? nowIso : undefined,
+              deliveredAt: nextStatus === 'delivered' ? nowIso : undefined,
               orderStatus:
                 nextStatus === 'delivered'
                   ? 'completed'
@@ -1967,9 +1983,42 @@ export function registerPrompt4OperationsRoutes(app: Express) {
       if (orderRows.length === 0) return res.status(404).json({ ok: false, message: 'Order not found.' });
       const order = orderRows[0];
 
-      // Buyers can request return for their own shipped/completed order; staff/admin for any order
-      const isStaff = user && ['admin', 'super_admin', 'order_manager', 'warehouse_manager'].includes(user.roleCode);
-      if (!isStaff && (!user || order.buyerUserId !== user.id)) {
+      // Buyers (Member or verified Guest) can request return for their own shipped/completed order; staff/admin for any order
+      const isStaff = Boolean(
+        user && ['admin', 'super_admin', 'order_manager', 'warehouse_manager', 'operations_manager'].includes(user.roleCode)
+      );
+      const isMemberOwner = Boolean(user && order.buyerUserId && order.buyerUserId === user.id);
+      let isVerifiedGuest = false;
+      if (!isStaff && !isMemberOwner && !order.buyerUserId) {
+        const { orderNumber: lookupOrdNum, contact: lookupContact, normalizedEmail, normalizedDigits } =
+          normalizeOrderLookupInput(
+            typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : order.orderNumber,
+            typeof req.body?.contact === 'string' ? req.body.contact : ''
+          );
+        if (lookupOrdNum === order.orderNumber.toUpperCase() && lookupContact.length >= 4) {
+          let snapPhone: string | null = null;
+          try {
+            const parsedSnap = order.shippingSnapshotJson
+              ? (JSON.parse(order.shippingSnapshotJson) as { phoneWhatsapp?: string | null })
+              : null;
+            snapPhone = parsedSnap?.phoneWhatsapp ?? null;
+          } catch {
+            snapPhone = null;
+          }
+          const emailOk =
+            Boolean(order.guestEmail) &&
+            normalizedEmail.includes('@') &&
+            order.guestEmail!.trim().toLowerCase() === normalizedEmail;
+          const phoneCandidates = [order.guestPhone, snapPhone]
+            .filter((v): v is string => Boolean(v && v.trim()))
+            .map((v) => normalizeOrderLookupInput('', v).normalizedDigits)
+            .filter((d) => d.length >= 8);
+          const phoneOk = normalizedDigits.length >= 8 && phoneCandidates.includes(normalizedDigits);
+          isVerifiedGuest = emailOk || phoneOk;
+        }
+      }
+
+      if (!isStaff && !isMemberOwner && !isVerifiedGuest) {
         return res.status(403).json({ ok: false, message: 'Unauthorized to request return for this order.' });
       }
       if (!['shipped', 'completed'].includes(order.orderStatus)) {
@@ -2079,9 +2128,50 @@ export function registerPrompt4OperationsRoutes(app: Express) {
       }
 
       const rItems = await db.select().from(returnItems).where(eq(returnItems.returnId, id));
+      const rawInspected = Array.isArray(req.body?.inspectedItems) ? req.body.inspectedItems : null;
+      const inspectedByOrderItemId = new Map<string, { goodQty: number; damagedQty: number }>();
+      if (rawInspected) {
+        for (const row of rawInspected) {
+          const oiId = String(row?.orderItemId ?? '').trim();
+          if (!oiId) continue;
+          inspectedByOrderItemId.set(oiId, {
+            goodQty: Math.max(0, Math.floor(Number(row?.goodQuantity ?? row?.quantityApprovedRestock ?? 0))),
+            damagedQty: Math.max(0, Math.floor(Number(row?.damagedQuantity ?? row?.quantityDamaged ?? 0))),
+          });
+        }
+      }
+      const markRefundCompleted = Boolean(req.body?.markRefundCompleted);
       const nowIso = new Date().toISOString();
+      const updatedRItemsForCommission: Array<{
+        orderItemId: string;
+        quantityRequested: number;
+        quantityApprovedRestock?: number;
+        quantityDamaged?: number;
+      }> = [];
 
       await db.transaction(async (tx) => {
+        const ordRows = await tx
+          .select({ id: orders.id, totalAmount: orders.totalAmount })
+          .from(orders)
+          .where(eq(orders.id, ret.orderId))
+          .limit(1);
+        const ordItemRows = await tx
+          .select({ id: orderItems.id, quantity: orderItems.quantity })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, ret.orderId));
+        const totalOrderedQty = ordItemRows.reduce((s, it) => s + Number(it.quantity || 0), 0);
+        const totalReturnedApprovedQty = rItems.reduce((s, item) => {
+          const spec = inspectedByOrderItemId.get(item.orderItemId);
+          if (spec) return s + Math.min(item.quantityRequested, spec.goodQty + spec.damagedQty);
+          return s + (nextStatus === 'approved_restock' || nextStatus === 'approved_damaged' ? item.quantityRequested : 0);
+        }, 0);
+        const isPartialReturn = totalReturnedApprovedQty > 0 && totalReturnedApprovedQty < totalOrderedQty;
+        const resolvedRefundStatus = markRefundCompleted
+          ? isPartialReturn
+            ? 'partial_refund'
+            : 'refund_completed'
+          : 'refund_pending';
+
         await tx
           .update(returns)
           .set({
@@ -2090,63 +2180,127 @@ export function registerPrompt4OperationsRoutes(app: Express) {
             inspectedByUserId: actor.id,
             refundPrepStatus:
               nextStatus === 'approved_restock' || nextStatus === 'approved_damaged'
-                ? 'pending_finance'
+                ? markRefundCompleted
+                  ? 'refunded'
+                  : 'pending_finance'
                 : ret.refundPrepStatus,
             updatedAt: nowIso,
           })
           .where(eq(returns.id, id));
 
-        if (nextStatus === 'approved_restock') {
+        if (nextStatus === 'approved_restock' || nextStatus === 'approved_damaged') {
+          const retOwner = await getWarehouseOwnerMeta(tx, ret.warehouseId);
           for (const item of rItems) {
-            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-              productId: item.productId,
-              variantId: item.variantId,
-              warehouseId: ret.warehouseId,
-              availableDelta: item.quantityRequested,
-            });
-            const retOwner = await getWarehouseOwnerMeta(tx, ret.warehouseId);
-            await tx.insert(inventoryMovements).values({
-              id: crypto.randomUUID(),
-              productId: item.productId,
-              variantId: item.variantId,
-              warehouseId: ret.warehouseId,
-              movementType: 'customer_return',
-              quantityDelta: item.quantityRequested,
-              quantityBefore: beforeAvailable,
-              quantityAfter: afterAvailable,
-              referenceType: 'return',
-              referenceId: ret.id,
-              stockOwnerType: retOwner.stockOwnerType,
-              stockOwnerPartnerId: retOwner.stockOwnerPartnerId,
-              reason: `Verified restock from return ${ret.returnNumber}`,
-              actorUserId: actor.id,
-            });
+            const spec = inspectedByOrderItemId.get(item.orderItemId);
+            const goodQty = spec
+              ? Math.min(item.quantityRequested, spec.goodQty)
+              : nextStatus === 'approved_restock'
+                ? item.quantityRequested
+                : 0;
+            const damagedQty = spec
+              ? Math.min(item.quantityRequested - goodQty, spec.damagedQty)
+              : nextStatus === 'approved_damaged'
+                ? item.quantityRequested
+                : 0;
+
+            if (goodQty > 0) {
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ret.warehouseId,
+                availableDelta: goodQty,
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ret.warehouseId,
+                movementType: 'customer_return',
+                quantityDelta: goodQty,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'return',
+                referenceId: ret.id,
+                stockOwnerType: retOwner.stockOwnerType,
+                stockOwnerPartnerId: retOwner.stockOwnerPartnerId,
+                reason: `Verified restock from return ${ret.returnNumber}`,
+                actorUserId: actor.id,
+              });
+            }
+
+            if (damagedQty > 0) {
+              const variantKey = item.variantId || '__BASE__';
+              const existingExt = await tx
+                .select({ id: hubStockExtensions.id })
+                .from(hubStockExtensions)
+                .where(
+                  and(
+                    eq(hubStockExtensions.warehouseId, ret.warehouseId),
+                    eq(hubStockExtensions.productId, item.productId),
+                    eq(hubStockExtensions.variantKey, variantKey)
+                  )
+                )
+                .limit(1);
+              if (existingExt.length > 0) {
+                await tx
+                  .update(hubStockExtensions)
+                  .set({
+                    quantityUnsellable: sql`${hubStockExtensions.quantityUnsellable} + ${damagedQty}`,
+                    updatedByUserId: actor.id,
+                    updatedAt: nowIso,
+                  })
+                  .where(eq(hubStockExtensions.id, existingExt[0].id));
+              } else {
+                await tx.insert(hubStockExtensions).values({
+                  id: crypto.randomUUID(),
+                  warehouseId: ret.warehouseId,
+                  productId: item.productId,
+                  variantId: item.variantId,
+                  variantKey,
+                  quantityUnsellable: damagedQty,
+                  updatedByUserId: actor.id,
+                });
+              }
+            }
+
             await tx
               .update(returnItems)
               .set({
-                quantityApprovedRestock: item.quantityRequested,
-                conditionStatus: 'good_restocked',
+                quantityApprovedRestock: goodQty,
+                quantityDamaged: damagedQty,
+                conditionStatus:
+                  goodQty > 0 && damagedQty > 0
+                    ? 'partial_restock_damaged'
+                    : goodQty > 0
+                      ? 'good_restocked'
+                      : 'damaged_not_restocked',
               })
               .where(eq(returnItems.id, item.id));
+
+            updatedRItemsForCommission.push({
+              orderItemId: item.orderItemId,
+              quantityRequested: item.quantityRequested,
+              quantityApprovedRestock: goodQty,
+              quantityDamaged: damagedQty,
+            });
           }
+
           await tx
             .update(orders)
-            .set({ orderStatus: 'returned', updatedAt: nowIso })
+            .set({
+              orderStatus: 'returned',
+              refundStatus: resolvedRefundStatus,
+              refundedAt: markRefundCompleted ? nowIso : undefined,
+              updatedAt: nowIso,
+            })
             .where(eq(orders.id, ret.orderId));
-        } else if (nextStatus === 'approved_damaged') {
-          for (const item of rItems) {
+
+          if (markRefundCompleted && !isPartialReturn && ordRows.length > 0) {
             await tx
-              .update(returnItems)
-              .set({
-                quantityDamaged: item.quantityRequested,
-                conditionStatus: 'damaged_not_restocked',
-              })
-              .where(eq(returnItems.id, item.id));
+              .update(payments)
+              .set({ paymentStatus: 'refunded' })
+              .where(eq(payments.orderId, ret.orderId));
           }
-          await tx
-            .update(orders)
-            .set({ orderStatus: 'returned', updatedAt: nowIso })
-            .where(eq(orders.id, ret.orderId));
         }
       });
 
@@ -2161,7 +2315,7 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           db,
           ret.orderId,
           ret.id,
-          rItems,
+          updatedRItemsForCommission.length > 0 ? updatedRItemsForCommission : rItems,
           actor.id,
           `Retur ${ret.returnNumber} disetujui (${nextStatus})`
         ).catch(() => undefined);

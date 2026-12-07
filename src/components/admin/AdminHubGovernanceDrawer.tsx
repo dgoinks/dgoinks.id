@@ -32,12 +32,18 @@ export function AdminHubGovernanceDrawer({
 
   // Config & Flags
   const [pickupEnabled, setPickupEnabled] = useState(true);
+  const [deliveryEnabled, setDeliveryEnabled] = useState(true);
   const [dropshipEnabled, setDropshipEnabled] = useState(true);
   const [posEnabled, setPosEnabled] = useState(true);
   const [resellerStockSaleEnabled, setResellerStockSaleEnabled] = useState(true);
   const [cashPaymentEnabled, setCashPaymentEnabled] = useState(false);
   const [trainingCenterEnabled, setTrainingCenterEnabled] = useState(false);
   const [isPublicListed, setIsPublicListed] = useState(true);
+  const [deliveryCoverageAreasText, setDeliveryCoverageAreasText] = useState('');
+  const [deliveryTariffMode, setDeliveryTariffMode] = useState<'unconfigured' | 'free' | 'flat'>('unconfigured');
+  const [deliveryFlatFeeAmount, setDeliveryFlatFeeAmount] = useState('');
+  const [maxDailyOrders, setMaxDailyOrders] = useState('');
+  const [maxStockCapacityUnits, setMaxStockCapacityUnits] = useState('');
   const [streetAddress, setStreetAddress] = useState('');
   const [serviceArea, setServiceArea] = useState('');
   const [operatingHours, setOperatingHours] = useState('');
@@ -61,12 +67,32 @@ export function AdminHubGovernanceDrawer({
       const hp = json.hubProfile ?? {};
       const pp = json.partner ?? {};
       setPickupEnabled(Boolean(hp.pickupEnabled));
+      setDeliveryEnabled(hp.deliveryEnabled !== false);
       setDropshipEnabled(Boolean(hp.dropshipEnabled));
       setPosEnabled(Boolean(hp.posEnabled));
       setResellerStockSaleEnabled(Boolean(hp.resellerStockSaleEnabled));
       setCashPaymentEnabled(Boolean(hp.cashPaymentEnabled));
       setTrainingCenterEnabled(Boolean(hp.trainingCenterEnabled));
       setIsPublicListed(Boolean(pp.isPublicListed));
+      const coverageList = Array.isArray(hp.deliveryCoverageAreas) ? hp.deliveryCoverageAreas : [];
+      setDeliveryCoverageAreasText(coverageList.join(', '));
+      const tMode = String(hp.deliveryTariffMode ?? 'unconfigured').toLowerCase();
+      setDeliveryTariffMode(
+        tMode === 'free' || tMode === 'flat' ? tMode : 'unconfigured'
+      );
+      setDeliveryFlatFeeAmount(
+        hp.deliveryFlatFeeAmount !== null && hp.deliveryFlatFeeAmount !== undefined
+          ? String(hp.deliveryFlatFeeAmount)
+          : ''
+      );
+      setMaxDailyOrders(
+        hp.maxDailyOrders !== null && hp.maxDailyOrders !== undefined ? String(hp.maxDailyOrders) : ''
+      );
+      setMaxStockCapacityUnits(
+        hp.maxStockCapacityUnits !== null && hp.maxStockCapacityUnits !== undefined
+          ? String(hp.maxStockCapacityUnits)
+          : ''
+      );
       setStreetAddress(hp.streetAddress || pp.publicAddress || '');
       setServiceArea(hp.serviceArea || pp.cityProvince || '');
       setOperatingHours(pp.operatingHours || '');
@@ -124,12 +150,29 @@ export function AdminHubGovernanceDrawer({
           credentials: 'same-origin',
           body: JSON.stringify({
             pickupEnabled,
+            deliveryEnabled,
             dropshipEnabled,
             posEnabled,
             resellerStockSaleEnabled,
             cashPaymentEnabled,
             trainingCenterEnabled,
             isPublicListed,
+            deliveryCoverageAreas: deliveryCoverageAreasText
+              .split(/[,;\n]+/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+            deliveryTariffMode,
+            deliveryFlatFeeAmount:
+              deliveryTariffMode === 'flat'
+                ? deliveryFlatFeeAmount === ''
+                  ? null
+                  : Number(deliveryFlatFeeAmount)
+                : deliveryTariffMode === 'free'
+                  ? 0
+                  : null,
+            maxDailyOrders: maxDailyOrders.trim() === '' ? null : Number(maxDailyOrders),
+            maxStockCapacityUnits:
+              maxStockCapacityUnits.trim() === '' ? null : Number(maxStockCapacityUnits),
             streetAddress,
             serviceArea,
             operatingHours,
@@ -272,6 +315,7 @@ export function AdminHubGovernanceDrawer({
                 <div className="grid gap-2 sm:grid-cols-2">
                   {[
                     ['pickupEnabled', 'Pickup Point Aktif', pickupEnabled, setPickupEnabled],
+                    ['deliveryEnabled', 'Pengiriman Hub Aktif', deliveryEnabled, setDeliveryEnabled],
                     ['dropshipEnabled', 'Layanan Dropship Reseller', dropshipEnabled, setDropshipEnabled],
                     ['posEnabled', 'POS / Penjualan Langsung Hub', posEnabled, setPosEnabled],
                     ['resellerStockSaleEnabled', 'Penjualan Stok ke Reseller', resellerStockSaleEnabled, setResellerStockSaleEnabled],
@@ -292,6 +336,76 @@ export function AdminHubGovernanceDrawer({
                       <span className="font-medium text-[#171A18]">{String(label)}</span>
                     </label>
                   ))}
+                </div>
+
+                {/* Delivery Tariff, Coverage & Capacity Governance */}
+                <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-3 space-y-3">
+                  <p className="font-semibold text-[#174B3D]">
+                    Aturan Pengiriman Hub, Cakupan Area & Kapasitas Operasional
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-[#171A18]">
+                        Area Cakupan Pengiriman (pisahkan koma)
+                      </label>
+                      <input
+                        type="text"
+                        value={deliveryCoverageAreasText}
+                        onChange={(e) => setDeliveryCoverageAreasText(e.target.value)}
+                        placeholder="Jakarta Selatan, Depok, Bekasi"
+                        className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#171A18]">Mode Tarif Pengiriman</label>
+                      <select
+                        value={deliveryTariffMode}
+                        onChange={(e) =>
+                          setDeliveryTariffMode(e.target.value as 'unconfigured' | 'free' | 'flat')
+                        }
+                        aria-label="Mode tarif pengiriman Hub"
+                        className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      >
+                        <option value="unconfigured">Belum Dikonfigurasi Admin (Blokir Delivery)</option>
+                        <option value="free">Gratis Ongkir dari Hub (Rp 0)</option>
+                        <option value="flat">Tarif Flat per Pesanan</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#171A18]">Nominal Tarif Flat (IDR)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        disabled={deliveryTariffMode !== 'flat'}
+                        value={deliveryTariffMode === 'free' ? '0' : deliveryFlatFeeAmount}
+                        onChange={(e) => setDeliveryFlatFeeAmount(e.target.value)}
+                        placeholder={deliveryTariffMode === 'flat' ? '15000' : 'Khusus mode tarif flat'}
+                        className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 tabular-nums disabled:bg-[#F1F3F2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#171A18]">Batas Order Harian Hub (Opsional)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={maxDailyOrders}
+                        onChange={(e) => setMaxDailyOrders(e.target.value)}
+                        placeholder="Kosongkan jika tanpa batas"
+                        className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#171A18]">Kapasitas Maks. Stok Unit (Opsional)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={maxStockCapacityUnits}
+                        onChange={(e) => setMaxStockCapacityUnits(e.target.value)}
+                        placeholder="Kosongkan jika tanpa batas"
+                        className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 tabular-nums"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2 pt-2">
@@ -399,27 +513,58 @@ export function AdminHubGovernanceDrawer({
               </Button>
             </form>
 
-            {/* 3. Warehouse Inventory Snapshot */}
+            {/* 3. Warehouse Inventory & Central Supply Comparison */}
             <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4 space-y-2 text-xs">
               <p className="font-display text-sm font-bold text-[#171A18]">
-                Stok Mini Warehouse ({data?.warehouse?.code || '-'})
+                Perbandingan Stok Gudang Pusat vs Mini Warehouse Hub ({data?.warehouse?.code || '-'})
               </p>
-              {!data?.inventory?.length ? (
-                <p className="text-[#68716B]">Belum ada saldo stok di gudang Hub ini.</p>
+              {!data?.inventory?.length && !data?.centralInventory?.length ? (
+                <p className="text-[#68716B]">Belum ada saldo stok di gudang Pusat maupun Hub ini.</p>
               ) : (
-                <div className="space-y-1 tabular-nums">
-                  {data.inventory.map((inv: any) => (
-                    <div
-                      key={`${inv.productId}-${inv.variantKey}`}
-                      className="flex justify-between rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 py-1.5"
-                    >
-                      <span className="font-medium text-[#171A18]">{inv.productName}</span>
-                      <span className="font-mono text-[#174B3D]">
-                        Tersedia: {inv.quantityAvailable} · Cad: {inv.quantityReserved} · Rusak:{' '}
-                        {inv.quantityUnsellable}
-                      </span>
-                    </div>
-                  ))}
+                <div className="overflow-x-auto rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF]">
+                  <table className="w-full text-left text-xs tabular-nums">
+                    <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Produk</th>
+                        <th className="px-3 py-2 text-right font-semibold">Pusat (Tersedia)</th>
+                        <th className="px-3 py-2 text-right font-semibold">Hub Tersedia</th>
+                        <th className="px-3 py-2 text-right font-semibold">Cadangan / Rusak</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E7EBE8]">
+                      {(data?.centralInventory?.length ? data.centralInventory : data?.inventory ?? []).map(
+                        (row: any) => {
+                          const hubMatch = (data?.inventory ?? []).find(
+                            (h: any) =>
+                              h.productId === row.productId &&
+                              String(h.variantKey ?? 'default') === String(row.variantKey ?? 'default')
+                          );
+                          const centralMatch = (data?.centralInventory ?? []).find(
+                            (c: any) =>
+                              c.productId === row.productId &&
+                              String(c.variantKey ?? 'default') === String(row.variantKey ?? 'default')
+                          );
+                          return (
+                            <tr key={`${row.productId}-${row.variantKey}`}>
+                              <td className="px-3 py-2 font-medium text-[#171A18]">
+                                {row.productName}
+                                {row.variantName ? ` · ${row.variantName}` : ''}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-[#171A18]">
+                                {centralMatch?.quantityAvailable ?? 0}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-semibold text-[#174B3D]">
+                                {hubMatch?.quantityAvailable ?? 0}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-[#68716B]">
+                                {hubMatch?.quantityReserved ?? 0} / {hubMatch?.quantityUnsellable ?? 0}
+                              </td>
+                            </tr>
+                          );
+                        }
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>

@@ -133,7 +133,7 @@ export function PartnershipPage({
     message: string;
   } | null>(null);
 
-  // Non-reseller institutional/Hub/Distributor form state
+  // Non-reseller institutional/Supplier form state
   const [form, setForm] = useState<Prompt3PartnerApplicationInput>({
     applicantName: authUser?.fullName ?? '',
     applicantMemberId: authUser?.memberId ?? '',
@@ -1368,8 +1368,8 @@ export function PartnershipPage({
               </p>
               <p className="mt-0.5 leading-relaxed">
                 {bi(
-                  'Untuk pengajuan DGOINKS Hub, Distributor Wilayah, atau Mitra Strategis Institusional, gunakan pilihan kartu kategori dan formulir kemitraan non-reseller di bawah ini.',
-                  'For DGOINKS Hub, Regional Distributor, or Strategic Partner applications, use the tier cards and form below.'
+                  'Untuk pengajuan DGOINKS Hub gunakan formulir khusus di bawah, dan untuk pengajuan Supplier gunakan formulir kemitraan Supplier.',
+                  'For DGOINKS Hub applications use the dedicated Hub section below, and for Supplier applications use the Supplier partnership form.'
                 )}
               </p>
             </div>
@@ -1669,24 +1669,24 @@ export function PartnershipPage({
           </Card>
         </section>
 
-        {/* Non-Reseller Partnership Form (Distributor / Strategic) */}
+        {/* Non-Reseller Partnership Form (Supplier) */}
         <div ref={formRef} className="scroll-mt-24">
           <Card padding="lg">
             <div className="grid gap-8 lg:grid-cols-12">
               <div className="lg:col-span-5 space-y-4">
                 <p className="text-sm font-semibold text-[#28643B]">
-                  {bi('Formulir Kemitraan Distributor / Strategis', 'Distributor / Strategic Form')}
+                  {bi('Formulir Kemitraan Supplier', 'Supplier Partnership Form')}
                 </p>
                 <h2 className="font-display text-2xl font-bold text-[#17211B]">
-                  {bi('Ajukan Distributor atau Mitra Strategis', 'Apply for Distributor or Strategic Partner')}
+                  {bi('Ajukan Kemitraan Supplier Resmi', 'Apply as an Official Supplier')}
                 </h2>
                 <div className="rounded-[14px] bg-[#FAFFF4] border border-[#DCE8D0] p-4 text-xs leading-relaxed text-[#5A695E]">
                   <div className="flex items-start gap-2.5">
                     <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#28643B]" aria-hidden="true" />
                     <span>
                       {bi(
-                        'Untuk mendaftar sebagai Reseller, gunakan bagian Paket Reseller di atas agar paket starter dan inventaris Own Stock Anda tertaut otomatis.',
-                        'For Reseller registration, use the Reseller Package flow above.'
+                        'Supplier memasok bahan dan produk kepada perusahaan pusat PT AINK JAYA SEJAHTERA. Untuk Reseller gunakan Paket Reseller di atas, dan untuk Hub gunakan formulir DGOINKS Hub.',
+                        'Suppliers supply the central company PT AINK JAYA SEJAHTERA. Use the sections above for Reseller or DGOINKS Hub.'
                       )}
                     </span>
                   </div>
@@ -1717,7 +1717,7 @@ export function PartnershipPage({
                 <div className="grid gap-4 sm:grid-cols-2">
                   <TextField
                     id="partner-company-name"
-                    label={bi('Nama Perusahaan / Hub / Distributor', 'Company / Hub Name')}
+                    label={bi('Nama Perusahaan / Usaha Supplier', 'Company / Supplier Name')}
                     value={form.companyOrStoreName}
                     onChange={(e) => setForm({ ...form, companyOrStoreName: e.target.value })}
                     error={errors.companyOrStoreName}
@@ -1725,7 +1725,7 @@ export function PartnershipPage({
                   <SelectField
                     id="partner-tier"
                     label={bi('Kategori Kemitraan', 'Partnership Category')}
-                    placeholder={bi('Pilih DGOINKS Hub / Distributor / Strategis...', 'Select tier...')}
+                    placeholder={bi('Pilih kategori Supplier...', 'Select Supplier tier...')}
                     options={nonResellerTierOptions}
                     value={form.partnershipTier}
                     onChange={(e) =>

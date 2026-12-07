@@ -565,12 +565,18 @@ export function HubPosPanel({
   const [buyerMemberId, setBuyerMemberId] = useState('');
   const [skuSearch, setSkuSearch] = useState('');
   const [cart, setCart] = useState<Array<{ productId: string; variantId: string | null; name: string; sku: string; qty: number; unitPrice: number }>>([]);
-  const [paymentMethod, setPaymentMethod] = useState(cashPaymentEnabled ? 'cash' : 'qris');
+  const [paymentMethod, setPaymentMethod] = useState(cashPaymentEnabled ? 'cash' : 'qris_manual');
   const [cashReceived, setCashReceived] = useState('');
   const [notes, setNotes] = useState('');
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!cashPaymentEnabled && paymentMethod === 'cash') {
+      setPaymentMethod('qris_manual');
+    }
+  }, [cashPaymentEnabled, paymentMethod]);
 
   const loadCatalog = useCallback(async () => {
     const res = await apiFetch('/api/hub/catalog', { credentials: 'same-origin' });
@@ -601,17 +607,18 @@ export function HubPosPanel({
       credentials: 'same-origin',
     });
     const json = await res.json();
-    if (!res.ok || !json.found) {
+    if (!res.ok || !json.buyer) {
       setFeedback({ type: 'error', message: json.message ?? 'Member tidak ditemukan.' });
       return;
     }
     const b = json.buyer;
-    setBuyerName(b.businessName || b.fullName);
+    const resolvedType = (b.suggestedBuyerType ?? b.buyerType ?? 'registered_customer') as HubPosBuyerType;
+    setBuyerName(b.partnerProfile?.businessName || b.businessName || b.fullName);
     setBuyerPhone(b.phoneWhatsapp || '');
     setBuyerMemberId(b.memberId);
-    setBuyerType(b.buyerType);
-    if (b.buyerType === 'reseller') setFulfillmentKind('reseller_stock_purchase');
-    setFeedback({ type: 'success', message: `Member ditemukan: ${b.memberId} (${b.fullName})` });
+    setBuyerType(resolvedType);
+    setFulfillmentKind(resolvedType === 'reseller' ? 'reseller_stock_purchase' : 'direct_sale');
+    setFeedback({ type: 'success', message: `Member ditemukan: ${b.memberId} (${b.fullName} · ${resolvedType})` });
   };
 
   const handleAddProduct = (prod: any) => {
@@ -652,6 +659,7 @@ export function HubPosPanel({
     setSubmitting(true);
     setFeedback(null);
     try {
+      const cashVal = paymentMethod === 'cash' ? Number(cashReceived || totalAmount) : null;
       const res = await apiFetch('/api/hub/pos/transactions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -663,7 +671,8 @@ export function HubPosPanel({
           buyerMemberId: buyerMemberId.trim() || null,
           fulfillmentKind,
           paymentMethod,
-          cashReceivedAmount: paymentMethod === 'cash' ? Number(cashReceived || totalAmount) : null,
+          cashAmountReceived: cashVal,
+          cashReceivedAmount: cashVal,
           notes: notes.trim() || null,
           items: cart.map((c) => ({ productId: c.productId, variantId: c.variantId, quantity: c.qty, unitPrice: c.unitPrice })),
         }),
@@ -857,7 +866,7 @@ export function HubPosPanel({
                 className="mt-1 h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2"
               >
                 {cashPaymentEnabled ? <option value="cash">Tunai (Cash di Hub)</option> : null}
-                <option value="qris">QRIS Resmi</option>
+                <option value="qris_manual">QRIS Resmi</option>
                 <option value="bank_transfer">Transfer Bank</option>
               </select>
             </div>
@@ -989,54 +998,244 @@ export function HubTransactionsPanel() {
   );
 }
 
-export function HubShippingPanel() {
-  const [items, setItems] = useState<any[]>([]);
+export function HubDeliveryOrdersPanel({
+  deliveryEnabled,
+  dropshipEnabled,
+  onRefreshDashboard,
+}: {
+  deliveryEnabled: boolean;
+  dropshipEnabled: boolean;
+  onRefreshDashboard: () => Promise<void>;
+}) {
+  const [shippingOrders, setShippingOrders] = useState<any[]>([]);
+  const [dropshipOrders, setDropshipOrders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [courierDraft, setCourierDraft] = useState<Record<string, string>>({});
+  const [resiDraft, setResiDraft] = useState<Record<string, string>>({});
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [shipRes, dsRes] = await Promise.all([
+        apiFetch('/api/hub/shipping', { credentials: 'same-origin' }),
+        dropshipEnabled
+          ? apiFetch('/api/hub/dropship-orders', { credentials: 'same-origin' })
+          : Promise.resolve(null),
+      ]);
+      const shipJson = await shipRes.json();
+      setShippingOrders(Array.isArray(shipJson.items) ? shipJson.items : []);
+      if (dsRes) {
+        const dsJson = await dsRes.json();
+        setDropshipOrders(Array.isArray(dsJson.items) ? dsJson.items : []);
+      } else {
+        setDropshipOrders([]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [dropshipEnabled]);
 
   useEffect(() => {
-    let active = true;
-    apiFetch('/api/hub/shipping', { credentials: 'same-origin' })
-      .then((r) => r.json())
-      .then((d) => {
-        if (active) setItems(Array.isArray(d.items) ? d.items : []);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    loadData();
+  }, [loadData]);
+
+  const handleOrderStatus = async (orderId: string, status: string) => {
+    setFeedback(null);
+    const res = await apiFetch(`/api/hub/orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        status,
+        courierName: courierDraft[orderId] || undefined,
+        trackingNumber: resiDraft[orderId] || undefined,
+      }),
+    });
+    const json = await res.json();
+    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Pengiriman Hub diperbarui.' });
+    if (res.ok) {
+      await loadData();
+      await onRefreshDashboard();
+    }
+  };
+
+  const handleDropshipStatus = async (orderId: string, status: string) => {
+    setFeedback(null);
+    const res = await apiFetch(`/api/hub/dropship-orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        status,
+        courierName: courierDraft[orderId] || undefined,
+        trackingNumber: resiDraft[orderId] || undefined,
+      }),
+    });
+    const json = await res.json();
+    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Status Dropship diperbarui.' });
+    if (res.ok) {
+      await loadData();
+      await onRefreshDashboard();
+    }
+  };
+
+  const dsIds = new Set(dropshipOrders.map((d) => d.id));
+  const directDeliveries = shippingOrders.filter((s) => !dsIds.has(s.orderId) && !s.isDropship);
 
   return (
-    <Card padding="lg">
-      <h3 className="font-display text-lg font-bold text-[#171A18]">Pengiriman & Pelacakan Resi Hub</h3>
-      {loading ? (
-        <p className="mt-3 text-xs text-[#68716B]">Memuat pengiriman Hub...</p>
-      ) : items.length === 0 ? (
-        <p className="mt-3 text-xs text-[#68716B]">Belum ada pengiriman non-pickup pada Hub ini.</p>
-      ) : (
-        <div className="mt-4 space-y-2.5 text-xs">
-          {items.map((s) => (
-            <div key={s.orderId} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 flex flex-wrap justify-between gap-2">
-              <div>
-                <p className="font-mono font-bold text-[#171A18]">{s.orderNumber}</p>
-                <p className="text-[#68716B]">
-                  Penerima: {s.recipientName || '-'} · {s.isDropship ? 'Dropship Hub' : 'Reguler'}
-                </p>
-              </div>
-              <div className="text-right">
-                <StatusBadge tone={s.orderStatus === 'completed' ? 'success' : 'info'} label={s.orderStatus} />
-                {s.fulfillments?.[0]?.trackingNumber ? (
-                  <p className="mt-1 font-mono text-[11px] text-[#174B3D]">
-                    {s.fulfillments[0].courierName || 'Kurir'} · {s.fulfillments[0].trackingNumber}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          ))}
+    <div className="space-y-6">
+      {feedback ? (
+        <div
+          className={`rounded-[12px] border px-4 py-3 text-xs ${
+            feedback.type === 'success'
+              ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+              : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+          }`}
+        >
+          {feedback.message}
         </div>
-      )}
-    </Card>
+      ) : null}
+
+      <Card padding="lg">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7EBE8] pb-4">
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#171A18] flex items-center gap-2">
+              <Truck className="h-5 w-5 text-[#174B3D]" aria-hidden="true" />
+              <span>Manajemen Pengiriman & Resi DGOINKS Hub</span>
+            </h3>
+            <p className="mt-0.5 text-xs text-[#68716B]">
+              Pengemasan, input kurir/nomor resi, dan penyelesaian pengantaran pesanan Guest & Member dari Hub ini.
+            </p>
+          </div>
+          <StatusBadge
+            tone={deliveryEnabled ? 'success' : 'warning'}
+            label={deliveryEnabled ? 'Layanan Delivery Aktif' : 'Delivery Dinonaktifkan Admin'}
+          />
+        </div>
+
+        {loading ? (
+          <p className="mt-4 text-xs text-[#68716B]">Memuat antrean pengiriman Hub...</p>
+        ) : directDeliveries.length === 0 ? (
+          <p className="mt-4 text-xs text-[#68716B]">Belum ada pesanan pengiriman reguler pada Hub ini.</p>
+        ) : (
+          <div className="mt-4 space-y-3 text-xs">
+            {directDeliveries.map((s) => {
+              const latestFul = s.fulfillments?.[0];
+              return (
+                <div key={s.orderId} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-[#171A18]">{s.orderNumber}</span> ·{' '}
+                      <span className="text-[#68716B]">Penerima: {s.recipientName || '-'}</span>
+                    </div>
+                    <StatusBadge
+                      tone={s.orderStatus === 'completed' ? 'success' : s.orderStatus === 'cancelled' ? 'error' : 'info'}
+                      label={`${s.orderStatus}${latestFul?.trackingNumber ? ` · ${latestFul.courierName || 'Kurir'} ${latestFul.trackingNumber}` : ''}`}
+                    />
+                  </div>
+                  {s.orderStatus !== 'completed' && s.orderStatus !== 'cancelled' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Nama Kurir"
+                        value={courierDraft[s.orderId] ?? latestFul?.courierName ?? ''}
+                        onChange={(e) => setCourierDraft((p) => ({ ...p, [s.orderId]: e.target.value }))}
+                        className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                      <input
+                        type="text"
+                        placeholder="No. Resi"
+                        value={resiDraft[s.orderId] ?? latestFul?.trackingNumber ?? ''}
+                        onChange={(e) => setResiDraft((p) => ({ ...p, [s.orderId]: e.target.value }))}
+                        className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                      <Button type="button" variant="outline" size="sm" onClick={() => handleOrderStatus(s.orderId, 'packed')}>
+                        Kemas
+                      </Button>
+                      <Button type="button" variant="primary" size="sm" onClick={() => handleOrderStatus(s.orderId, 'shipped')}>
+                        Kirim
+                      </Button>
+                      {s.orderStatus === 'shipped' ? (
+                        <Button type="button" variant="primary" size="sm" onClick={() => handleOrderStatus(s.orderId, 'completed')}>
+                          Selesai Terkirim
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      {dropshipEnabled && dropshipOrders.length > 0 ? (
+        <Card padding="lg">
+          <h4 className="font-display text-base font-bold text-[#171A18]">
+            Pesanan Dropship Reseller (Tanpa Margin Pribadi Reseller)
+          </h4>
+          <div className="mt-4 space-y-3 text-xs">
+            {dropshipOrders.map((o) => {
+              const ds = o.dropshipStatus || 'NEW_ORDER';
+              const paid = o.payment?.paymentStatus === 'paid';
+              return (
+                <div key={o.id} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-[#171A18]">{o.orderNumber}</span> ·{' '}
+                      <span className="text-[#68716B]">
+                        Penerima: {o.shippingSnapshot?.recipientName || o.guestName || '-'} ({o.shippingSnapshot?.city || '-'})
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <StatusBadge tone={paid ? 'success' : 'warning'} label={paid ? 'PAID' : `BAYAR: ${o.payment?.paymentStatus ?? 'unpaid'}`} />
+                      <StatusBadge tone={ds === 'DELIVERED' ? 'success' : ds === 'CANCELLED' ? 'error' : 'info'} label={ds} />
+                    </div>
+                  </div>
+                  {!['DELIVERED', 'CANCELLED'].includes(ds) ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Kurir"
+                        value={courierDraft[o.id] ?? ''}
+                        onChange={(e) => setCourierDraft((p) => ({ ...p, [o.id]: e.target.value }))}
+                        className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                      <input
+                        type="text"
+                        placeholder="No. Resi"
+                        value={resiDraft[o.id] ?? ''}
+                        onChange={(e) => setResiDraft((p) => ({ ...p, [o.id]: e.target.value }))}
+                        className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                      {['NEW_ORDER', 'RESERVED'].includes(ds) ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => handleDropshipStatus(o.id, 'PROCESSING')}>
+                          Proses
+                        </Button>
+                      ) : null}
+                      {['READY_TO_SHIP', 'PACKING', 'PROCESSING'].includes(ds) ? (
+                        <Button type="button" variant="primary" size="sm" onClick={() => handleDropshipStatus(o.id, 'SHIPPED')}>
+                          Kirim (SHIPPED)
+                        </Button>
+                      ) : null}
+                      {ds === 'SHIPPED' ? (
+                        <Button type="button" variant="primary" size="sm" onClick={() => handleDropshipStatus(o.id, 'DELIVERED')}>
+                          Selesai Terkirim
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      ) : null}
+    </div>
   );
+}
+
+export function HubShippingPanel() {
+  return <HubDeliveryOrdersPanel deliveryEnabled={true} dropshipEnabled={true} onRefreshDashboard={async () => {}} />;
 }
