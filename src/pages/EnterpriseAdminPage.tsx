@@ -34,6 +34,7 @@ import { AdminActivityLogsView } from '../components/admin/AdminActivityLogsView
 import { AdminBiAnalyticsView } from '../components/admin/AdminBiAnalyticsView';
 import { AdminCommunicationCenterView } from '../components/admin/AdminCommunicationCenterView';
 import { AdminGovernanceSystemView } from '../components/admin/AdminGovernanceSystemView';
+import { AdminHubPackageSettingsView } from '../components/admin/AdminHubPackageSettingsView';
 import { AdminOrdersView } from '../components/admin/AdminOrdersView';
 import { AdminOverviewView } from '../components/admin/AdminOverviewView';
 import { AdminPartnersNetworkView } from '../components/admin/AdminPartnersNetworkView';
@@ -102,6 +103,7 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   hubs: Store,
   resellers: ClipboardCheck,
   reseller_packages: Package,
+  hub_package_settings: Store,
   suppliers: Building2,
   products: Package,
   categories: FolderTree,
@@ -796,6 +798,14 @@ export function EnterpriseAdminPage({
               canUpdate={canDo('reseller_packages', 'update')}
               canApprove={canDo('reseller_packages', 'approve')}
               canDelete={canDo('reseller_packages', 'delete')}
+              onPublicDataChanged={onPublicDataChanged}
+            />
+          ) : null}
+
+          {currentId === 'hub_package_settings' ? (
+            <AdminHubPackageSettingsView
+              canUpdate={canDo('reseller_packages', 'update')}
+              isAuthorizedEditor={['super_admin', 'admin', 'ceo'].includes(user.roleCode)}
               onPublicDataChanged={onPublicDataChanged}
             />
           ) : null}

@@ -16,7 +16,13 @@ export const APPLICATION_STATUSES = [
   'SUBMITTED',
   'UNDER_REVIEW',
   'REVISION_REQUIRED',
+  'APPROVED_PENDING_PAYMENT',
+  'PAYMENT_VERIFIED',
+  'PRODUCT_PREPARATION',
+  'PRODUCT_DELIVERED',
+  'ACTIVE',
   'APPROVED',
+  'EXPIRED',
   'REJECTED',
   'CANCELLED',
 ] as const;
@@ -229,7 +235,8 @@ export function canCancelPartnerApplication(status: UnifiedApplicationStatus): b
     status === 'DRAFT' ||
     status === 'SUBMITTED' ||
     status === 'UNDER_REVIEW' ||
-    status === 'REVISION_REQUIRED'
+    status === 'REVISION_REQUIRED' ||
+    status === 'APPROVED_PENDING_PAYMENT'
   );
 }
 
@@ -437,7 +444,13 @@ export function formatUnifiedApplicationStatus(
       SUBMITTED: 'Submitted',
       UNDER_REVIEW: 'Under Review',
       REVISION_REQUIRED: 'Revision Required',
+      APPROVED_PENDING_PAYMENT: 'Approved — Pending Payment (Rp500.000)',
+      PAYMENT_VERIFIED: 'Payment Verified',
+      PRODUCT_PREPARATION: 'Product Preparation',
+      PRODUCT_DELIVERED: 'Product Delivered',
+      ACTIVE: 'Active',
       APPROVED: 'Approved',
+      EXPIRED: 'Expired (30 Days)',
       REJECTED: 'Rejected',
       CANCELLED: 'Cancelled',
     };
@@ -448,7 +461,13 @@ export function formatUnifiedApplicationStatus(
     SUBMITTED: 'Diajukan',
     UNDER_REVIEW: 'Sedang Ditinjau',
     REVISION_REQUIRED: 'Perlu Revisi',
+    APPROVED_PENDING_PAYMENT: 'Disetujui — Tagihan Rp500.000',
+    PAYMENT_VERIFIED: 'Pembayaran Terverifikasi',
+    PRODUCT_PREPARATION: 'Paket Produk Diproses',
+    PRODUCT_DELIVERED: 'Paket Produk Diterima / Dikirim',
+    ACTIVE: 'Aktif',
     APPROVED: 'Disetujui',
+    EXPIRED: 'Kedaluwarsa (30 Hari)',
     REJECTED: 'Ditolak',
     CANCELLED: 'Dibatalkan',
   };
@@ -457,13 +476,18 @@ export function formatUnifiedApplicationStatus(
 
 export function formatUnifiedPaymentStatus(
   status: string | null | undefined,
-  lang: 'id' | 'en' = 'id'
+  lang: 'id' | 'en' = 'id',
+  expectedAmountIdr?: number | null
 ): string {
   const s = (status ?? 'NOT_REQUIRED').toUpperCase();
+  const formattedAmt =
+    typeof expectedAmountIdr === 'number' && expectedAmountIdr > 0
+      ? `Rp${expectedAmountIdr.toLocaleString('id-ID')}`
+      : 'Rp50.000';
   if (lang === 'en') {
     const map: Record<string, string> = {
       NOT_REQUIRED: 'No Fee Required',
-      UNPAID: 'Unpaid (Rp50.000)',
+      UNPAID: `Unpaid (${formattedAmt})`,
       PENDING: 'Pending Verification',
       PAID: 'Paid & Verified',
       FAILED: 'Failed',
@@ -473,7 +497,7 @@ export function formatUnifiedPaymentStatus(
   }
   const map: Record<string, string> = {
     NOT_REQUIRED: 'Tanpa Biaya',
-    UNPAID: 'Belum Dibayar (Rp50.000)',
+    UNPAID: `Belum Dibayar (${formattedAmt})`,
     PENDING: 'Menunggu Verifikasi',
     PAID: 'Lunas & Terverifikasi',
     FAILED: 'Gagal',
@@ -534,21 +558,55 @@ export function filterAdminApplicationsBySubmenu<
     case 'pm_pending':
       return rows.filter((r) => {
         const st = getAppStatus(r);
-        return st === 'SUBMITTED' || st === 'UNDER_REVIEW' || (!r.applicationStatus && r.reviewStatus === 'pending_review');
+        return (
+          st === 'SUBMITTED' ||
+          st === 'UNDER_REVIEW' ||
+          st === 'APPROVED_PENDING_PAYMENT' ||
+          st === 'PAYMENT_VERIFIED' ||
+          st === 'PRODUCT_PREPARATION' ||
+          st === 'PRODUCT_DELIVERED' ||
+          (!r.applicationStatus && r.reviewStatus === 'pending_review')
+        );
       });
     case 'pm_revisions':
       return rows.filter((r) => getAppStatus(r) === 'REVISION_REQUIRED' || r.reviewStatus === 'revision_required');
     case 'pm_approved':
-      return rows.filter((r) => getAppStatus(r) === 'APPROVED' || r.reviewStatus === 'approved');
+      return rows.filter((r) => {
+        const st = getAppStatus(r);
+        return (
+          st === 'APPROVED' ||
+          st === 'APPROVED_PENDING_PAYMENT' ||
+          st === 'PAYMENT_VERIFIED' ||
+          st === 'PRODUCT_PREPARATION' ||
+          st === 'PRODUCT_DELIVERED' ||
+          st === 'ACTIVE' ||
+          r.reviewStatus === 'approved'
+        );
+      });
     case 'pm_rejected':
-      return rows.filter((r) => getAppStatus(r) === 'REJECTED' || r.reviewStatus === 'rejected');
+      return rows.filter((r) => {
+        const st = getAppStatus(r);
+        return st === 'REJECTED' || st === 'EXPIRED' || r.reviewStatus === 'rejected';
+      });
     case 'pm_payments':
-      return rows.filter((r) => r.partnershipTier === 'reseller' && getPayStatus(r) !== 'NOT_REQUIRED');
+      return rows.filter(
+        (r) =>
+          (r.partnershipTier === 'reseller' || r.partnershipTier === 'dgoinks_hub') &&
+          getPayStatus(r) !== 'NOT_REQUIRED'
+      );
     case 'pm_activation':
       return rows.filter((r) => {
         const appSt = getAppStatus(r);
         const actSt = getActStatus(r);
-        return appSt === 'APPROVED' || actSt === 'ACTIVE' || actSt === 'PENDING_ACTIVATION' || actSt === 'SUSPENDED' || actSt === 'REVOKED';
+        return (
+          appSt === 'APPROVED' ||
+          appSt === 'PRODUCT_DELIVERED' ||
+          appSt === 'ACTIVE' ||
+          actSt === 'ACTIVE' ||
+          actSt === 'PENDING_ACTIVATION' ||
+          actSt === 'SUSPENDED' ||
+          actSt === 'REVOKED'
+        );
       });
     default:
       return rows;

@@ -164,7 +164,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:hub_single_package_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -851,6 +851,68 @@ export async function bootstrapTursoDatabase(options?: {
         args: [id, code, name, desc, sortOrder],
       });
     }
+
+    // Idempotent additive columns for DGOINKS HUB PARTNER Rp500.000 Single Package & 10-Status Lifecycle
+    const additiveTableColumns: Array<{
+      table: string;
+      columns: Array<{ name: string; sqlType: string }>;
+    }> = [
+      {
+        table: 'partner_applications',
+        columns: [
+          { name: 'payment_due_at', sqlType: 'TEXT' },
+          { name: 'reminder_day7_sent_at', sqlType: 'TEXT' },
+          { name: 'reminder_day14_sent_at', sqlType: 'TEXT' },
+          { name: 'expired_at', sqlType: 'TEXT' },
+          { name: 'hub_package_payment_verified_at', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'reseller_packages',
+        columns: [
+          { name: 'partner_tier', sqlType: "TEXT NOT NULL DEFAULT 'reseller'" },
+          { name: 'effective_start_at', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'reseller_package_orders',
+        columns: [
+          { name: 'partner_tier_snapshot', sqlType: "TEXT DEFAULT 'reseller'" },
+          { name: 'delivery_proof_url', sqlType: 'TEXT' },
+          { name: 'delivery_proof_notes', sqlType: 'TEXT' },
+          { name: 'prepared_at', sqlType: 'TEXT' },
+          { name: 'delivered_at', sqlType: 'TEXT' },
+          { name: 'delivered_by_user_id', sqlType: 'TEXT' },
+        ],
+      },
+    ];
+
+    for (const spec of additiveTableColumns) {
+      const colRes = await client.execute(`PRAGMA table_info(${spec.table})`);
+      const existingCols = new Set(colRes.rows.map((r) => String(r.name ?? '')));
+      for (const col of spec.columns) {
+        if (!existingCols.has(col.name)) {
+          await client.execute(
+            `ALTER TABLE ${spec.table} ADD COLUMN ${col.name} ${col.sqlType}`
+          );
+        }
+      }
+    }
+
+    // Seed SINGLE DGOINKS HUB PARTNER Rp500.000 package non-destructively (no Starter/Standard/Premium variants, non-renewable)
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO reseller_packages
+            (id, code, name, description, partner_tier, is_active, is_published, is_mandatory, max_purchases_per_user, shipping_rule, is_renewable, source_warehouse_id, hpp_total_amount, package_price_amount, benefits_text, terms_text, sort_order)
+            VALUES (?, ?, ?, ?, 'dgoinks_hub', 0, 0, 1, 1, 'company_included', 0, 'wh-main-central', 500000, 500000, ?, ?, 0)`,
+      args: [
+        'pkg_dgoinks_hub_partner',
+        'DGOINKS_HUB_PARTNER',
+        'DGOINKS HUB PARTNER',
+        'Paket tunggal kemitraan DGOINKS HUB senilai Rp500.000 dengan nilai produk resmi Rp500.000 ditetapkan sepenuhnya oleh PT AINK JAYA SEJAHTERA. Tanpa biaya tambahan atau perpanjangan.',
+        'Nilai produk fisik resmi DGOINKS senilai tepat Rp500.000. Bebas biaya pendaftaran tambahan, aktivasi, dan perpanjangan bulanan/tahunan.',
+        'Komposisi produk dalam paket DGOINKS HUB PARTNER ditentukan sepenuhnya oleh Admin Perusahaan dengan total nilai harga jual resmi tepat Rp500.000. Pengadaan stok lanjutan dilakukan langsung kepada PT AINK JAYA SEJAHTERA.',
+      ],
+    });
 
     // Seed official Email & WhatsApp notification templates idempotently (preserves edits)
     for (const tpl of [...EMAIL_TEMPLATE_SPECS, ...WHATSAPP_TEMPLATE_SPECS]) {

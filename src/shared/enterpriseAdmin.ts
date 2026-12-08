@@ -318,6 +318,7 @@ export const ENTERPRISE_SIDEBAR_ITEMS: EnterpriseNavItem[] = [
   { id: 'hubs', label: 'DGOINKS Hubs', group: 'GENERAL MANAGEMENT', moduleKey: 'hubs' },
   { id: 'resellers', label: 'Resellers', group: 'GENERAL MANAGEMENT', moduleKey: 'resellers' },
   { id: 'reseller_packages', label: 'Package Management', group: 'GENERAL MANAGEMENT', moduleKey: 'reseller_packages' },
+  { id: 'hub_package_settings', label: 'Pengaturan Paket DGOINKS HUB', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'reseller_packages' },
   { id: 'suppliers', label: 'Suppliers', group: 'GENERAL MANAGEMENT', moduleKey: 'suppliers' },
   { id: 'products', label: 'Products', group: 'PRODUCT & OPERATIONS', moduleKey: 'products' },
   { id: 'categories', label: 'Categories', group: 'PRODUCT & OPERATIONS', moduleKey: 'categories' },
@@ -1058,6 +1059,7 @@ export function formatModuleLabel(
       settlements: 'Settlement & Reconciliation',
       activity_logs: 'Activity Monitoring',
       communications: 'Communication Center',
+      hub_package_settings: 'DGOINKS HUB Package Settings',
     };
     return mapEn[idOrKey] ?? fallback;
   }
@@ -1086,6 +1088,7 @@ export function formatModuleLabel(
     hubs: 'DGOINKS Hub',
     resellers: 'Reseller',
     reseller_packages: 'Manajemen Paket Reseller',
+    hub_package_settings: 'Pengaturan Paket DGOINKS HUB',
     suppliers: 'Pemasok',
     products: 'Produk',
     categories: 'Kategori Produk',
@@ -1129,6 +1132,7 @@ export function formatModuleDescription(
     hubs: 'Titik layanan Hub lokal, koordinat terverifikasi, stok, dan jaringan reseller.',
     resellers: 'Direktori reseller resmi, verifikasi kontak, dan riwayat pesanan.',
     reseller_packages: 'Pengaturan paket reseller berbasis HPP, komposisi SKU fisik, verifikasi pembayaran, dan pengiriman paket.',
+    hub_package_settings: 'Pengaturan komposisi produk paket tunggal DGOINKS HUB PARTNER senilai tepat Rp500.000 oleh Administrator.',
     suppliers: 'Akun pemasok bahan baku alami dan barang jadi yang terverifikasi.',
     products: 'SKU katalog, varian, harga bertingkat, deskripsi, dan status publikasi.',
     categories: 'Taksonomi produk dan pengelompokan kategori katalog.',

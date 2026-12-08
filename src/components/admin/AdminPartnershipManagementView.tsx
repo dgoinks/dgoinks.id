@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   CreditCard,
   ExternalLink,
   FileClock,
@@ -11,11 +12,16 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Truck,
   Wallet,
   X,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  DGOINKS_HUB_PACKAGE_NAME,
+  DGOINKS_HUB_PACKAGE_PRICE_IDR,
+} from '../../shared/dgoinksHubPackage';
 import { formatCurrencyAmount, formatPartnerTierLabel } from '../../shared/ecosystem';
 const formatCurrencyIdr = (amount: number) => formatCurrencyAmount(amount, 'IDR') ?? 'Rp0';
 import {
@@ -52,17 +58,57 @@ interface EnrichedPartnershipApplication {
   cityProvince: string;
   district: string | null;
   businessSummary: string;
-  categoryDetailsJson: string | null;
+  businessDetailsJson?: string | null;
+  categoryDetailsJson?: string | null;
   applicationStatus: string;
   paymentStatus: string;
   activationStatus: string;
   reviewNotes: string | null;
   statusReason: string | null;
   registrationFeeAmount: number;
+  hubPackageAmount?: number;
   acceptedTermsAt: string | null;
   submittedAt: string | null;
   approvedAt: string | null;
   activatedAt: string | null;
+  paymentDueAt?: string | null;
+  reminderDay7SentAt?: string | null;
+  reminderDay14SentAt?: string | null;
+  expiredAt?: string | null;
+  hubTimeline?: {
+    approvedAt: string | null;
+    paymentDueAt: string | null;
+    elapsedDays: number;
+    daysRemaining: number;
+    shouldSendDay7Reminder: boolean;
+    shouldSendDay14Reminder: boolean;
+    isExpired: boolean;
+  } | null;
+  packageOrder?: {
+    id: string;
+    orderNumber: string;
+    packageCodeSnapshot: string;
+    packageNameSnapshot: string;
+    productValueSnapshot: number;
+    totalAmountSnapshot: number;
+    paymentStatus: string;
+    fulfillmentStatus: string;
+    courierName?: string | null;
+    trackingNumber?: string | null;
+    deliveryProofUrl?: string | null;
+    deliveryProofNotes?: string | null;
+    preparedAt?: string | null;
+    deliveredAt?: string | null;
+    items: Array<{
+      productId?: string;
+      skuSnapshot?: string;
+      productNameSnapshot?: string;
+      unitLabelSnapshot?: string;
+      unitRetailPriceSnapshot?: number;
+      quantity: number;
+      lineTotalValue?: number;
+    }>;
+  } | null;
   createdAt: string;
   documents: Array<{
     id: string;
@@ -75,7 +121,8 @@ interface EnrichedPartnershipApplication {
   agreement: {
     id: string;
     agreementVersion: string;
-    signerName: string;
+    signerName?: string;
+    signatureText?: string | null;
     acceptedAt: string;
   } | null;
   payment: {
@@ -84,7 +131,8 @@ interface EnrichedPartnershipApplication {
     amount: number;
     paymentMethod: string;
     paymentStatus: string;
-    paymentReference: string | null;
+    gatewayReference?: string | null;
+    paymentReference?: string | null;
     proofNotes: string | null;
     rejectionReason: string | null;
     paidAt: string | null;
@@ -181,14 +229,20 @@ interface ApprovalHistoryEntry {
 function getAppStatusTone(status: string): BadgeTone {
   switch (status.toUpperCase()) {
     case 'APPROVED':
+    case 'ACTIVE':
+    case 'PRODUCT_DELIVERED':
       return 'success';
     case 'UNDER_REVIEW':
     case 'SUBMITTED':
+    case 'PAYMENT_VERIFIED':
+    case 'PRODUCT_PREPARATION':
       return 'info';
     case 'REVISION_REQUIRED':
+    case 'APPROVED_PENDING_PAYMENT':
       return 'warning';
     case 'REJECTED':
     case 'CANCELLED':
+    case 'EXPIRED':
       return 'error';
     default:
       return 'neutral';
@@ -254,6 +308,11 @@ export function AdminPartnershipManagementView({
 
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
+  const [hubCourierName, setHubCourierName] = useState('Armada PT AINK JAYA SEJAHTERA');
+  const [hubTrackingNumber, setHubTrackingNumber] = useState('');
+  const [hubDeliveryProofUrl, setHubDeliveryProofUrl] = useState('');
+  const [hubDeliveryProofNotes, setHubDeliveryProofNotes] = useState('');
+  const [sweepBusy, setSweepBusy] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
   const [proposalNotes, setProposalNotes] = useState<Record<string, string>>({});
@@ -339,6 +398,8 @@ export function AdminPartnershipManagementView({
       | 'request_revision'
       | 'verify_payment'
       | 'reject_payment'
+      | 'prepare_hub_package'
+      | 'deliver_hub_package'
       | 'approve'
       | 'activate'
       | 'reject'
@@ -349,17 +410,26 @@ export function AdminPartnershipManagementView({
     setActionBusy(true);
     setFeedback(null);
     try {
+      const payload: Record<string, unknown> = {
+        action,
+        reason: decisionReason.trim() || undefined,
+        activateImmediately,
+      };
+      if (action === 'deliver_hub_package') {
+        payload.courierName = hubCourierName.trim() || undefined;
+        payload.trackingNumber = hubTrackingNumber.trim() || undefined;
+        payload.deliveryProofUrl = hubDeliveryProofUrl.trim() || undefined;
+        payload.deliveryProofNotes =
+          hubDeliveryProofNotes.trim() || decisionReason.trim() || undefined;
+      }
+
       const res = await apiFetch(
         `/api/enterprise/partnership/applications/${encodeURIComponent(applicationId)}/action`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({
-            action,
-            reason: decisionReason.trim() || undefined,
-            activateImmediately,
-          }),
+          body: JSON.stringify(payload),
         }
       );
       const json = await res.json();
@@ -375,6 +445,11 @@ export function AdminPartnershipManagementView({
         message: json.message ?? bi('Keputusan kemitraan berhasil disimpan.', 'Decision saved.'),
       });
       setDecisionReason('');
+      if (action === 'deliver_hub_package') {
+        setHubTrackingNumber('');
+        setHubDeliveryProofUrl('');
+        setHubDeliveryProofNotes('');
+      }
       await loadData();
       await onPublicDataChanged();
     } catch {
@@ -384,6 +459,42 @@ export function AdminPartnershipManagementView({
       });
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleSweepHubDeadlines = async () => {
+    setSweepBusy(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/api/enterprise/partnership/hub-reminders/sweep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          message:
+            json.message ??
+            bi('Gagal memindai tenggat 30 hari DGOINKS HUB.', 'Failed to sweep DGOINKS HUB deadlines.'),
+        });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        message:
+          json.message ??
+          bi('Pemindaian tenggat 30 hari DGOINKS HUB selesai.', 'DGOINKS HUB 30-day deadline sweep complete.'),
+      });
+      await loadData();
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: bi('Gangguan jaringan saat memindai tenggat Hub.', 'Network error sweeping Hub deadlines.'),
+      });
+    } finally {
+      setSweepBusy(false);
     }
   };
 
@@ -499,13 +610,33 @@ export function AdminPartnershipManagementView({
             </h1>
             <p className="text-xs sm:text-sm text-[#5A695E]">
               {bi(
-                'Verifikasi pengajuan satu akun multi-peran, validasi pembayaran pendaftaran Rp50.000 Affiliate Reseller, aktivasi mitra, dan jejak audit resmi.',
-                'Verify single-account multi-role applications, validate Affiliate Reseller Rp50.000 fees, activate partners, and audit every decision.'
+                'Verifikasi pengajuan satu akun multi-peran, paket tunggal DGOINKS HUB PARTNER Rp500.000 (tenggat 30 hari & bukti serah terima), biaya daftar Rp50.000 Affiliate Reseller, dan jejak audit resmi.',
+                'Verify single-account multi-role applications, DGOINKS HUB PARTNER Rp500,000 single package lifecycle (30-day window & delivery proof), Affiliate Reseller Rp50,000 fees, and audit trail.'
               )}
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleSweepHubDeadlines}
+              disabled={sweepBusy || loading}
+              className="whitespace-nowrap shrink-0"
+            >
+              <Clock className="h-4 w-4" />
+              <span>
+                {sweepBusy
+                  ? bi('Memindai Tenggat...', 'Sweeping...')
+                  : bi('Sweep Tenggat 30 Hari', 'Sweep 30-Day Deadlines')}
+              </span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={loadData}
+              disabled={loading}
+              className="whitespace-nowrap shrink-0"
+            >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
               <span>{bi('Muat Ulang', 'Refresh')}</span>
             </Button>
@@ -723,6 +854,14 @@ export function AdminPartnershipManagementView({
                               {bi('Biaya Daftar', 'Reg. Fee')}:{' '}
                               {formatCurrencyIdr(AFFILIATE_RESELLER_REGISTRATION_FEE_IDR)}
                             </p>
+                          ) : app.partnershipTier === 'dgoinks_hub' ? (
+                            <p className="text-[11px] font-medium text-[#28643B] tabular-nums">
+                              {bi('Paket Tunggal:', 'Single Package:')}{' '}
+                              {formatCurrencyIdr(DGOINKS_HUB_PACKAGE_PRICE_IDR)}
+                              {app.applicationStatus === 'APPROVED_PENDING_PAYMENT' && app.hubTimeline
+                                ? ` · Sisa ${app.hubTimeline.daysRemaining} hari`
+                                : ''}
+                            </p>
                           ) : null}
                         </td>
                         <td className="py-3 pr-3 align-top">
@@ -738,7 +877,13 @@ export function AdminPartnershipManagementView({
                         <td className="py-3 pr-3 align-top">
                           <StatusBadge
                             tone={getPayStatusTone(app.paymentStatus)}
-                            label={formatUnifiedPaymentStatus(app.paymentStatus, language)}
+                            label={formatUnifiedPaymentStatus(
+                              app.paymentStatus,
+                              language,
+                              app.partnershipTier === 'dgoinks_hub'
+                                ? DGOINKS_HUB_PACKAGE_PRICE_IDR
+                                : undefined
+                            )}
                           />
                         </td>
                         <td className="py-3 pr-3 align-top">
@@ -751,9 +896,16 @@ export function AdminPartnershipManagementView({
                           <Button
                             size="sm"
                             variant="secondary"
+                            className="whitespace-nowrap shrink-0"
                             onClick={() => {
                               setSelectedAppId(app.id);
                               setDecisionReason('');
+                              setHubCourierName(
+                                app.packageOrder?.courierName || 'Armada PT AINK JAYA SEJAHTERA'
+                              );
+                              setHubTrackingNumber(app.packageOrder?.trackingNumber || '');
+                              setHubDeliveryProofUrl(app.packageOrder?.deliveryProofUrl || '');
+                              setHubDeliveryProofNotes(app.packageOrder?.deliveryProofNotes || '');
                             }}
                           >
                             <ClipboardCheck className="h-3.5 w-3.5" />
@@ -1022,7 +1174,13 @@ export function AdminPartnershipManagementView({
               />
               <StatusBadge
                 tone={getPayStatusTone(selectedApp.paymentStatus)}
-                label={`${bi('Pembayaran', 'Payment')}: ${formatUnifiedPaymentStatus(selectedApp.paymentStatus, language)}`}
+                label={`${bi('Pembayaran', 'Payment')}: ${formatUnifiedPaymentStatus(
+                  selectedApp.paymentStatus,
+                  language,
+                  selectedApp.partnershipTier === 'dgoinks_hub'
+                    ? DGOINKS_HUB_PACKAGE_PRICE_IDR
+                    : undefined
+                )}`}
               />
               <StatusBadge
                 tone={getActStatusTone(selectedApp.activationStatus)}
@@ -1062,13 +1220,16 @@ export function AdminPartnershipManagementView({
                   {bi('Ringkasan Bisnis & Kategori', 'Business & Category Details')}
                 </p>
                 <p className="text-[#17211B]">{selectedApp.businessSummary}</p>
-                {Object.entries(parseCategoryDetails(selectedApp.categoryDetailsJson)).map(
-                  ([k, v]) => (
-                    <p key={k} className="text-[#5A695E]">
-                      <span className="font-medium text-[#17211B]">{k}:</span> {String(v)}
-                    </p>
+                {Object.entries(
+                  parseCategoryDetails(
+                    selectedApp.businessDetailsJson ?? selectedApp.categoryDetailsJson ?? null
                   )
-                )}
+                ).map(([k, v]) => (
+                  <p key={k} className="text-[#5A695E]">
+                    <span className="font-medium text-[#17211B]">{k}:</span>{' '}
+                    {typeof v === 'boolean' ? (v ? 'Ya / Disetujui' : 'Tidak') : String(v)}
+                  </p>
+                ))}
               </div>
             </div>
 
@@ -1112,7 +1273,11 @@ export function AdminPartnershipManagementView({
                   <div className="space-y-1 text-[#17211B]">
                     <p>
                       {bi('Penandatangan', 'Signer')}:{' '}
-                      <strong>{selectedApp.agreement?.signerName || selectedApp.applicantName}</strong>
+                      <strong>
+                        {selectedApp.agreement?.signatureText ||
+                          selectedApp.agreement?.signerName ||
+                          selectedApp.applicantName}
+                      </strong>
                     </p>
                     <p className="text-[#5A695E]">
                       {bi('Versi', 'Version')}: {selectedApp.agreement?.agreementVersion || '2026.1'} ·{' '}
@@ -1157,11 +1322,11 @@ export function AdminPartnershipManagementView({
                       </strong>{' '}
                       · {bi('Metode', 'Method')}: {selectedApp.payment.paymentMethod}
                     </p>
-                    {selectedApp.payment.paymentReference ? (
+                    {(selectedApp.payment.gatewayReference || selectedApp.payment.paymentReference) ? (
                       <p>
                         {bi('Referensi Pembayaran', 'Payment Reference')}:{' '}
                         <span className="font-mono text-[#17211B]">
-                          {selectedApp.payment.paymentReference}
+                          {selectedApp.payment.gatewayReference || selectedApp.payment.paymentReference}
                         </span>
                       </p>
                     ) : null}
@@ -1212,6 +1377,197 @@ export function AdminPartnershipManagementView({
               </div>
             ) : null}
 
+            {/* DGOINKS HUB PARTNER Rp500.000 Single Package, 30-Day Window, Verification & Fulfillment */}
+            {selectedApp.partnershipTier === 'dgoinks_hub' ? (
+              <div className="rounded-[14px] border border-[#B9DBA0] bg-[#FAFFF4] p-4 space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="h-4 w-4 text-[#28643B]" />
+                    <span className="font-bold text-[#17211B]">
+                      {DGOINKS_HUB_PACKAGE_NAME} — {formatCurrencyIdr(DGOINKS_HUB_PACKAGE_PRICE_IDR)}
+                    </span>
+                  </div>
+                  <StatusBadge
+                    tone={getPayStatusTone(selectedApp.paymentStatus)}
+                    label={formatUnifiedPaymentStatus(
+                      selectedApp.paymentStatus,
+                      language,
+                      DGOINKS_HUB_PACKAGE_PRICE_IDR
+                    )}
+                  />
+                </div>
+
+                {/* 30-Day Deadline & Reminders Tracker */}
+                {selectedApp.hubTimeline || selectedApp.paymentDueAt || selectedApp.expiredAt ? (
+                  <div className="grid gap-2 sm:grid-cols-3 rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3">
+                    <div>
+                      <p className="text-[11px] text-[#5A695E]">{bi('Batas Pembayaran 30 Hari', '30-Day Due Date')}</p>
+                      <p className="font-mono font-bold text-[#17211B] tabular-nums">
+                        {selectedApp.paymentDueAt || selectedApp.hubTimeline?.paymentDueAt
+                          ? new Date(
+                              (selectedApp.paymentDueAt || selectedApp.hubTimeline?.paymentDueAt)!
+                            ).toLocaleDateString('id-ID')
+                          : '-'}
+                      </p>
+                      {selectedApp.applicationStatus === 'APPROVED_PENDING_PAYMENT' &&
+                      selectedApp.hubTimeline ? (
+                        <p className="text-[11px] font-semibold text-[#8F5810] tabular-nums">
+                          {bi('Sisa waktu:', 'Remaining:')} {selectedApp.hubTimeline.daysRemaining} {bi('hari', 'days')}
+                        </p>
+                      ) : selectedApp.applicationStatus === 'EXPIRED' ? (
+                        <p className="text-[11px] font-semibold text-[#9F303F]">
+                          {bi('Kedaluwarsa (30 hari terlewati)', 'Expired (30 days elapsed)')}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[#5A695E]">{bi('Pengingat Hari ke-7', 'Day-7 Reminder')}</p>
+                      <p className="font-mono text-[#17211B] tabular-nums">
+                        {selectedApp.reminderDay7SentAt
+                          ? new Date(selectedApp.reminderDay7SentAt).toLocaleDateString('id-ID')
+                          : bi('Belum terkirim', 'Pending')}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[#5A695E]">{bi('Pengingat Hari ke-14', 'Day-14 Reminder')}</p>
+                      <p className="font-mono text-[#17211B] tabular-nums">
+                        {selectedApp.reminderDay14SentAt
+                          ? new Date(selectedApp.reminderDay14SentAt).toLocaleDateString('id-ID')
+                          : bi('Belum terkirim', 'Pending')}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Rp500.000 Payment Details & Server Verification */}
+                {selectedApp.payment ? (
+                  <div className="space-y-1 text-[#5A695E]">
+                    <p>
+                      No: <span className="font-mono font-bold text-[#17211B]">{selectedApp.payment.paymentNumber}</span> ·{' '}
+                      {bi('Nominal', 'Amount')}:{' '}
+                      <strong className="text-[#17211B] tabular-nums">
+                        {formatCurrencyIdr(selectedApp.payment.amount)}
+                      </strong>{' '}
+                      · {bi('Metode', 'Method')}: {selectedApp.payment.paymentMethod}
+                    </p>
+                    {(selectedApp.payment.gatewayReference || selectedApp.payment.paymentReference) ? (
+                      <p>
+                        {bi('Referensi Gateway/Transfer', 'Gateway/Transfer Ref')}:{' '}
+                        <span className="font-mono text-[#17211B]">
+                          {selectedApp.payment.gatewayReference || selectedApp.payment.paymentReference}
+                        </span>
+                      </p>
+                    ) : null}
+                    {selectedApp.payment.proofNotes ? (
+                      <p>
+                        {bi('Catatan Bukti', 'Proof Notes')}: {selectedApp.payment.proofNotes}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="text-[#5A695E]">
+                    {selectedApp.applicationStatus === 'SUBMITTED' ||
+                    selectedApp.applicationStatus === 'UNDER_REVIEW'
+                      ? bi(
+                          'Tagihan Rp500.000 akan diterbitkan otomatis setelah Admin melakukan Persetujuan Awal.',
+                          'The Rp500,000 invoice is automatically issued once Admin grants Initial Approval.'
+                        )
+                      : bi('Menunggu data tagihan pembayaran.', 'Waiting for payment invoice record.')}
+                  </p>
+                )}
+
+                {selectedApp.applicationStatus === 'APPROVED_PENDING_PAYMENT' &&
+                selectedApp.payment &&
+                selectedApp.paymentStatus !== 'PAID' ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="deep"
+                      disabled={actionBusy}
+                      onClick={() => handleApplicationAction(selectedApp.id, 'verify_payment')}
+                      className="whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>
+                        {bi(
+                          'Verifikasi Pembayaran Rp500.000 & Buat Pesanan Paket',
+                          'Verify Rp500,000 Payment & Create Package Order'
+                        )}
+                      </span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={actionBusy}
+                      onClick={() => handleApplicationAction(selectedApp.id, 'reject_payment')}
+                      className="whitespace-nowrap shrink-0"
+                    >
+                      <XCircle className="h-3.5 w-3.5 text-[#9F303F]" />
+                      <span className="text-[#9F303F]">{bi('Tolak Bukti Pembayaran', 'Reject Payment')}</span>
+                    </Button>
+                  </div>
+                ) : null}
+
+                {/* Read-Only Initial Package Order Snapshot */}
+                {selectedApp.packageOrder ? (
+                  <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[#17211B] flex items-center gap-1.5">
+                        <Package className="h-4 w-4 text-[#28643B]" />
+                        <span>
+                          {selectedApp.packageOrder.orderNumber} ·{' '}
+                          {selectedApp.packageOrder.packageNameSnapshot}
+                        </span>
+                      </p>
+                      <span className="font-mono text-[11px] font-bold text-[#28643B] tabular-nums">
+                        {formatCurrencyIdr(selectedApp.packageOrder.productValueSnapshot)} ·{' '}
+                        {selectedApp.packageOrder.fulfillmentStatus}
+                      </span>
+                    </div>
+
+                    {selectedApp.packageOrder.items.length > 0 ? (
+                      <div className="divide-y divide-[#DCE8D0]/60 rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-1.5">
+                        {selectedApp.packageOrder.items.map((item, idx) => (
+                          <div
+                            key={`${item.productId || idx}`}
+                            className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                          >
+                            <span className="text-[#17211B]">
+                              <strong className="font-mono">{item.skuSnapshot || 'SKU'}</strong> ·{' '}
+                              {item.productNameSnapshot || item.productId} ({item.quantity}x)
+                            </span>
+                            <span className="font-mono font-semibold text-[#174B3D] tabular-nums">
+                              {formatCurrencyIdr(item.lineTotalValue ?? 0)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {selectedApp.packageOrder.deliveredAt ? (
+                      <div className="rounded-[10px] border border-[#B9DBA0] bg-[#EAF6E5] p-2.5 text-[11px] text-[#1F5330] space-y-0.5">
+                        <p className="font-bold">
+                          {bi('Bukti Serah Terima / Pengiriman Tercatat:', 'Delivery Proof Recorded:')}
+                        </p>
+                        <p>
+                          {selectedApp.packageOrder.courierName || '-'}
+                          {selectedApp.packageOrder.trackingNumber
+                            ? ` · Resi: ${selectedApp.packageOrder.trackingNumber}`
+                            : ''}
+                        </p>
+                        {selectedApp.packageOrder.deliveryProofNotes ? (
+                          <p>{selectedApp.packageOrder.deliveryProofNotes}</p>
+                        ) : null}
+                        {selectedApp.packageOrder.deliveryProofUrl ? (
+                          <p className="font-mono truncate">{selectedApp.packageOrder.deliveryProofUrl}</p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* Admin Decision Controls */}
             <div className="rounded-[14px] border border-[#DCE8D0] p-4 space-y-3">
               <label className="block text-xs font-bold text-[#17211B]">
@@ -1230,6 +1586,65 @@ export function AdminPartnershipManagementView({
                 )}
                 className="w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-2 text-xs text-[#17211B] focus:border-[#28643B] focus:bg-[#FFFFFF] focus:outline-none"
               />
+
+              {/* Hub Delivery Proof Inputs during PAYMENT_VERIFIED or PRODUCT_PREPARATION */}
+              {selectedApp.partnershipTier === 'dgoinks_hub' &&
+              ['PAYMENT_VERIFIED', 'PRODUCT_PREPARATION'].includes(selectedApp.applicationStatus) ? (
+                <div className="grid gap-3 sm:grid-cols-2 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-[#17211B]" htmlFor="hub-adm-courier">
+                      {bi('Kurir / Armada Pengiriman', 'Courier / Fleet')}
+                    </label>
+                    <input
+                      id="hub-adm-courier"
+                      type="text"
+                      value={hubCourierName}
+                      onChange={(e) => setHubCourierName(e.target.value)}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#17211B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#17211B]" htmlFor="hub-adm-resi">
+                      {bi('Nomor Resi / Berita Acara', 'Tracking / Handover No.')}
+                    </label>
+                    <input
+                      id="hub-adm-resi"
+                      type="text"
+                      value={hubTrackingNumber}
+                      onChange={(e) => setHubTrackingNumber(e.target.value)}
+                      placeholder="RESI-HUB-2026-001"
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#17211B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#17211B]" htmlFor="hub-adm-proof-url">
+                      {bi('URL Foto Bukti Serah Terima (Opsional)', 'Delivery Proof Photo URL (Optional)')}
+                    </label>
+                    <input
+                      id="hub-adm-proof-url"
+                      type="text"
+                      value={hubDeliveryProofUrl}
+                      onChange={(e) => setHubDeliveryProofUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#17211B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#17211B]" htmlFor="hub-adm-proof-note">
+                      {bi('Catatan Serah Terima Paket *', 'Handover / Delivery Notes *')}
+                    </label>
+                    <input
+                      id="hub-adm-proof-note"
+                      type="text"
+                      value={hubDeliveryProofNotes}
+                      onChange={(e) => setHubDeliveryProofNotes(e.target.value)}
+                      placeholder={bi('Diterima langsung oleh Penanggung Jawab Hub...', 'Received by Hub PIC...')}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#17211B]"
+                    />
+                  </div>
+                </div>
+              ) : null}
+
               <div className="flex flex-wrap gap-2">
                 {['SUBMITTED', 'REVISION_REQUIRED'].includes(selectedApp.applicationStatus) ? (
                   <Button
@@ -1242,57 +1657,150 @@ export function AdminPartnershipManagementView({
                   </Button>
                 ) : null}
 
-                {['SUBMITTED', 'UNDER_REVIEW'].includes(selectedApp.applicationStatus) ? (
+                {selectedApp.partnershipTier === 'dgoinks_hub' ? (
                   <>
-                    <Button
-                      size="sm"
-                      variant="deep"
-                      disabled={actionBusy}
-                      onClick={() => handleApplicationAction(selectedApp.id, 'approve', true)}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>{bi('Setujui & Aktifkan Mitra', 'Approve & Activate')}</span>
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={actionBusy}
-                      onClick={() => handleApplicationAction(selectedApp.id, 'approve', false)}
-                    >
-                      <span>{bi('Setujui (Tunggu Aktivasi)', 'Approve Only')}</span>
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={actionBusy}
-                      onClick={() => handleApplicationAction(selectedApp.id, 'request_revision')}
-                    >
-                      <span>{bi('Minta Revisi', 'Request Revision')}</span>
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={actionBusy}
-                      onClick={() => handleApplicationAction(selectedApp.id, 'reject')}
-                    >
-                      <XCircle className="h-3.5 w-3.5 text-[#9F303F]" />
-                      <span className="text-[#9F303F]">{bi('Tolak Pengajuan', 'Reject')}</span>
-                    </Button>
-                  </>
-                ) : null}
+                    {['SUBMITTED', 'UNDER_REVIEW'].includes(selectedApp.applicationStatus) ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="deep"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'approve', false)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>
+                            {bi(
+                              'Persetujuan Awal & Terbitkan Tagihan Rp500.000',
+                              'Initial Approval & Issue Rp500,000 Invoice'
+                            )}
+                          </span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'request_revision')}
+                        >
+                          <span>{bi('Minta Revisi', 'Request Revision')}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'reject')}
+                        >
+                          <XCircle className="h-3.5 w-3.5 text-[#9F303F]" />
+                          <span className="text-[#9F303F]">{bi('Tolak Pengajuan', 'Reject')}</span>
+                        </Button>
+                      </>
+                    ) : null}
 
-                {selectedApp.applicationStatus === 'APPROVED' &&
-                selectedApp.activationStatus !== 'ACTIVE' ? (
-                  <Button
-                    size="sm"
-                    variant="deep"
-                    disabled={actionBusy}
-                    onClick={() => handleApplicationAction(selectedApp.id, 'activate', true)}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>{bi('Aktifkan Peran Mitra', 'Activate Partner Role')}</span>
-                  </Button>
-                ) : null}
+                    {selectedApp.applicationStatus === 'PAYMENT_VERIFIED' ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={actionBusy}
+                        onClick={() => handleApplicationAction(selectedApp.id, 'prepare_hub_package')}
+                      >
+                        <Package className="h-3.5 w-3.5" />
+                        <span>
+                          {bi(
+                            'Proses Pengemasan Paket (PRODUCT_PREPARATION)',
+                            'Prepare Package (PRODUCT_PREPARATION)'
+                          )}
+                        </span>
+                      </Button>
+                    ) : null}
+
+                    {['PAYMENT_VERIFIED', 'PRODUCT_PREPARATION'].includes(
+                      selectedApp.applicationStatus
+                    ) ? (
+                      <Button
+                        size="sm"
+                        variant="deep"
+                        disabled={actionBusy}
+                        onClick={() => handleApplicationAction(selectedApp.id, 'deliver_hub_package')}
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        <span>
+                          {bi(
+                            'Catat Pengiriman / Serah Terima (PRODUCT_DELIVERED)',
+                            'Record Delivery Proof (PRODUCT_DELIVERED)'
+                          )}
+                        </span>
+                      </Button>
+                    ) : null}
+
+                    {selectedApp.applicationStatus === 'PRODUCT_DELIVERED' &&
+                    selectedApp.activationStatus !== 'ACTIVE' ? (
+                      <Button
+                        size="sm"
+                        variant="deep"
+                        disabled={actionBusy}
+                        onClick={() => handleApplicationAction(selectedApp.id, 'activate', true)}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>
+                          {bi('Aktifkan Mitra DGOINKS HUB (ACTIVE)', 'Activate DGOINKS HUB (ACTIVE)')}
+                        </span>
+                      </Button>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    {['SUBMITTED', 'UNDER_REVIEW'].includes(selectedApp.applicationStatus) ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="deep"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'approve', true)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{bi('Setujui & Aktifkan Mitra', 'Approve & Activate')}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'approve', false)}
+                        >
+                          <span>{bi('Setujui (Tunggu Aktivasi)', 'Approve Only')}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'request_revision')}
+                        >
+                          <span>{bi('Minta Revisi', 'Request Revision')}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'reject')}
+                        >
+                          <XCircle className="h-3.5 w-3.5 text-[#9F303F]" />
+                          <span className="text-[#9F303F]">{bi('Tolak Pengajuan', 'Reject')}</span>
+                        </Button>
+                      </>
+                    ) : null}
+
+                    {selectedApp.applicationStatus === 'APPROVED' &&
+                    selectedApp.activationStatus !== 'ACTIVE' ? (
+                      <Button
+                        size="sm"
+                        variant="deep"
+                        disabled={actionBusy}
+                        onClick={() => handleApplicationAction(selectedApp.id, 'activate', true)}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{bi('Aktifkan Peran Mitra', 'Activate Partner Role')}</span>
+                      </Button>
+                    ) : null}
+                  </>
+                )}
 
                 {selectedApp.activationStatus === 'ACTIVE' ? (
                   <Button

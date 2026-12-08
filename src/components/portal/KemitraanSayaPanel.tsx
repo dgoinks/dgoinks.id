@@ -7,6 +7,7 @@ import {
   FileText,
   Handshake,
   Layers,
+  Package,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -17,6 +18,12 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
+  DGOINKS_HUB_PACKAGE_NAME,
+  DGOINKS_HUB_PACKAGE_PRICE_IDR,
+  DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR,
+} from '../../shared/dgoinksHubPackage';
+import {
+  formatCurrencyAmount,
   formatPartnerTierLabel,
   type AuthenticatedUser,
 } from '../../shared/ecosystem';
@@ -107,6 +114,40 @@ export interface UnifiedApplicationItem {
     nibNumber: string | null;
     npwpNumber: string | null;
   } | null;
+  hubPackageAmount?: number;
+  paymentDueAt?: string | null;
+  expiredAt?: string | null;
+  hubTimeline?: {
+    approvedAt: string | null;
+    paymentDueAt: string | null;
+    elapsedDays: number;
+    daysRemaining: number;
+    isExpired: boolean;
+  } | null;
+  packageOrder?: {
+    id: string;
+    orderNumber: string;
+    packageCodeSnapshot: string;
+    packageNameSnapshot: string;
+    productValueSnapshot: number;
+    totalAmountSnapshot: number;
+    paymentStatus: string;
+    fulfillmentStatus: string;
+    courierName?: string | null;
+    trackingNumber?: string | null;
+    deliveryProofUrl?: string | null;
+    deliveryProofNotes?: string | null;
+    deliveredAt?: string | null;
+    items: Array<{
+      productId?: string;
+      skuSnapshot?: string;
+      productNameSnapshot?: string;
+      unitLabelSnapshot?: string;
+      unitRetailPriceSnapshot?: number;
+      quantity: number;
+      lineTotalValue?: number;
+    }>;
+  } | null;
 }
 
 interface KemitraanSayaPanelProps {
@@ -142,17 +183,17 @@ const TIER_CARDS: Array<{
   {
     code: 'dgoinks_hub',
     Icon: Store,
-    feeLabelId: 'Gratis Pendaftaran · Verifikasi Operasional & Lokasi',
-    feeLabelEn: 'Free Registration · Operational & Location Verification',
+    feeLabelId: `Paket Tunggal Rp${DGOINKS_HUB_PACKAGE_PRICE_IDR.toLocaleString('id-ID')} · Nilai Produk Resmi Rp${DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR.toLocaleString('id-ID')}`,
+    feeLabelEn: `Single Package Rp${DGOINKS_HUB_PACKAGE_PRICE_IDR.toLocaleString('id-ID')} · Official Product Value Rp${DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR.toLocaleString('id-ID')}`,
     highlightsId: [
-      'Titik distribusi lokal, mini warehouse & pickup point resmi',
-      'Melayani pemenuhan dropship, kasir POS lokal & konsultasi produk',
-      'Dashboard operasional Hub terpisah di akun yang sama',
+      `Paket tunggal resmi ${DGOINKS_HUB_PACKAGE_NAME} Rp500.000 (komposisi ditentukan perusahaan, tanpa opsi Starter/Standard/Premium)`,
+      'Tanpa biaya pendaftaran, aktivasi, perpanjangan bulanan/tahunan, maupun belanja wajib rutin',
+      'Dibayar setelah persetujuan awal Admin (batas 30 hari) & tetap menggunakan Member ID Anda',
     ],
     highlightsEn: [
-      'Local distribution point, mini warehouse & official pickup point',
-      'Handles dropship fulfillment, local POS & product consultation',
-      'Dedicated Hub operational dashboard under the same single account',
+      `Single official ${DGOINKS_HUB_PACKAGE_NAME} Rp500,000 package (company-defined SKU composition)`,
+      'Zero extra registration, activation, monthly renewal, or recurring purchase fees',
+      'Paid only after initial Admin approval (30-day window) under your same Member ID',
     ],
   },
   {
@@ -174,10 +215,17 @@ const TIER_CARDS: Array<{
 ];
 
 function toneForAppStatus(status: string): 'success' | 'warning' | 'error' | 'info' | 'neutral' {
-  if (status === 'APPROVED') return 'success';
-  if (status === 'REJECTED' || status === 'CANCELLED') return 'error';
-  if (status === 'REVISION_REQUIRED') return 'warning';
-  if (status === 'UNDER_REVIEW' || status === 'SUBMITTED') return 'info';
+  if (status === 'APPROVED' || status === 'ACTIVE' || status === 'PRODUCT_DELIVERED') return 'success';
+  if (status === 'REJECTED' || status === 'CANCELLED' || status === 'EXPIRED') return 'error';
+  if (status === 'REVISION_REQUIRED' || status === 'APPROVED_PENDING_PAYMENT') return 'warning';
+  if (
+    status === 'UNDER_REVIEW' ||
+    status === 'SUBMITTED' ||
+    status === 'PAYMENT_VERIFIED' ||
+    status === 'PRODUCT_PREPARATION'
+  ) {
+    return 'info';
+  }
   return 'neutral';
 }
 
@@ -235,6 +283,27 @@ export function KemitraanSayaPanel({
   const [proofNotes, setProofNotes] = useState('');
   const [busyAction, setBusyAction] = useState(false);
 
+  // DGOINKS HUB specific required fields & package preview
+  const [hubStreetAddress, setHubStreetAddress] = useState('');
+  const [hubServiceArea, setHubServiceArea] = useState('');
+  const [hubStorageReadiness, setHubStorageReadiness] = useState('');
+  const [hubOperatingHours, setHubOperatingHours] = useState('Senin - Sabtu 08:30 - 17:00 WIB');
+  const [hubOperationalCommitment, setHubOperationalCommitment] = useState(false);
+  const [hubPkgConfig, setHubPkgConfig] = useState<{
+    configured: boolean;
+    package?: any;
+    items: Array<{
+      id: string;
+      sku: string;
+      productName: string;
+      unitLabel: string;
+      unitRetailPrice: number;
+      quantity: number;
+      lineTotalValue: number;
+    }>;
+    validation?: { valid: boolean; totalValueIdr: number };
+  } | null>(null);
+
   const workspaces = resolveUserAvailableWorkspaces({
     roleCode: user.roleCode,
     secondaryRoles: user.secondaryRoles,
@@ -246,15 +315,25 @@ export function KemitraanSayaPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch('/api/partnership/my-applications', {
-        credentials: 'same-origin',
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      const [appRes, pkgRes] = await Promise.all([
+        apiFetch('/api/partnership/my-applications', { credentials: 'same-origin' }),
+        apiFetch('/api/hub/package-config', { credentials: 'same-origin' }).catch(() => null),
+      ]);
+      const data = await appRes.json();
+      if (!appRes.ok) {
         setError(data.message ?? bi('Gagal memuat pengajuan kemitraan.', 'Unable to load applications.'));
         return;
       }
       setApplications(Array.isArray(data.items) ? data.items : []);
+      if (pkgRes && pkgRes.ok) {
+        const pkgJson = await pkgRes.json();
+        setHubPkgConfig({
+          configured: Boolean(pkgJson.configured),
+          package: pkgJson.package,
+          items: Array.isArray(pkgJson.items) ? pkgJson.items : [],
+          validation: pkgJson.validation,
+        });
+      }
     } catch {
       setError(bi('Gangguan jaringan saat memuat data kemitraan.', 'Network error loading partnership data.'));
     } finally {
@@ -274,7 +353,17 @@ export function KemitraanSayaPanel({
     const existingOpen = applications.find(
       (a) =>
         a.partnershipTier === tier &&
-        ['DRAFT', 'REVISION_REQUIRED', 'SUBMITTED', 'UNDER_REVIEW'].includes(a.applicationStatus)
+        [
+          'DRAFT',
+          'REVISION_REQUIRED',
+          'SUBMITTED',
+          'UNDER_REVIEW',
+          'APPROVED_PENDING_PAYMENT',
+          'PAYMENT_VERIFIED',
+          'PRODUCT_PREPARATION',
+          'PRODUCT_DELIVERED',
+          'APPROVED',
+        ].includes(a.applicationStatus)
     );
     if (existingOpen) {
       openEditApplication(existingOpen);
@@ -289,6 +378,11 @@ export function KemitraanSayaPanel({
     setDistrict('');
     setBusinessSummary('');
     setTierDetails({});
+    setHubStreetAddress('');
+    setHubServiceArea('');
+    setHubStorageReadiness('');
+    setHubOperatingHours('Senin - Sabtu 08:30 - 17:00 WIB');
+    setHubOperationalCommitment(false);
     setOrgName('');
     setOrgEntityType(tier === 'reseller' ? 'individual' : 'umkm');
     setOrgNib('');
@@ -310,15 +404,32 @@ export function KemitraanSayaPanel({
     setCityProvince(app.cityProvince);
     setDistrict(app.district ?? '');
     setBusinessSummary(app.businessSummary);
-    let parsedDetails: Record<string, string> = {};
+    let parsedDetails: Record<string, unknown> = {};
     if (app.businessDetailsJson) {
       try {
-        parsedDetails = JSON.parse(app.businessDetailsJson) as Record<string, string>;
+        parsedDetails = JSON.parse(app.businessDetailsJson) as Record<string, unknown>;
       } catch {
         parsedDetails = {};
       }
     }
-    setTierDetails(parsedDetails);
+    const stringDetails: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsedDetails)) {
+      if (typeof v === 'string') stringDetails[k] = v;
+    }
+    setTierDetails(stringDetails);
+    setHubStreetAddress(String(parsedDetails.streetAddress ?? app.district ?? ''));
+    setHubServiceArea(String(parsedDetails.serviceArea ?? app.cityProvince ?? ''));
+    setHubStorageReadiness(
+      String(parsedDetails.storageReadiness ?? parsedDetails.storageCapacityDesc ?? '')
+    );
+    setHubOperatingHours(
+      String(
+        parsedDetails.operatingHours ??
+          parsedDetails.operatingSchedule ??
+          'Senin - Sabtu 08:30 - 17:00 WIB'
+      )
+    );
+    setHubOperationalCommitment(Boolean(parsedDetails.operationalCommitment));
     setOrgName(app.organization?.name ?? '');
     setOrgEntityType((app.organization?.entityType as typeof orgEntityType) ?? 'individual');
     setOrgNib(app.organization?.nibNumber ?? '');
@@ -346,17 +457,31 @@ export function KemitraanSayaPanel({
 
     setBusyAction(true);
     try {
+      const mergedBusinessDetails: Record<string, unknown> =
+        selectedTier === 'dgoinks_hub'
+          ? {
+              ...tierDetails,
+              streetAddress: hubStreetAddress.trim(),
+              serviceArea: hubServiceArea.trim() || cityProvince.trim(),
+              storageReadiness: hubStorageReadiness.trim(),
+              storageCapacityDesc: hubStorageReadiness.trim(),
+              operatingHours: hubOperatingHours.trim(),
+              operatingSchedule: hubOperatingHours.trim(),
+              operationalCommitment: hubOperationalCommitment,
+            }
+          : tierDetails;
+
       const payload = {
         partnershipTier: selectedTier,
         applicantName,
         companyOrStoreName,
         phoneWhatsapp,
         cityProvince,
-        district,
+        district: selectedTier === 'dgoinks_hub' ? hubStreetAddress.trim() || district : district,
         businessSummary:
           businessSummary.trim() ||
           `${companyOrStoreName.trim()} — ${formatPartnerTierLabel(selectedTier, language)} (${cityProvince.trim()})`,
-        businessDetails: tierDetails,
+        businessDetails: mergedBusinessDetails,
         organization:
           selectedTier !== 'reseller' || orgName.trim()
             ? {
@@ -364,7 +489,7 @@ export function KemitraanSayaPanel({
                 entityType: orgEntityType,
                 nibNumber: orgNib.trim() || undefined,
                 npwpNumber: orgNpwp.trim() || undefined,
-                address: district.trim() || undefined,
+                address: (hubStreetAddress.trim() || district.trim()) || undefined,
               }
             : undefined,
       };
@@ -395,8 +520,8 @@ export function KemitraanSayaPanel({
       setFeedback({
         type: 'success',
         text: bi(
-          `Draf ${data.item.applicationNumber ?? ''} tersimpan. Lanjutkan unggah dokumen, persetujuan, atau pembayaran.`,
-          `Draft ${data.item.applicationNumber ?? ''} saved. Proceed to documents, agreement, or payment.`
+          `Draf ${data.item.applicationNumber ?? ''} tersimpan. Lanjutkan unggah dokumen, persetujuan, dan pengiriman pengajuan.`,
+          `Draft ${data.item.applicationNumber ?? ''} saved. Proceed to documents, agreement, and submission.`
         ),
       });
     } finally {
@@ -487,9 +612,11 @@ export function KemitraanSayaPanel({
     }
   };
 
-  const handleInitiatePayment = async (appId: string) => {
+  const handleInitiatePayment = async (appId: string, tier?: string) => {
     setBusyAction(true);
     setFeedback(null);
+    const expectedAmount =
+      tier === 'dgoinks_hub' ? DGOINKS_HUB_PACKAGE_PRICE_IDR : AFFILIATE_RESELLER_REGISTRATION_FEE_IDR;
     try {
       const res = await apiFetch(`/api/partnership/applications/${appId}/payment/initiate`, {
         method: 'POST',
@@ -497,20 +624,25 @@ export function KemitraanSayaPanel({
         credentials: 'same-origin',
         body: JSON.stringify({
           paymentMethod: payMethod,
-          amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+          amount: expectedAmount,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setFeedback({ type: 'error', text: data.message ?? 'Gagal membuat tagihan Rp50.000.' });
+        setFeedback({
+          type: 'error',
+          text:
+            data.message ??
+            `Gagal membuat tagihan Rp${expectedAmount.toLocaleString('id-ID')}.`,
+        });
         return;
       }
       await loadApplications();
       setFeedback({
         type: 'success',
         text: bi(
-          `Tagihan ${data.payment?.paymentNumber ?? ''} sebesar Rp50.000 siap. Lanjutkan kirim referensi transfer / QRIS di bawah.`,
-          `Invoice ${data.payment?.paymentNumber ?? ''} for Rp50,000 created. Submit your payment proof below.`
+          `Tagihan ${data.payment?.paymentNumber ?? ''} sebesar Rp${expectedAmount.toLocaleString('id-ID')} siap. Lanjutkan kirim referensi transfer / QRIS di bawah.`,
+          `Invoice ${data.payment?.paymentNumber ?? ''} for Rp${expectedAmount.toLocaleString('id-ID')} ready. Submit your payment proof below.`
         ),
       });
     } finally {
@@ -678,17 +810,25 @@ export function KemitraanSayaPanel({
         </div>
       ) : null}
 
-      {/* 4 Official Partnership Tiers */}
-      <div className="grid gap-4 sm:grid-cols-2">
+      {/* 3 Active Official Partnership Tiers */}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {TIER_CARDS.map((card) => {
           const Icon = card.Icon;
           const isActiveRole = workspaces.some((w) => w.roleCode === card.code);
           const openApp = applications.find(
             (a) =>
               a.partnershipTier === card.code &&
-              ['DRAFT', 'REVISION_REQUIRED', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED'].includes(
-                a.applicationStatus
-              )
+              [
+                'DRAFT',
+                'REVISION_REQUIRED',
+                'SUBMITTED',
+                'UNDER_REVIEW',
+                'APPROVED_PENDING_PAYMENT',
+                'PAYMENT_VERIFIED',
+                'PRODUCT_PREPARATION',
+                'PRODUCT_DELIVERED',
+                'APPROVED',
+              ].includes(a.applicationStatus)
           );
           const highlights = language === 'id' ? card.highlightsId : card.highlightsEn;
 
@@ -872,28 +1012,176 @@ export function KemitraanSayaPanel({
                   className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
                 />
               </div>
-              {tierFields.map((tf) => (
-                <div key={tf.key}>
-                  <label className="block text-xs font-medium text-[#17211B]" htmlFor={`km-tf-${tf.key}`}>
-                    {tf.label}
-                  </label>
+              {selectedTier === 'dgoinks_hub' ? (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-hours">
+                      {bi('Jam Pelayanan Operasional Hub *', 'Hub Operating Hours *')}
+                    </label>
+                    <input
+                      id="km-hub-hours"
+                      type="text"
+                      value={hubOperatingHours}
+                      onChange={(e) => setHubOperatingHours(e.target.value)}
+                      placeholder="Senin - Sabtu 08:30 - 17:00 WIB"
+                      disabled={Boolean(
+                        activeDraftApp &&
+                          !['DRAFT', 'REVISION_REQUIRED'].includes(activeDraftApp.applicationStatus)
+                      )}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-street">
+                      {bi('Alamat Lengkap Lokasi DGOINKS HUB *', 'Complete Physical Hub Address *')}
+                    </label>
+                    <input
+                      id="km-hub-street"
+                      type="text"
+                      value={hubStreetAddress}
+                      onChange={(e) => setHubStreetAddress(e.target.value)}
+                      placeholder={bi('Jalan, nomor bangunan/ruko, patokan', 'Street address, unit number')}
+                      disabled={Boolean(
+                        activeDraftApp &&
+                          !['DRAFT', 'REVISION_REQUIRED'].includes(activeDraftApp.applicationStatus)
+                      )}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-area">
+                      {bi('Wilayah Operasional / Area Layanan *', 'Operational Service Area *')}
+                    </label>
+                    <input
+                      id="km-hub-area"
+                      type="text"
+                      value={hubServiceArea}
+                      onChange={(e) => setHubServiceArea(e.target.value)}
+                      placeholder={bi('Contoh: Bandung Selatan & Cimahi', 'e.g. South Bandung & Cimahi')}
+                      disabled={Boolean(
+                        activeDraftApp &&
+                          !['DRAFT', 'REVISION_REQUIRED'].includes(activeDraftApp.applicationStatus)
+                      )}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-storage">
+                      {bi('Kesiapan Tempat & Penyimpanan Stok *', 'Place & Storage Readiness *')}
+                    </label>
+                    <input
+                      id="km-hub-storage"
+                      type="text"
+                      value={hubStorageReadiness}
+                      onChange={(e) => setHubStorageReadiness(e.target.value)}
+                      placeholder={bi('Contoh: Ruang kering bersih 20m², rak stok & meja pickup', 'e.g. Clean dry room 20m², stock shelves')}
+                      disabled={Boolean(
+                        activeDraftApp &&
+                          !['DRAFT', 'REVISION_REQUIRED'].includes(activeDraftApp.applicationStatus)
+                      )}
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+                    />
+                  </div>
+                </>
+              ) : (
+                tierFields.map((tf) => (
+                  <div key={tf.key}>
+                    <label className="block text-xs font-medium text-[#17211B]" htmlFor={`km-tf-${tf.key}`}>
+                      {tf.label}
+                    </label>
+                    <input
+                      id={`km-tf-${tf.key}`}
+                      type="text"
+                      value={tierDetails[tf.key] ?? ''}
+                      placeholder={tf.placeholder}
+                      disabled={Boolean(
+                        activeDraftApp &&
+                          !['DRAFT', 'REVISION_REQUIRED'].includes(activeDraftApp.applicationStatus)
+                      )}
+                      onChange={(e) =>
+                        setTierDetails((prev) => ({ ...prev, [tf.key]: e.target.value }))
+                      }
+                      className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+                    />
+                  </div>
+                ))
+              )}
+            </div>
+
+            {selectedTier === 'dgoinks_hub' ? (
+              <div className="rounded-[14px] border border-[#B9DBA0] bg-[#FAFFF4] p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-[#17211B] flex items-center gap-1.5">
+                      <Package className="h-4 w-4 text-[#28643B]" />
+                      <span>
+                        {DGOINKS_HUB_PACKAGE_NAME} —{' '}
+                        {formatCurrencyAmount(DGOINKS_HUB_PACKAGE_PRICE_IDR, 'IDR')}
+                      </span>
+                    </p>
+                    <p className="text-[#5A695E] mt-0.5">
+                      {bi(
+                        'ID Member otomatis Anda tetap digunakan: ',
+                        'Your existing Member ID remains unchanged: '
+                      )}
+                      <strong className="font-mono text-[#174B3D]">{user.memberId}</strong>
+                      {' · '}
+                      {bi(
+                        'Komposisi produk paket ditentukan penuh oleh perusahaan (tidak dapat diubah mitra).',
+                        'SKU composition is strictly set by the company.'
+                      )}
+                    </p>
+                  </div>
+                  <span className="font-display text-sm font-bold text-[#174B3D] tabular-nums shrink-0">
+                    {bi('Nilai Produk:', 'Product Value:')}{' '}
+                    {formatCurrencyAmount(DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR, 'IDR')}
+                  </span>
+                </div>
+
+                {hubPkgConfig && hubPkgConfig.items.length > 0 ? (
+                  <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 divide-y divide-[#DCE8D0]/60">
+                    {hubPkgConfig.items.map((it) => (
+                      <div key={it.id} className="flex items-center justify-between gap-2 py-1.5">
+                        <span className="text-[#17211B]">
+                          <strong className="font-mono">{it.sku}</strong> · {it.productName} ({it.quantity}x{' '}
+                          {it.unitLabel})
+                        </span>
+                        <span className="font-mono font-semibold text-[#174B3D] tabular-nums">
+                          {formatCurrencyAmount(it.lineTotalValue, 'IDR')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#5A695E]">
+                    {bi(
+                      'Komposisi produk paket Rp500.000 mengikuti konfigurasi aktif resmi Admin Perusahaan saat pembayaran Anda terverifikasi.',
+                      'The Rp500,000 product composition follows the official Admin package settings at payment verification.'
+                    )}
+                  </p>
+                )}
+
+                <label className="flex items-start gap-2.5 pt-1 text-xs font-medium text-[#17211B] cursor-pointer">
                   <input
-                    id={`km-tf-${tf.key}`}
-                    type="text"
-                    value={tierDetails[tf.key] ?? ''}
-                    placeholder={tf.placeholder}
+                    id="km-hub-commitment"
+                    type="checkbox"
+                    checked={hubOperationalCommitment}
                     disabled={Boolean(
                       activeDraftApp &&
                         !['DRAFT', 'REVISION_REQUIRED'].includes(activeDraftApp.applicationStatus)
                     )}
-                    onChange={(e) =>
-                      setTierDetails((prev) => ({ ...prev, [tf.key]: e.target.value }))
-                    }
-                    className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-sm text-[#17211B]"
+                    onChange={(e) => setHubOperationalCommitment(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#174B3D]"
                   />
-                </div>
-              ))}
-            </div>
+                  <span>
+                    {bi(
+                      'Saya sanggup menjalankan operasional DGOINKS HUB (penyimpanan stok, layanan pickup, pengiriman lokal, & pengadaan langsung ke PT AINK JAYA SEJAHTERA) sesuai ketentuan perusahaan.',
+                      'I commit to operating the DGOINKS HUB (inventory storage, pickup, local delivery, and direct central procurement from PT AINK JAYA SEJAHTERA).'
+                    )}
+                  </span>
+                </label>
+              </div>
+            ) : null}
 
             {selectedTier !== 'reseller' ? (
               <div className="grid gap-4 rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 sm:grid-cols-2">
@@ -1129,7 +1417,7 @@ export function KemitraanSayaPanel({
                           variant="primary"
                           size="sm"
                           disabled={busyAction}
-                          onClick={() => handleInitiatePayment(activeDraftApp.id)}
+                          onClick={() => handleInitiatePayment(activeDraftApp.id, 'reseller')}
                         >
                           <span>
                             {activeDraftApp.payment
@@ -1176,6 +1464,187 @@ export function KemitraanSayaPanel({
                       >
                         <span>{bi('Kirim Bukti Pembayaran Rp50.000', 'Submit Rp50,000 Payment Proof')}</span>
                       </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* DGOINKS HUB PARTNER Rp500.000 Post-Approval Payment & Initial Package Tracking */}
+              {activeDraftApp.partnershipTier === 'dgoinks_hub' ? (
+                <div className="space-y-3 rounded-[14px] border border-[#B9DBA0] bg-[#FAFFF4] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-[#17211B] flex items-center gap-2">
+                      <CreditCard className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
+                      <span>
+                        {bi(
+                          `4. Pembayaran Paket Tunggal ${DGOINKS_HUB_PACKAGE_NAME}: Rp500.000`,
+                          `4. ${DGOINKS_HUB_PACKAGE_NAME} Single Package Payment: Rp500,000`
+                        )}
+                      </span>
+                    </h4>
+                    <StatusBadge
+                      tone={toneForPayStatus(activeDraftApp.paymentStatus)}
+                      label={formatUnifiedPaymentStatus(
+                        activeDraftApp.paymentStatus,
+                        language,
+                        DGOINKS_HUB_PACKAGE_PRICE_IDR
+                      )}
+                    />
+                  </div>
+
+                  {['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'REVISION_REQUIRED'].includes(
+                    activeDraftApp.applicationStatus
+                  ) ? (
+                    <p className="text-xs text-[#5A695E]">
+                      {bi(
+                        'Tagihan paket tunggal DGOINKS HUB PARTNER Rp500.000 baru diterbitkan setelah Admin menyetujui verifikasi awal lokasi & kesiapan Hub Anda. Tidak ada biaya pendaftaran maupun aktivasi tambahan.',
+                        'The Rp500,000 DGOINKS HUB PARTNER invoice is issued only after initial Admin verification approval. Zero additional registration or activation fees apply.'
+                      )}
+                    </p>
+                  ) : activeDraftApp.applicationStatus === 'EXPIRED' ? (
+                    <div className="rounded-[10px] border border-[#F4CCD1] bg-[#FCEEEF] p-3 text-xs text-[#9F303F]">
+                      {bi(
+                        `Pengajuan DGOINKS HUB ini kedaluwarsa karena melewati batas waktu pembayaran 30 hari. Akun Member Anda (${user.memberId}) tetap aktif.`,
+                        `This application expired after the 30-day payment window. Your Member ID (${user.memberId}) remains active.`
+                      )}
+                    </div>
+                  ) : activeDraftApp.applicationStatus === 'APPROVED_PENDING_PAYMENT' ? (
+                    <div className="space-y-3 pt-1">
+                      <div className="rounded-[10px] border border-[#D8C49A] bg-[#FFF8E6] p-3 text-xs text-[#664A12]">
+                        {bi(
+                          `Persetujuan awal disetujui! Selesaikan pembayaran paket Rp500.000 sebelum ${
+                            activeDraftApp.paymentDueAt || activeDraftApp.hubTimeline?.paymentDueAt
+                              ? new Date(
+                                  (activeDraftApp.paymentDueAt ||
+                                    activeDraftApp.hubTimeline?.paymentDueAt)!
+                                ).toLocaleDateString('id-ID')
+                              : '30 hari'
+                          }${
+                            activeDraftApp.hubTimeline
+                              ? ` (sisa ${activeDraftApp.hubTimeline.daysRemaining} hari)`
+                              : ''
+                          }.`,
+                          `Initial approval granted! Complete the Rp500,000 payment before the 30-day deadline.`
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-end gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-pay-method">
+                            {bi('Kanal Pembayaran Resmi', 'Official Payment Channel')}
+                          </label>
+                          <select
+                            id="km-hub-pay-method"
+                            value={payMethod}
+                            onChange={(e) => setPayMethod(e.target.value as 'bank_transfer' | 'qris')}
+                            className="mt-1 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs text-[#17211B]"
+                          >
+                            <option value="bank_transfer">Transfer Bank Resmi (PT AINK JAYA SEJAHTERA)</option>
+                            <option value="qris">QRIS Resmi DGOINKS</option>
+                          </select>
+                        </div>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={busyAction}
+                          onClick={() => handleInitiatePayment(activeDraftApp.id, 'dgoinks_hub')}
+                        >
+                          <span>
+                            {activeDraftApp.payment
+                              ? bi(
+                                  `Tagihan Resmi: ${activeDraftApp.payment.paymentNumber}`,
+                                  `Invoice: ${activeDraftApp.payment.paymentNumber}`
+                                )
+                              : bi('Lihat / Buat Tagihan Rp500.000', 'Issue Rp500,000 Invoice')}
+                          </span>
+                        </Button>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-pay-ref">
+                            {bi('Nomor Referensi Transfer / Payment Gateway', 'Transfer / Gateway Reference')}
+                          </label>
+                          <input
+                            id="km-hub-pay-ref"
+                            type="text"
+                            value={gatewayRef}
+                            onChange={(e) => setGatewayRef(e.target.value)}
+                            placeholder="HUBTRX-2026-..."
+                            className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs text-[#17211B]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-hub-pay-note">
+                            {bi('Catatan Bukti Pembayaran', 'Payment Proof Notes')}
+                          </label>
+                          <input
+                            id="km-hub-pay-note"
+                            type="text"
+                            value={proofNotes}
+                            onChange={(e) => setProofNotes(e.target.value)}
+                            placeholder={bi('Nama pengirim & bank', 'Sender name & bank')}
+                            className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs text-[#17211B]"
+                          />
+                        </div>
+                      </div>
+
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busyAction}
+                        onClick={() => handleSubmitPaymentProof(activeDraftApp.id)}
+                      >
+                        <span>
+                          {bi(
+                            'Kirim Bukti Pembayaran Rp500.000 (Menunggu Verifikasi Server)',
+                            'Submit Rp500,000 Proof (Awaiting Server Verification)'
+                          )}
+                        </span>
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {activeDraftApp.packageOrder ? (
+                    <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#17211B] flex items-center gap-1.5">
+                          <Truck className="h-4 w-4 text-[#28643B]" />
+                          <span>
+                            {bi('Pesanan Paket Awal:', 'Initial Package Order:')}{' '}
+                            {activeDraftApp.packageOrder.orderNumber}
+                          </span>
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-[#28643B] tabular-nums">
+                          {activeDraftApp.packageOrder.fulfillmentStatus}
+                        </span>
+                      </div>
+                      {activeDraftApp.packageOrder.items.length > 0 ? (
+                        <div className="divide-y divide-[#DCE8D0]/60 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-1">
+                          {activeDraftApp.packageOrder.items.map((it, idx) => (
+                            <div key={`${it.productId || idx}`} className="flex justify-between py-1">
+                              <span>
+                                {it.productNameSnapshot || it.productId} ({it.quantity}x)
+                              </span>
+                              <span className="font-mono font-semibold tabular-nums">
+                                {formatCurrencyAmount(it.lineTotalValue ?? 0, 'IDR')}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                      {activeDraftApp.packageOrder.deliveredAt ? (
+                        <p className="text-[11px] text-[#28643B]">
+                          {bi('Serah Terima / Pengiriman:', 'Delivery / Handover:')}{' '}
+                          {activeDraftApp.packageOrder.courierName || '-'}{' '}
+                          {activeDraftApp.packageOrder.trackingNumber
+                            ? `· ${activeDraftApp.packageOrder.trackingNumber}`
+                            : ''}
+                          {activeDraftApp.packageOrder.deliveryProofNotes
+                            ? ` — ${activeDraftApp.packageOrder.deliveryProofNotes}`
+                            : ''}
+                        </p>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -1251,12 +1720,14 @@ export function KemitraanSayaPanel({
                       <h4 className="mt-0.5 font-display text-base font-bold text-[#17211B]">
                         {app.companyOrStoreName}
                       </h4>
-                      <p className="mt-0.5 text-xs text-[#5A695E]">
+                      <p className="mt-0.5 text-xs text-[#5A695E] tabular-nums">
                         {app.cityProvince}
                         {app.district ? ` · ${app.district}` : ''}
                         {requiresRegistrationFee(app.partnershipTier)
                           ? ` · Biaya Daftar: Rp${AFFILIATE_RESELLER_REGISTRATION_FEE_IDR.toLocaleString('id-ID')}`
-                          : ''}
+                          : app.partnershipTier === 'dgoinks_hub'
+                            ? ` · Paket Tunggal: Rp${DGOINKS_HUB_PACKAGE_PRICE_IDR.toLocaleString('id-ID')}`
+                            : ''}
                       </p>
                     </div>
 
@@ -1267,7 +1738,13 @@ export function KemitraanSayaPanel({
                       />
                       <StatusBadge
                         tone={toneForPayStatus(app.paymentStatus)}
-                        label={`${bi('Bayar', 'Pay')}: ${formatUnifiedPaymentStatus(app.paymentStatus, language)}`}
+                        label={`${bi('Bayar', 'Pay')}: ${formatUnifiedPaymentStatus(
+                          app.paymentStatus,
+                          language,
+                          app.partnershipTier === 'dgoinks_hub'
+                            ? DGOINKS_HUB_PACKAGE_PRICE_IDR
+                            : undefined
+                        )}`}
                       />
                       <StatusBadge
                         tone={toneForActivation(app.activationStatus)}
@@ -1290,7 +1767,10 @@ export function KemitraanSayaPanel({
                           ? bi('Edit & Kirim Pengajuan', 'Edit & Submit')
                           : requiresRegistrationFee(app.partnershipTier) && app.paymentStatus !== 'PAID'
                             ? bi('Detail & Bayar Rp50.000', 'Details & Pay Rp50,000')
-                            : bi('Lihat Detail & Dokumen', 'View Details & Docs')}
+                            : app.partnershipTier === 'dgoinks_hub' &&
+                                app.applicationStatus === 'APPROVED_PENDING_PAYMENT'
+                              ? bi('Detail & Bayar Paket Rp500.000', 'Details & Pay Rp500,000')
+                              : bi('Lihat Detail & Dokumen', 'View Details & Docs')}
                       </span>
                     </Button>
                     {canCancelPartnerApplication(app.applicationStatus as any) ? (

@@ -34,6 +34,7 @@ import {
   productPrices,
   products,
   productVariants,
+  resellerPackageOrders,
   resellerPricingRules,
   resellerStockOrderItems,
   resellerStockOrders,
@@ -311,6 +312,41 @@ export function registerDgoinksHubRoutes(app: Express) {
 
       const permissions = parseHubPermissions(hp?.permissionsJson);
 
+      let initialPackage: Record<string, unknown> | null = null;
+      if (latestApp?.packageOrderId) {
+        const pkgOrdRows = await db
+          .select()
+          .from(resellerPackageOrders)
+          .where(eq(resellerPackageOrders.id, latestApp.packageOrderId))
+          .limit(1);
+        const ord = pkgOrdRows[0];
+        if (ord) {
+          let parsedItems: unknown[] = [];
+          try {
+            parsedItems = JSON.parse(ord.itemsSnapshotJson || '[]');
+          } catch {
+            parsedItems = [];
+          }
+          initialPackage = {
+            orderId: ord.id,
+            orderNumber: ord.orderNumber,
+            packageCode: ord.packageCodeSnapshot,
+            packageName: ord.packageNameSnapshot,
+            packagePriceAmount: ord.totalAmountSnapshot,
+            productValueAmount: ord.productValueSnapshot,
+            paymentStatus: ord.paymentStatus,
+            fulfillmentStatus: ord.fulfillmentStatus,
+            courierName: ord.courierName,
+            trackingNumber: ord.trackingNumber,
+            deliveryProofUrl: ord.deliveryProofUrl,
+            deliveryProofNotes: ord.deliveryProofNotes,
+            preparedAt: ord.preparedAt,
+            deliveredAt: ord.deliveredAt,
+            items: parsedItems,
+          };
+        }
+      }
+
       return res.json({
         ok: true,
         operationalStatus,
@@ -325,6 +361,7 @@ export function registerDgoinksHubRoutes(app: Express) {
           roleCode: user.roleCode,
         },
         application: latestApp ? { ...latestApp, history } : null,
+        initialPackage,
         partnerProfile: isHubPartner ? user.partnerProfile : null,
         hubProfile: hp,
         warehouse: whRows[0] ?? null,
@@ -781,6 +818,27 @@ export function registerDgoinksHubRoutes(app: Express) {
           ['shipped', 'completed'].includes(o.orderStatus)
         ).length;
 
+        const initialPkgRows = await db
+          .select()
+          .from(resellerPackageOrders)
+          .where(
+            and(
+              eq(resellerPackageOrders.userId, ctx.userId),
+              eq(resellerPackageOrders.partnerTierSnapshot, 'dgoinks_hub')
+            )
+          )
+          .orderBy(desc(resellerPackageOrders.createdAt))
+          .limit(1);
+        const rawInitPkg = initialPkgRows[0] ?? null;
+        let parsedInitItems: unknown[] = [];
+        if (rawInitPkg?.itemsSnapshotJson) {
+          try {
+            parsedInitItems = JSON.parse(rawInitPkg.itemsSnapshotJson);
+          } catch {
+            parsedInitItems = [];
+          }
+        }
+
         return res.json({
           ok: true,
           identity: {
@@ -795,6 +853,7 @@ export function registerDgoinksHubRoutes(app: Express) {
               ctx.partnerProfile?.cityProvince ||
               '-',
             cityProvince: ctx.partnerProfile?.cityProvince ?? '-',
+            serviceArea: ctx.hubProfile.serviceArea ?? ctx.partnerProfile?.cityProvince ?? '-',
             operationalPhone: ctx.hubProfile.operationalPhone ?? ctx.partnerProfile?.phoneWhatsapp,
             operationalStatus: ctx.hubProfile.operationalStatus,
             verificationStatus: ctx.partnerProfile?.verificationStatus ?? 'approved',
@@ -809,6 +868,24 @@ export function registerDgoinksHubRoutes(app: Express) {
               trainingCenterEnabled: Boolean(ctx.hubProfile.trainingCenterEnabled),
             },
           },
+          initialPackage: rawInitPkg
+            ? {
+                orderId: rawInitPkg.id,
+                orderNumber: rawInitPkg.orderNumber,
+                packageCode: rawInitPkg.packageCodeSnapshot,
+                packageName: rawInitPkg.packageNameSnapshot,
+                packagePriceAmount: rawInitPkg.totalAmountSnapshot,
+                productValueAmount: rawInitPkg.productValueSnapshot,
+                paymentStatus: rawInitPkg.paymentStatus,
+                fulfillmentStatus: rawInitPkg.fulfillmentStatus,
+                courierName: rawInitPkg.courierName,
+                trackingNumber: rawInitPkg.trackingNumber,
+                deliveryProofUrl: rawInitPkg.deliveryProofUrl,
+                deliveryProofNotes: rawInitPkg.deliveryProofNotes,
+                deliveredAt: rawInitPkg.deliveredAt,
+                items: parsedInitItems,
+              }
+            : null,
           permissions: ctx.permissions,
           kpis: {
             ordersToday,

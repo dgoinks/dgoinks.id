@@ -29,6 +29,11 @@ import {
   formatPartnershipLifecycleLabel,
 } from '../shared/resellerPackages';
 import {
+  DGOINKS_HUB_PACKAGE_NAME,
+  DGOINKS_HUB_PACKAGE_PRICE_IDR,
+  DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR,
+} from '../shared/dgoinksHubPackage';
+import {
   HUB_OPERATIONAL_STATUSES,
   formatHubOperationalStatusLabel,
 } from '../shared/dgoinksHub';
@@ -77,6 +82,17 @@ export function PartnershipPage({
 
   // DGOINKS Hub Single-Account Application State
   const [hubStatusData, setHubStatusData] = useState<any | null>(null);
+  const [hubPackageConfig, setHubPackageConfig] = useState<{
+    configured: boolean;
+    items: Array<{
+      id: string;
+      sku: string;
+      productName: string;
+      unitLabel: string;
+      quantity: number;
+      lineTotalValue: number;
+    }>;
+  } | null>(null);
   const [hubOwnerName, setHubOwnerName] = useState(authUser?.fullName ?? '');
   const [hubName, setHubName] = useState('');
   const [hubStreetAddress, setHubStreetAddress] = useState('');
@@ -197,6 +213,21 @@ export function PartnershipPage({
   }, [authUser]);
 
   const loadHubStatus = useCallback(async () => {
+    try {
+      const pkgRes = await apiFetch('/api/hub/package-config', { credentials: 'same-origin' }).catch(
+        () => null
+      );
+      if (pkgRes && pkgRes.ok) {
+        const pkgJson = await pkgRes.json();
+        setHubPackageConfig({
+          configured: Boolean(pkgJson.configured),
+          items: Array.isArray(pkgJson.items) ? pkgJson.items : [],
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+
     if (!authUser) {
       setHubStatusData(null);
       return;
@@ -1408,19 +1439,46 @@ export function PartnershipPage({
                   )}
                 </p>
 
-                <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 text-xs text-[#28643B] space-y-1">
-                  <p className="font-semibold">
-                    {bi(
-                      'Kebijakan Biaya Pendaftaran DGOINKS Hub',
-                      'DGOINKS Hub Fee & Deposit Policy'
-                    )}
-                  </p>
+                <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3.5 text-xs text-[#28643B] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-[#17211B]">{DGOINKS_HUB_PACKAGE_NAME}</p>
+                    <span className="font-mono font-bold text-[#174B3D] tabular-nums">
+                      {formatCurrencyAmount(DGOINKS_HUB_PACKAGE_PRICE_IDR, 'IDR')}
+                    </span>
+                  </div>
                   <p className="leading-relaxed text-[#5A695E]">
                     {bi(
-                      'Tidak ada biaya pendaftaran, biaya paket Hub, deposit, atau biaya operasional otomatis tanpa kebijakan tertulis resmi PT AINK JAYA SEJAHTERA.',
-                      'No registration fees, Hub package charges, or deposits apply without official company policy.'
+                      `Satu paket tunggal dengan nilai produk resmi Rp${DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR.toLocaleString('id-ID')}. Tidak ada varian Starter/Standard/Premium, tanpa biaya pendaftaran/aktivasi tambahan, dan tanpa biaya perpanjangan bulanan/tahunan. Tagihan diterbitkan setelah verifikasi awal Admin (batas 30 hari).`,
+                      `Single official package with Rp${DGOINKS_HUB_PACKAGE_PRODUCT_VALUE_IDR.toLocaleString('id-ID')} retail product value. Zero extra registration, activation, or recurring fees. Invoice issued only after initial Admin verification (30-day window).`
                     )}
                   </p>
+                  {hubPackageConfig && hubPackageConfig.items.length > 0 ? (
+                    <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-1.5 divide-y divide-[#DCE8D0]/60 text-[11px]">
+                      {hubPackageConfig.items.map((it) => (
+                        <div key={it.id} className="flex items-center justify-between gap-2 py-1">
+                          <span className="text-[#17211B]">
+                            <strong className="font-mono">{it.sku}</strong> · {it.productName} ({it.quantity}x)
+                          </span>
+                          <span className="font-mono font-semibold text-[#174B3D] tabular-nums">
+                            {formatCurrencyAmount(it.lineTotalValue, 'IDR')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {authUser && onNavigate ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onNavigate('portal')}
+                      className="w-full whitespace-nowrap"
+                    >
+                      {bi(
+                        'Ajukan & Kelola via Kemitraan Saya (10-Tahap Lengkap)',
+                        'Apply & Manage in My Partnerships (Full 10-Stage Flow)'
+                      )}
+                    </Button>
+                  ) : null}
                 </div>
 
                 {authUser ? (

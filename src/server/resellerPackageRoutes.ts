@@ -93,7 +93,11 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
 export async function loadEnrichedPackages(db: DbInstance, options?: { onlyPurchasable?: boolean }) {
   const [pkgRows, pkgItems, whRows, balRows, orderRows, prodRows, varRows, priceRows] =
     await Promise.all([
-      db.select().from(resellerPackages).orderBy(asc(resellerPackages.sortOrder), asc(resellerPackages.name)),
+      db
+        .select()
+        .from(resellerPackages)
+        .where(sql`COALESCE(${resellerPackages.partnerTier}, 'reseller') != 'dgoinks_hub'`)
+        .orderBy(asc(resellerPackages.sortOrder), asc(resellerPackages.name)),
       db.select().from(resellerPackageItems),
       db.select().from(warehouses),
       db.select().from(inventoryBalances),

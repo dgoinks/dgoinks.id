@@ -13,7 +13,6 @@ import {
   auditLogs,
   commissionRecords,
   customerProfiles,
-  hubProfiles,
   inventoryStocks,
   orderItems,
   orders,
@@ -30,6 +29,7 @@ import {
   payments,
   productCategories,
   products,
+  resellerPackageOrders,
   roles,
   supplierProductProposals,
   suppliers,
@@ -42,6 +42,11 @@ import {
   mapCommissionLifecycleStatus,
   OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS,
 } from '../shared/commissionWallet';
+import {
+  DGOINKS_HUB_PACKAGE_PRICE_IDR,
+  evaluateHubPaymentTimeline,
+  validateHubApplicationSubmissionInput,
+} from '../shared/dgoinksHubPackage';
 import type { AuthenticatedUser, PartnershipTierCode, RoleCode } from '../shared/ecosystem';
 import {
   AFFILIATE_RESELLER_AGREEMENT_VERSION,
@@ -74,13 +79,21 @@ import {
 } from './stage2Routes';
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
-import { ensureHubWarehouse, ensureResellerWarehouse } from './inventoryHelpers';
+import { ensureResellerWarehouse } from './inventoryHelpers';
 import { processAffiliatePayoutDecision } from './prompt6FinanceRoutes';
 import {
   buildAffiliateCookieHeaders,
   getAffiliateAttributionSettings,
   verifyAffiliateContextCookie,
 } from './affiliateAttributionHelpers';
+import {
+  activateHubAfterDelivery,
+  approveHubInitialAndEmitInvoice,
+  deliverHubPackageOrder,
+  prepareHubPackageOrder,
+  sweepHubApplicationDeadlines,
+  verifyHubPaymentAndCreatePackageOrder,
+} from './hubPackageRoutes';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 type AuthedRequest = Request & { authUser?: AuthenticatedUser };
@@ -723,7 +736,11 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       new Set(apps.map((a) => a.organizationId).filter((id): id is string => Boolean(id)))
     );
 
-    const [docs, agreements, payRows, histories, applicantUsers, orgRows, memRows] =
+    const pkgOrderIds = Array.from(
+      new Set(apps.map((a) => a.packageOrderId).filter((id): id is string => Boolean(id)))
+    );
+
+    const [docs, agreements, payRows, histories, applicantUsers, orgRows, memRows, pkgOrderRows] =
       await Promise.all([
         db
           .select()
@@ -767,6 +784,12 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               .from(partnerTierMemberships)
               .where(inArray(partnerTierMemberships.userId, userIds))
           : Promise.resolve([]),
+        pkgOrderIds.length > 0
+          ? db
+              .select()
+              .from(resellerPackageOrders)
+              .where(inArray(resellerPackageOrders.id, pkgOrderIds))
+          : Promise.resolve([]),
       ]);
 
     const docMap = new Map<string, typeof docs>();
@@ -796,6 +819,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     const userMap = new Map(applicantUsers.map((u) => [u.id, u]));
     const orgMap = new Map(orgRows.map((o) => [o.id, o]));
     const memMap = new Map(memRows.map((m) => [`${m.userId}:${m.partnerTier}`, m]));
+    const pkgOrderMap = new Map(pkgOrderRows.map((o) => [o.id, o]));
 
     return apps.map((appItem) => {
       const unifiedStatus =
@@ -806,7 +830,18 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         getInitialPaymentStatusForTier(appItem.partnershipTier);
       const activationStatus =
         (appItem.activationStatus as UnifiedActivationStatus) ||
-        (unifiedStatus === 'APPROVED' ? 'ACTIVE' : 'INACTIVE');
+        (unifiedStatus === 'APPROVED' || unifiedStatus === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE');
+      const rawPkgOrder = appItem.packageOrderId
+        ? pkgOrderMap.get(appItem.packageOrderId) ?? null
+        : null;
+      let parsedPkgItems: unknown[] = [];
+      if (rawPkgOrder?.itemsSnapshotJson) {
+        try {
+          parsedPkgItems = JSON.parse(rawPkgOrder.itemsSnapshotJson);
+        } catch {
+          parsedPkgItems = [];
+        }
+      }
 
       return {
         ...appItem,
@@ -814,6 +849,25 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         paymentStatus,
         activationStatus,
         registrationFeeAmount: getRequiredRegistrationFeeAmount(appItem.partnershipTier),
+        hubPackageAmount:
+          appItem.partnershipTier === 'dgoinks_hub' ? DGOINKS_HUB_PACKAGE_PRICE_IDR : 0,
+        hubTimeline:
+          appItem.partnershipTier === 'dgoinks_hub'
+            ? evaluateHubPaymentTimeline({
+                applicationStatus: unifiedStatus,
+                paymentStatus,
+                approvedAt: appItem.approvedAt,
+                paymentDueAt: appItem.paymentDueAt,
+                reminderDay7SentAt: appItem.reminderDay7SentAt,
+                reminderDay14SentAt: appItem.reminderDay14SentAt,
+              })
+            : null,
+        packageOrder: rawPkgOrder
+          ? {
+              ...rawPkgOrder,
+              items: parsedPkgItems,
+            }
+          : null,
         documents: docMap.get(appItem.id) ?? [],
         agreement: agreeMap.get(appItem.id) ?? null,
         payment: payMap.get(appItem.id) ?? null,
@@ -834,6 +888,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       const db = getDb()!;
       const user = req.authUser!;
       try {
+        await sweepHubApplicationDeadlines(db).catch(() => null);
         const items = await loadEnrichedApplications(
           db,
           eq(partnerApplications.userId, user.id)
@@ -941,9 +996,17 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           );
 
         const openApp = existingApps.find((a) =>
-          ['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'REVISION_REQUIRED'].includes(
-            a.applicationStatus
-          )
+          [
+            'DRAFT',
+            'SUBMITTED',
+            'UNDER_REVIEW',
+            'REVISION_REQUIRED',
+            'APPROVED_PENDING_PAYMENT',
+            'PAYMENT_VERIFIED',
+            'PRODUCT_PREPARATION',
+            'PRODUCT_DELIVERED',
+            'ACTIVE',
+          ].includes(a.applicationStatus)
         );
         if (openApp) {
           return res.status(409).json({
@@ -1261,6 +1324,38 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           return res.status(400).json({ ok: false, message: check.reason });
         }
 
+        if (appRow.partnershipTier === 'dgoinks_hub') {
+          let detailsObj: Record<string, unknown> = {};
+          try {
+            detailsObj = appRow.businessDetailsJson ? JSON.parse(appRow.businessDetailsJson) : {};
+          } catch {
+            detailsObj = {};
+          }
+          const hubCheck = validateHubApplicationSubmissionInput({
+            applicantName: appRow.applicantName,
+            companyOrStoreName: appRow.companyOrStoreName,
+            phoneWhatsapp: appRow.phoneWhatsapp,
+            cityProvince: appRow.cityProvince,
+            streetAddress: String(detailsObj.streetAddress ?? ''),
+            serviceArea: String(detailsObj.serviceArea ?? appRow.cityProvince),
+            storageReadiness: String(
+              detailsObj.storageReadiness ?? detailsObj.storageCapacityDesc ?? ''
+            ),
+            operatingHours: String(
+              detailsObj.operatingHours ?? detailsObj.operatingSchedule ?? ''
+            ),
+            operationalCommitment: detailsObj.operationalCommitment === true,
+            businessSummary: appRow.businessSummary,
+          });
+          if (!hubCheck.valid) {
+            return res.status(400).json({
+              ok: false,
+              message: Object.values(hubCheck.errors)[0] || 'Lengkapi formulir pengajuan DGOINKS HUB.',
+              errors: hubCheck.errors,
+            });
+          }
+        }
+
         const nowIso = new Date().toISOString();
         const isResubmit = appRow.applicationStatus === 'REVISION_REQUIRED';
         const nextAppStatus: UnifiedApplicationStatus = isResubmit ? 'UNDER_REVIEW' : 'SUBMITTED';
@@ -1553,10 +1648,33 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           return res.status(403).json({ ok: false, message: 'Akses ditolak.' });
         }
 
-        const amountCheck = validateRegistrationPaymentAmount(appRow.partnershipTier, requestedAmount);
-        if (!amountCheck.valid) {
-          return res.status(400).json({ ok: false, message: amountCheck.reason });
+        const isHubTier = appRow.partnershipTier === 'dgoinks_hub';
+        if (isHubTier) {
+          if (appRow.applicationStatus !== 'APPROVED_PENDING_PAYMENT') {
+            return res.status(400).json({
+              ok: false,
+              message:
+                appRow.applicationStatus === 'EXPIRED'
+                  ? 'Pengajuan DGOINKS HUB ini sudah kedaluwarsa (melewati batas pembayaran 30 hari).'
+                  : 'Tagihan paket DGOINKS HUB PARTNER Rp500.000 baru tersedia setelah Admin menyetujui verifikasi awal pengajuan.',
+            });
+          }
+          if (req.body?.amount !== undefined && Number(req.body.amount) !== DGOINKS_HUB_PACKAGE_PRICE_IDR) {
+            return res.status(400).json({
+              ok: false,
+              message: 'Nominal tagihan paket tunggal DGOINKS HUB PARTNER wajib tepat Rp500.000.',
+            });
+          }
+        } else {
+          const amountCheck = validateRegistrationPaymentAmount(appRow.partnershipTier, requestedAmount);
+          if (!amountCheck.valid) {
+            return res.status(400).json({ ok: false, message: amountCheck.reason });
+          }
         }
+
+        const expectedAmount = isHubTier
+          ? DGOINKS_HUB_PACKAGE_PRICE_IDR
+          : AFFILIATE_RESELLER_REGISTRATION_FEE_IDR;
 
         const existingPay = await db
           .select()
@@ -1569,13 +1687,18 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           return res.json({
             ok: true,
             payment: existingPay[0],
-            message: 'Biaya pendaftaran Rp50.000 sudah terverifikasi PAID.',
+            message: isHubTier
+              ? 'Pembayaran paket DGOINKS HUB PARTNER Rp500.000 sudah terverifikasi PAID.'
+              : 'Biaya pendaftaran Rp50.000 sudah terverifikasi PAID.',
           });
         }
 
         const paymentId = existingPay[0]?.id ?? crypto.randomUUID();
-        const paymentNumber = existingPay[0]?.paymentNumber ?? generateDocCode('REGPAY');
-        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        const paymentNumber =
+          existingPay[0]?.paymentNumber ?? generateDocCode(isHubTier ? 'HUBPAY' : 'REGPAY');
+        const expiresAt = isHubTier
+          ? appRow.paymentDueAt ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+          : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
         if (existingPay.length === 0) {
           await db.insert(partnerPayments).values({
@@ -1584,7 +1707,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             applicationId: appId,
             userId: user.id,
             partnershipTier: appRow.partnershipTier,
-            amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+            amount: expectedAmount,
             currency: 'IDR',
             paymentMethod,
             paymentChannel: paymentMethod === 'qris' ? 'qris_official' : 'manual_transfer',
@@ -1595,7 +1718,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
 
         await writeAuditLog(db, user.id, 'partnership_payment_initiated', 'partner_payments', paymentId, {
           paymentNumber,
-          amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+          amount: expectedAmount,
           paymentMethod,
         });
 
@@ -1611,7 +1734,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           instructions: {
             beneficiaryName: 'PT AINK JAYA SEJAHTERA',
             bankName: 'BCA / BRI / QRIS Resmi DGOINKS',
-            amountIdr: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+            amountIdr: expectedAmount,
             note: `Cantumkan nomor tagihan ${paymentNumber} atau Member ID ${user.memberId}`,
           },
         });
@@ -1642,7 +1765,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       if (gatewayReference.length < 4 && proofNotes.length < 4 && !proofImageUrl) {
         return res.status(400).json({
           ok: false,
-          message: 'Mohon masukkan nomor referensi transfer atau catatan bukti pembayaran Rp50.000.',
+          message: 'Mohon masukkan nomor referensi transfer atau catatan bukti pembayaran.',
         });
       }
 
@@ -1659,13 +1782,28 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         if (appRow.userId !== user.id) {
           return res.status(403).json({ ok: false, message: 'Akses ditolak.' });
         }
-        if (!requiresRegistrationFee(appRow.partnershipTier)) {
+
+        const isHubTier = appRow.partnershipTier === 'dgoinks_hub';
+        if (isHubTier) {
+          if (appRow.applicationStatus !== 'APPROVED_PENDING_PAYMENT') {
+            return res.status(400).json({
+              ok: false,
+              message:
+                appRow.applicationStatus === 'EXPIRED'
+                  ? 'Tagihan sudah kedaluwarsa (EXPIRED) karena melewati batas 30 hari.'
+                  : 'Bukti pembayaran DGOINKS HUB PARTNER Rp500.000 hanya dapat dikirim setelah tagihan resmi diterbitkan oleh Admin.',
+            });
+          }
+        } else if (!requiresRegistrationFee(appRow.partnershipTier)) {
           return res.status(400).json({
             ok: false,
             message: 'Kategori kemitraan ini tidak memerlukan biaya pendaftaran.',
           });
         }
 
+        const expectedAmount = isHubTier
+          ? DGOINKS_HUB_PACKAGE_PRICE_IDR
+          : AFFILIATE_RESELLER_REGISTRATION_FEE_IDR;
         const nowIso = new Date().toISOString();
         let paymentId: string;
         const payRows = await db
@@ -1679,11 +1817,11 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           paymentId = crypto.randomUUID();
           await db.insert(partnerPayments).values({
             id: paymentId,
-            paymentNumber: generateDocCode('REGPAY'),
+            paymentNumber: generateDocCode(isHubTier ? 'HUBPAY' : 'REGPAY'),
             applicationId: appId,
             userId: user.id,
             partnershipTier: appRow.partnershipTier,
-            amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+            amount: expectedAmount,
             currency: 'IDR',
             paymentMethod: 'bank_transfer',
             paymentChannel: 'manual_transfer',
@@ -1717,8 +1855,10 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
 
         await emitAdminNotification(db, {
           category: 'partner_application',
-          title: `Verifikasi Pembayaran Pendaftaran Affiliate Reseller (Rp50.000)`,
-          message: `${appRow.companyOrStoreName} (${user.memberId}) mengunggah bukti pembayaran pendaftaran Rp50.000 (${gatewayReference || 'Manual Proof'}).`,
+          title: isHubTier
+            ? 'Verifikasi Pembayaran DGOINKS HUB PARTNER (Rp500.000)'
+            : 'Verifikasi Pembayaran Pendaftaran Affiliate Reseller (Rp50.000)',
+          message: `${appRow.companyOrStoreName} (${user.memberId}) mengunggah bukti pembayaran Rp${expectedAmount.toLocaleString('id-ID')} (${gatewayReference || 'Manual Proof'}). Verifikasi server diperlukan sebelum pesanan paket atau aktivasi diproses.`,
           severity: 'info',
           targetEntity: 'partner_payments',
           targetId: paymentId,
@@ -1727,7 +1867,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
 
         await writeAuditLog(db, user.id, 'partnership_payment_proof_submitted', 'partner_payments', paymentId, {
           applicationId: appId,
-          amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+          amount: expectedAmount,
           gatewayReference,
         });
 
@@ -1735,7 +1875,9 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         return res.json({
           ok: true,
           item: items[0],
-          message: 'Bukti pembayaran Rp50.000 dikirim untuk verifikasi Admin/Keuangan.',
+          message: isHubTier
+            ? 'Bukti pembayaran Rp500.000 tercatat (PENDING). Menunggu verifikasi pembayaran di server sebelum pesanan paket diproses.'
+            : 'Bukti pembayaran Rp50.000 dikirim untuk verifikasi Admin/Keuangan.',
         });
       } catch (err) {
         return res.status(500).json({
@@ -1787,6 +1929,38 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     }
 
     const pay = payRows[0];
+    if (pay.partnershipTier === 'dgoinks_hub' && status === 'PAID') {
+      const appRows = await db
+        .select()
+        .from(partnerApplications)
+        .where(eq(partnerApplications.id, pay.applicationId))
+        .limit(1);
+      if (appRows.length > 0) {
+        const result = await verifyHubPaymentAndCreatePackageOrder(db, {
+          application: appRows[0],
+          actorUserId: null,
+          actorEmail: 'payment-gateway-webhook',
+          gatewayReference,
+          notes: 'Pembayaran Rp500.000 terverifikasi otomatis via payment gateway webhook.',
+        });
+        if (!result.ok) {
+          return res.status(result.statusCode).json(result);
+        }
+        await writeAuditLog(db, null, 'partnership_payment_webhook', 'partner_payments', pay.id, {
+          paymentNumber,
+          status,
+          packageOrderId: result.packageOrderId,
+        });
+        return res.json({
+          ok: true,
+          paymentNumber,
+          status,
+          packageOrderId: result.packageOrderId,
+          orderNumber: result.orderNumber,
+        });
+      }
+    }
+
     const nowIso = new Date().toISOString();
     await db.transaction(async (tx) => {
       await tx
@@ -2836,6 +3010,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       const search = String(req.query.search ?? '').trim().toLowerCase();
 
       try {
+        await sweepHubApplicationDeadlines(db).catch(() => null);
         const allItems = await loadEnrichedApplications(db);
         const filteredByMenu = filterAdminApplicationsBySubmenu(allItems, submenu);
         const items = search
@@ -2969,6 +3144,8 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           'request_revision',
           'verify_payment',
           'reject_payment',
+          'prepare_hub_package',
+          'deliver_hub_package',
           'approve',
           'activate',
           'reject',
@@ -2979,7 +3156,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         return res.status(400).json({ ok: false, message: 'Aksi manajemen kemitraan tidak valid.' });
       }
 
-      // Only admin/super_admin/ceo may approve/activate/reject/suspend/revoke; finance_officer may verify/reject payment
+      // Only admin/super_admin/ceo may approve/activate/reject/suspend/revoke/fulfill; finance_officer may verify/reject payment
       const isFinanceAction = action === 'verify_payment' || action === 'reject_payment';
       if (!isFinanceAction && !isAdminRole(actor.roleCode) && actor.roleCode !== 'ceo') {
         return res.status(403).json({
@@ -3009,7 +3186,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
 
         // Non-self-approval rule on all approval/payment verification/rejection actions
         if (
-          ['verify_payment', 'approve', 'activate', 'reject'].includes(action) &&
+          ['verify_payment', 'approve', 'activate', 'reject', 'prepare_hub_package', 'deliver_hub_package'].includes(action) &&
           ((application.userId && application.userId === actor.id) ||
             application.email.toLowerCase() === actor.email.toLowerCase())
         ) {
@@ -3064,6 +3241,49 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             });
           });
         } else if (action === 'verify_payment') {
+          if (tier === 'dgoinks_hub') {
+            const rawAppRows = await db
+              .select()
+              .from(partnerApplications)
+              .where(eq(partnerApplications.id, appId))
+              .limit(1);
+            const hubPayRes = await verifyHubPaymentAndCreatePackageOrder(db, {
+              application: rawAppRows[0],
+              actorUserId: actor.id,
+              actorEmail: actor.email,
+              gatewayReference:
+                typeof req.body?.gatewayReference === 'string'
+                  ? req.body.gatewayReference.trim() || null
+                  : null,
+              notes: reason,
+            });
+            if (!hubPayRes.ok) {
+              return res.status(hubPayRes.statusCode).json(hubPayRes);
+            }
+            await writeAuditLog(
+              db,
+              actor.id,
+              'partnership_admin_verify_hub_payment',
+              'partner_applications',
+              appId,
+              {
+                tier,
+                packageOrderId: hubPayRes.packageOrderId,
+                orderNumber: hubPayRes.orderNumber,
+                idempotentReplay: Boolean(hubPayRes.idempotentReplay),
+              }
+            );
+            const updatedItems = await loadEnrichedApplications(db, eq(partnerApplications.id, appId));
+            return res.json({
+              ok: true,
+              item: updatedItems[0],
+              packageOrderId: hubPayRes.packageOrderId,
+              orderNumber: hubPayRes.orderNumber,
+              idempotentReplay: Boolean(hubPayRes.idempotentReplay),
+              message: hubPayRes.message,
+            });
+          }
+
           if (!requiresRegistrationFee(tier)) {
             return res.status(400).json({
               ok: false,
@@ -3109,6 +3329,60 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               actorEmail: actor.email,
             });
           });
+        } else if (action === 'prepare_hub_package') {
+          if (tier !== 'dgoinks_hub') {
+            return res.status(400).json({
+              ok: false,
+              message: 'Aksi ini khusus untuk pengajuan DGOINKS HUB.',
+            });
+          }
+          const rawAppRows = await db
+            .select()
+            .from(partnerApplications)
+            .where(eq(partnerApplications.id, appId))
+            .limit(1);
+          const prepRes = await prepareHubPackageOrder(db, {
+            application: rawAppRows[0],
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            notes: reason,
+          });
+          if (!prepRes.ok) return res.status(prepRes.statusCode).json(prepRes);
+          await writeAuditLog(db, actor.id, 'hub_package_preparation_started', 'partner_applications', appId, { reason });
+          const updatedItems = await loadEnrichedApplications(db, eq(partnerApplications.id, appId));
+          return res.json({ ok: true, item: updatedItems[0], message: prepRes.message });
+        } else if (action === 'deliver_hub_package') {
+          if (tier !== 'dgoinks_hub') {
+            return res.status(400).json({
+              ok: false,
+              message: 'Aksi ini khusus untuk pengajuan DGOINKS HUB.',
+            });
+          }
+          const rawAppRows = await db
+            .select()
+            .from(partnerApplications)
+            .where(eq(partnerApplications.id, appId))
+            .limit(1);
+          const delivRes = await deliverHubPackageOrder(db, {
+            application: rawAppRows[0],
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            courierName: typeof req.body?.courierName === 'string' ? req.body.courierName : null,
+            trackingNumber: typeof req.body?.trackingNumber === 'string' ? req.body.trackingNumber : null,
+            deliveryProofUrl: typeof req.body?.deliveryProofUrl === 'string' ? req.body.deliveryProofUrl : null,
+            deliveryProofNotes:
+              typeof req.body?.deliveryProofNotes === 'string'
+                ? req.body.deliveryProofNotes
+                : reason,
+          });
+          if (!delivRes.ok) return res.status(delivRes.statusCode).json(delivRes);
+          await writeAuditLog(db, actor.id, 'hub_package_delivered_proof_recorded', 'partner_applications', appId, {
+            courierName: req.body?.courierName ?? null,
+            trackingNumber: req.body?.trackingNumber ?? null,
+            deliveryProofUrl: req.body?.deliveryProofUrl ?? null,
+          });
+          const updatedItems = await loadEnrichedApplications(db, eq(partnerApplications.id, appId));
+          return res.json({ ok: true, item: updatedItems[0], message: delivRes.message });
         } else if (action === 'reject_payment') {
           const pay = application.payment;
           if (!pay) {
@@ -3140,6 +3414,43 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             });
           });
         } else if (action === 'approve' || action === 'activate') {
+          if (tier === 'dgoinks_hub') {
+            const rawAppRows = await db
+              .select()
+              .from(partnerApplications)
+              .where(eq(partnerApplications.id, appId))
+              .limit(1);
+            if (action === 'approve') {
+              const initRes = await approveHubInitialAndEmitInvoice(db, {
+                application: rawAppRows[0],
+                actorUserId: actor.id,
+                actorEmail: actor.email,
+                reason,
+              });
+              if (!initRes.ok) return res.status(initRes.statusCode).json(initRes);
+              await writeAuditLog(db, actor.id, 'hub_initial_approved_invoice_500k', 'partner_applications', appId, {
+                paymentDueAt: initRes.paymentDueAt,
+                amount: DGOINKS_HUB_PACKAGE_PRICE_IDR,
+              });
+              const updatedItems = await loadEnrichedApplications(db, eq(partnerApplications.id, appId));
+              return res.json({ ok: true, item: updatedItems[0], message: initRes.message });
+            } else {
+              const actRes = await activateHubAfterDelivery(db, {
+                application: rawAppRows[0],
+                actorUserId: actor.id,
+                actorEmail: actor.email,
+                reason,
+              });
+              if (!actRes.ok) return res.status(actRes.statusCode).json(actRes);
+              await writeAuditLog(db, actor.id, 'hub_partner_activated_post_delivery', 'partner_applications', appId, {
+                memberId: application.applicantMemberId,
+                packageOrderId: application.packageOrderId,
+              });
+              const updatedItems = await loadEnrichedApplications(db, eq(partnerApplications.id, appId));
+              return res.json({ ok: true, item: updatedItems[0], message: actRes.message });
+            }
+          }
+
           if (action === 'approve') {
             const approveCheck = canAdminApproveApplication({
               actorUserId: actor.id,
@@ -3289,7 +3600,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
                 });
               } else {
                 legacyPartnerId = existingLegacy[0].id;
-                if (tier === 'dgoinks_hub' || existingLegacy[0].partnerTier === tier) {
+                if (existingLegacy[0].partnerTier === tier) {
                   await tx
                     .update(partnerProfiles)
                     .set({
@@ -3304,35 +3615,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
                 }
               }
 
-              if (tier === 'dgoinks_hub') {
-                await ensureHubWarehouse(tx, {
-                  id: legacyPartnerId,
-                  partnerCode: membership.partnerCode,
-                  businessName: application.companyOrStoreName,
-                  contactPerson: application.applicantName,
-                  phoneWhatsapp: application.phoneWhatsapp,
-                  cityProvince: application.cityProvince,
-                  publicAddress: application.district || application.cityProvince,
-                });
-                const existingHub = await tx
-                  .select({ id: hubProfiles.id })
-                  .from(hubProfiles)
-                  .where(eq(hubProfiles.partnerProfileId, legacyPartnerId))
-                  .limit(1);
-                if (existingHub.length === 0) {
-                  await tx.insert(hubProfiles).values({
-                    id: crypto.randomUUID(),
-                    partnerProfileId: legacyPartnerId,
-                    userId: targetUser.id,
-                    operationalStatus: 'APPROVED',
-                    serviceArea: application.cityProvince,
-                    streetAddress: application.district || application.cityProvince,
-                    district: application.district ?? null,
-                    operationalPhone: application.phoneWhatsapp,
-                    activatedAt: nowIso,
-                  });
-                }
-              } else if (tier === 'reseller') {
+              if (tier === 'reseller') {
                 await ensureResellerWarehouse(tx, {
                   id: legacyPartnerId,
                   partnerCode: membership.partnerCode,

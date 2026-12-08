@@ -53,6 +53,7 @@ import { registerResellerPackageRoutes } from './resellerPackageRoutes';
 import { registerDgoinksHubRoutes } from './dgoinksHubRoutes';
 import { registerDgoinksHubAdminRoutes } from './dgoinksHubAdminRoutes';
 import { registerUnifiedPartnershipRoutes } from './unifiedPartnershipRoutes';
+import { registerHubPackageRoutes } from './hubPackageRoutes';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -752,4 +753,7 @@ export function registerApiRoutes(
 
   // 20. Unified Account Profile, Kemitraan Saya, Affiliate Reseller 15-Menu, Supplier & Admin 13-Submenu Governance
   registerUnifiedPartnershipRoutes(app);
+
+  // 21. DGOINKS HUB PARTNER Single Package Rp500.000 Settings & Lifecycle
+  registerHubPackageRoutes(app);
 }
