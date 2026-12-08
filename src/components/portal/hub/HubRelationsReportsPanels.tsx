@@ -248,47 +248,70 @@ export function HubReportsPanel() {
         </p>
 
         {summary ? (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs tabular-nums">
-            <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
-              <span className="text-[#68716B]">Total Penjualan Hub</span>
-              <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
-                {formatCurrencyAmount(summary.salesTotal ?? 0, 'IDR')}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#68716B]">
-                Online/Pickup: {formatCurrencyAmount(summary.onlineAndPickupSalesTotal ?? 0, 'IDR')} · POS:{' '}
-                {formatCurrencyAmount(summary.posSalesTotal ?? 0, 'IDR')} · Reseller:{' '}
-                {formatCurrencyAmount(summary.resellerStockSalesTotal ?? 0, 'IDR')}
-              </p>
+          <div className="mt-4 space-y-3 text-xs tabular-nums">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
+                <span className="text-[#68716B]">Total Penjualan Hub</span>
+                <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
+                  {formatCurrencyAmount(summary.salesTotal ?? 0, 'IDR')}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#68716B]">
+                  Online/Pickup: {formatCurrencyAmount(summary.onlineAndPickupSalesTotal ?? 0, 'IDR')} · POS:{' '}
+                  {formatCurrencyAmount(summary.posSalesTotal ?? 0, 'IDR')} · Reseller:{' '}
+                  {formatCurrencyAmount(summary.resellerStockSalesTotal ?? 0, 'IDR')}
+                </p>
+              </div>
+              <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
+                <span className="text-[#68716B]">HPP (COGS) & Beli Stok Pusat</span>
+                <p className="mt-1 font-display text-base font-bold text-[#171A18]">
+                  {summary.verifiedCogsTotal != null
+                    ? formatCurrencyAmount(summary.verifiedCogsTotal, 'IDR')
+                    : formatCurrencyAmount(summary.stockPurchaseTotal ?? 0, 'IDR')}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#68716B]">
+                  Bayar Pengadaan ke Pusat: {formatCurrencyAmount(summary.hqProcurementPaidTotal ?? summary.stockPurchaseTotal ?? 0, 'IDR')}
+                </p>
+              </div>
+              <div className="rounded-[12px] border border-[#B9DBA0] bg-[#EAF6E5]/65 p-3">
+                <span className="text-[#174B3D] font-semibold">Margin Kotor Hub (Gross Margin)</span>
+                <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
+                  {summary.grossMarginAmount != null
+                    ? `${formatCurrencyAmount(summary.grossMarginAmount, 'IDR')}${summary.grossMarginPercent != null ? ` (${summary.grossMarginPercent}%)` : ''}`
+                    : 'Basis HPP Belum Tersedia'}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#174B3D]">
+                  Terverifikasi Masuk Hub: {formatCurrencyAmount(summary.verifiedCustomerPaymentsTotal ?? 0, 'IDR')}
+                </p>
+              </div>
+              <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
+                <span className="text-[#68716B]">Biaya Ops, Menunggu & Refund</span>
+                <p className="mt-1 font-display text-base font-bold text-[#9F303F]">
+                  {formatCurrencyAmount(summary.operationalCostTotal ?? 0, 'IDR')}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#68716B]">
+                  Pending Bayar: {formatCurrencyAmount(summary.pendingVerificationPaymentsTotal ?? 0, 'IDR')} · Refund:{' '}
+                  {formatCurrencyAmount(summary.refundedTotal ?? 0, 'IDR')}
+                </p>
+              </div>
             </div>
-            <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
-              <span className="text-[#68716B]">Pembelian Stok ke Pusat</span>
-              <p className="mt-1 font-display text-base font-bold text-[#171A18]">
-                {formatCurrencyAmount(summary.stockPurchaseTotal ?? 0, 'IDR')}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#68716B]">
-                Ongkir pengadaan: {formatCurrencyAmount(summary.shippingCostTotal ?? 0, 'IDR')}
-              </p>
-            </div>
-            <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
-              <span className="text-[#68716B]">Biaya Operasional Tercatat</span>
-              <p className="mt-1 font-display text-base font-bold text-[#9F303F]">
-                {formatCurrencyAmount(summary.operationalCostTotal ?? 0, 'IDR')}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#68716B]">
-                Arus Kas Operasional: {formatCurrencyAmount(summary.netOperationalCashflow ?? 0, 'IDR')}
-              </p>
-            </div>
-            <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
-              <span className="text-[#68716B]">Laba Kotor & Komisi Disetujui</span>
-              <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
-                {summary.cogsBasisAvailable
-                  ? formatCurrencyAmount(summary.grossProfitAmount ?? 0, 'IDR')
-                  : 'Basis HPP Belum Tersedia'}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#68716B]">
-                Komisi Disetujui: {formatCurrencyAmount(summary.approvedCommissionTotal ?? 0, 'IDR')}
-                {summary.grossProfitStatusNote ? ` · ${summary.grossProfitStatusNote}` : ''}
-              </p>
+
+            <div className="rounded-[12px] border border-[#B9DBA0] bg-[#FFFFFF] p-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-semibold text-[#174B3D]">
+                  Komisi Affiliate atas Transaksi Hub (Ditanggung 100% PT AINK JAYA SEJAHTERA)
+                </p>
+                <p className="text-[11px] text-[#68716B]">
+                  Komisi Reseller tidak pernah memotong margin penjualan atau rekening DGOINKS Hub.
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="font-display font-bold text-[#174B3D]">
+                  Dibayar Pusat: {formatCurrencyAmount(summary.affiliateCommissionsCoveredByHqTotal ?? 0, 'IDR')}
+                </p>
+                <p className="text-[11px] font-semibold text-[#28643B]">
+                  Potongan dari Margin Hub: {formatCurrencyAmount(summary.affiliateCommissionDeductedFromHubTotal ?? 0, 'IDR')}
+                </p>
+              </div>
             </div>
           </div>
         ) : null}

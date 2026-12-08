@@ -12,6 +12,9 @@ import {
   commissionStatusHistory,
   financialAuditLogs,
   financialReconciliation,
+  hubPosTransactions,
+  hubProcurementOrders,
+  hubProfiles,
   orderItems,
   orders,
   partnerProfiles,
@@ -19,6 +22,7 @@ import {
   payments,
   products,
   referralRelationships,
+  resellerPackageOrders,
   settlementBatches,
   settlementItems,
   settlementStatusHistory,
@@ -46,6 +50,12 @@ import {
   type SettlementBatchStatus,
 } from '../shared/commissionWallet';
 import { buildSafeCsvContent, evaluatePermissionFromGrants, isEnterpriseConsoleRole } from '../shared/enterpriseAdmin';
+import {
+  computeThreeGroupFinancialLedger,
+  maskBankAccountNumber,
+  normalizeHubPaymentVerificationStatus,
+} from '../shared/hubHybridPayment';
+import { DEFAULT_ORDER_RESERVATION_TTL_MINUTES, getOrderReservationTtlMinutes } from './hubHybridPaymentHelpers';
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
 import {
@@ -240,6 +250,296 @@ async function getDefaultAffiliateRateSetting(db: DbInstance): Promise<number> {
     return parsed;
   }
   return OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+}
+
+async function getAffiliateBudgetCapSetting(db: DbInstance): Promise<number | null> {
+  const rows = await db
+    .select({ valueJson: systemSettings.valueJson })
+    .from(systemSettings)
+    .where(eq(systemSettings.settingKey, 'finance.affiliate_commission_budget_idr'))
+    .limit(1);
+  if (!rows[0]?.valueJson) return null;
+  try {
+    const parsed = JSON.parse(rows[0].valueJson);
+    if (parsed == null) return null;
+    const num = Math.round(Number(parsed));
+    return Number.isFinite(num) && num > 0 ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadHubCentricFinanceLedger(db: DbInstance) {
+  const [
+    hubPartners,
+    hubProfileRows,
+    procRows,
+    pkgOrderRows,
+    allOrders,
+    allPayments,
+    allOrderItems,
+    allCommissions,
+    allAffiliates,
+    allPayoutRequests,
+    allSettBatches,
+    affiliateBudgetCapIdr,
+    orderReservationTtlMinutes,
+  ] = await Promise.all([
+    db
+      .select({
+        id: partnerProfiles.id,
+        partnerCode: partnerProfiles.partnerCode,
+        businessName: partnerProfiles.businessName,
+        cityProvince: partnerProfiles.cityProvince,
+        verificationStatus: partnerProfiles.verificationStatus,
+      })
+      .from(partnerProfiles)
+      .where(eq(partnerProfiles.partnerTier, 'dgoinks_hub')),
+    db.select().from(hubProfiles),
+    db.select().from(hubProcurementOrders),
+    db.select().from(resellerPackageOrders),
+    db.select().from(orders),
+    db.select().from(payments),
+    db.select().from(orderItems),
+    db.select().from(commissionRecords),
+    db.select().from(affiliateProfiles),
+    db.select().from(affiliatePayoutRequests),
+    db.select({ id: settlementBatches.id, partnerId: settlementBatches.partnerId }).from(settlementBatches),
+    getAffiliateBudgetCapSetting(db),
+    getOrderReservationTtlMinutes(db),
+  ]);
+
+  const hubPartnerSet = new Set(hubPartners.map((h) => h.id));
+  const hubProfileByPartnerId = new Map(hubProfileRows.map((hp) => [hp.partnerProfileId, hp]));
+  const payByOrderId = new Map(allPayments.map((p) => [p.orderId, p]));
+  const itemsByOrderId = new Map<string, Array<typeof orderItems.$inferSelect>>();
+  for (const it of allOrderItems) {
+    const list = itemsByOrderId.get(it.orderId) ?? [];
+    list.push(it);
+    itemsByOrderId.set(it.orderId, list);
+  }
+
+  // Group 1: Company HQ PT AINK JAYA SEJAHTERA Inflows
+  const hqProcurementOrdersCount = procRows.filter(
+    (po) => !['CANCELLED', 'REJECTED'].includes(String(po.status).toUpperCase())
+  ).length;
+  const hqProcurementPaidRevenue = procRows
+    .filter((po) => String(po.paymentStatus).toUpperCase() === 'PAID')
+    .reduce((sum, po) => sum + Math.max(0, Number(po.totalAmount || 0)), 0);
+  const hqProcurementPendingValue = procRows
+    .filter(
+      (po) =>
+        String(po.paymentStatus).toUpperCase() !== 'PAID' &&
+        !['CANCELLED', 'REJECTED'].includes(String(po.status).toUpperCase())
+    )
+    .reduce((sum, po) => sum + Math.max(0, Number(po.totalAmount || 0)), 0);
+  const hqPackagePaidRevenue = pkgOrderRows
+    .filter((pkg) => pkg.paymentStatus === 'paid')
+    .reduce((sum, pkg) => sum + Math.max(0, Number(pkg.totalAmount || 0)), 0);
+
+  // Group 2: DGOINKS Hub Direct Sales (Non-Corporate Cashflow)
+  let hubPosPaidSales = 0;
+  let hubOnlinePaidSales = 0;
+  let hubPendingVerificationTotal = 0;
+  let hubTotalRefunds = 0;
+  let hubRecordedCogs = 0;
+  let cogsItemCount = 0;
+  let totalPaidHubItemsCount = 0;
+
+  type HubStatsBucket = {
+    directSalesVerifiedTotal: number;
+    posSalesTotal: number;
+    websiteSalesTotal: number;
+    pendingVerificationTotal: number;
+    refundedTotal: number;
+    recordedCogsTotal: number;
+    hqProcurementPaidTotal: number;
+  };
+  const perHubStats = new Map<string, HubStatsBucket>();
+  const getBucket = (partnerId: string): HubStatsBucket => {
+    const existing = perHubStats.get(partnerId);
+    if (existing) return existing;
+    const init: HubStatsBucket = {
+      directSalesVerifiedTotal: 0,
+      posSalesTotal: 0,
+      websiteSalesTotal: 0,
+      pendingVerificationTotal: 0,
+      refundedTotal: 0,
+      recordedCogsTotal: 0,
+      hqProcurementPaidTotal: 0,
+    };
+    perHubStats.set(partnerId, init);
+    return init;
+  };
+
+  for (const po of procRows) {
+    if (String(po.paymentStatus).toUpperCase() === 'PAID' && po.hubPartnerId) {
+      getBucket(po.hubPartnerId).hqProcurementPaidTotal += Math.max(0, Number(po.totalAmount || 0));
+    }
+  }
+
+  for (const ord of allOrders) {
+    if (ord.orderChannel === 'registration_fee') continue;
+    const partnerId = ord.fulfillmentPartnerId;
+    if (!partnerId || !hubPartnerSet.has(partnerId)) continue;
+    const pay = payByOrderId.get(ord.id);
+    const bucket = getBucket(partnerId);
+
+    if (ord.refundStatus === 'completed' || pay?.paymentStatus === 'refunded') {
+      const refAmt = Math.max(0, Number(ord.refundAmount ?? ord.totalAmount ?? 0));
+      hubTotalRefunds += refAmt;
+      bucket.refundedTotal += refAmt;
+      continue;
+    }
+
+    if (pay?.paymentStatus === 'pending_verification') {
+      const amt = Math.max(0, Number(ord.totalAmount || 0));
+      hubPendingVerificationTotal += amt;
+      bucket.pendingVerificationTotal += amt;
+      continue;
+    }
+
+    if (pay?.paymentStatus === 'paid' && ord.orderStatus !== 'cancelled') {
+      const amt = Math.max(0, Number(ord.totalAmount || 0));
+      bucket.directSalesVerifiedTotal += amt;
+      if (ord.orderChannel === 'hub_pos') {
+        hubPosPaidSales += amt;
+        bucket.posSalesTotal += amt;
+      } else {
+        hubOnlinePaidSales += amt;
+        bucket.websiteSalesTotal += amt;
+      }
+      const items = itemsByOrderId.get(ord.id) ?? [];
+      for (const it of items) {
+        totalPaidHubItemsCount += 1;
+        if (it.hubPurchaseCostSnapshot != null) {
+          cogsItemCount += 1;
+          const lineCogs = Math.max(0, Number(it.hubPurchaseCostSnapshot)) * Math.max(0, Number(it.quantity || 0));
+          hubRecordedCogs += lineCogs;
+          bucket.recordedCogsTotal += lineCogs;
+        }
+      }
+    }
+  }
+
+  // Group 3: Affiliate 5% HQ Liability
+  const affiliatePendingAmount = allCommissions
+    .filter((c) => c.status === 'pending_review')
+    .reduce((sum, c) => sum + Math.max(0, Number(c.commissionAmount || 0)), 0);
+  const affiliateApprovedAmount = allCommissions
+    .filter((c) => (c.status === 'approved' || c.status === 'credited') && !c.paidAt)
+    .reduce((sum, c) => sum + Math.max(0, Number(c.commissionAmount || 0)), 0);
+  const affiliatePaidOutAmount = allPayoutRequests
+    .filter((p) => p.status === 'paid')
+    .reduce((sum, p) => sum + Math.max(0, Number(p.requestedAmount || 0)), 0);
+
+  const hubPaidCustomerGrossSales = hubPosPaidSales + hubOnlinePaidSales;
+  const ledger = computeThreeGroupFinancialLedger({
+    hqProcurementPaidRevenue,
+    hqProcurementPendingValue,
+    hqPackagePaidRevenue,
+    hubPaidCustomerGrossSales,
+    hubPosPaidSales,
+    hubOnlinePaidSales,
+    hubRecordedCogs,
+    hubTotalRefunds,
+    affiliatePendingAmount,
+    affiliateApprovedAmount,
+    affiliatePaidOutAmount,
+    affiliateBudgetCapIdr,
+  });
+
+  const cogsBasisStatus =
+    totalPaidHubItemsCount === 0
+      ? 'no_sales_yet'
+      : cogsItemCount === totalPaidHubItemsCount
+        ? 'full'
+        : cogsItemCount > 0
+          ? 'partial'
+          : 'missing';
+
+  const hubsSummary = hubPartners.map((h) => {
+    const hp = hubProfileByPartnerId.get(h.id);
+    const verStatus = normalizeHubPaymentVerificationStatus(hp?.paymentVerificationStatus);
+    const stats = getBucket(h.id);
+    const grossMarginTotal =
+      Math.max(0, stats.directSalesVerifiedTotal - stats.refundedTotal) - stats.recordedCogsTotal;
+    return {
+      partnerId: h.id,
+      partnerCode: h.partnerCode,
+      businessName: h.businessName,
+      cityProvince: h.cityProvince,
+      operationalStatus: hp?.operationalStatus ?? h.verificationStatus,
+      paymentVerificationStatus: verStatus,
+      isPersonalAccount: Boolean(hp?.paymentIsPersonalAccount),
+      personalAccountApprovedByAdmin: Boolean(hp?.paymentPersonalAccountApprovedByUserId),
+      maskedPaymentSummary: hp?.paymentBankName
+        ? `${hp.paymentBankName} ${maskBankAccountNumber(hp.paymentAccountNumber) ?? ''}${hp.paymentQrisMerchantId ? ' + QRIS' : ''}`
+        : hp?.paymentQrisMerchantId
+          ? `QRIS (${hp.paymentQrisMerchantId})`
+          : 'Belum dikonfigurasi',
+      hqProcurementPaidTotal: stats.hqProcurementPaidTotal,
+      directSalesVerifiedTotal: stats.directSalesVerifiedTotal,
+      posSalesTotal: stats.posSalesTotal,
+      websiteSalesTotal: stats.websiteSalesTotal,
+      pendingVerificationTotal: stats.pendingVerificationTotal,
+      refundedTotal: stats.refundedTotal,
+      recordedCogsTotal: stats.recordedCogsTotal,
+      grossMarginTotal,
+      affiliateCommissionDeductedFromHubTotal: 0,
+      hqSettlementOwedToHubs: 0,
+    };
+  });
+
+  const activeHubsCount = hubPartners.filter((h) => {
+    const hp = hubProfileByPartnerId.get(h.id);
+    return (hp?.operationalStatus ?? '').toUpperCase() === 'ACTIVE' || h.verificationStatus === 'approved';
+  }).length;
+  const verifiedPaymentHubsCount = hubsSummary.filter((h) => h.paymentVerificationStatus === 'VERIFIED').length;
+  const pendingHubPaymentVerificationsCount = hubsSummary.filter(
+    (h) => h.paymentVerificationStatus === 'PENDING_VERIFICATION'
+  ).length;
+  const unverifiedPaymentHubsCount = hubsSummary.length - verifiedPaymentHubsCount;
+  const hubSettlementBatchesCount = allSettBatches.filter((b) => hubPartnerSet.has(b.partnerId)).length;
+
+  return {
+    ledger,
+    cogsBasisStatus,
+    cogsNote:
+      cogsBasisStatus === 'full'
+        ? 'HPP/COGS tercatat penuh per item dari harga tebus PO Hub ke Pusat.'
+        : cogsBasisStatus === 'partial'
+          ? 'Sebagian transaksi lama belum memiliki snapshot HPP item; hanya item ber-snapshot yang dihitung.'
+          : cogsBasisStatus === 'no_sales_yet'
+            ? 'Belum ada penjualan pelanggan Hub terverifikasi.'
+            : 'Snapshot HPP belum tersedia untuk item terjual.',
+    hubsSummary,
+    reservationTtlMinutes: orderReservationTtlMinutes ?? DEFAULT_ORDER_RESERVATION_TTL_MINUTES,
+    metrics: {
+      activeHubsCount,
+      verifiedPaymentHubsCount,
+      unverifiedPaymentHubsCount,
+      pendingHubPaymentVerificationsCount,
+      hqProcurementOrdersCount,
+      hqProcurementPaidTotal: hqProcurementPaidRevenue,
+      hubDirectSalesVerifiedTotal: hubPaidCustomerGrossSales,
+      hubDirectSalesPosTotal: hubPosPaidSales,
+      hubDirectSalesWebsiteTotal: hubOnlinePaidSales,
+      hubPendingVerificationTotal,
+      hubRefundedTotal: hubTotalRefunds,
+      hubVerifiedGrossMarginTotal: ledger.group2HubDirectSales.hubGrossMargin,
+      activeAffiliatesCount: allAffiliates.filter(
+        (a) => String(a.activationStatus).toUpperCase() === 'ACTIVE'
+      ).length,
+      affiliatePendingCommissionTotal: affiliatePendingAmount,
+      affiliateApprovedCommissionTotal: affiliateApprovedAmount,
+      affiliatePaidPayoutTotal: affiliatePaidOutAmount,
+      affiliateCommissionDeductedFromHubTotal: 0,
+      affiliateBudgetCapIdr,
+      hqSettlementOwedToHubs: 0,
+      hqCustomerSalesSettlementBatches: hubSettlementBatchesCount,
+    },
+  };
 }
 
 /**
@@ -3130,6 +3430,19 @@ export function registerPrompt6FinanceRoutes(app: Express) {
         }
         const wallet = wRows[0];
 
+        const partnerRows = await db
+          .select({ partnerTier: partnerProfiles.partnerTier, businessName: partnerProfiles.businessName })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, wallet.partnerId))
+          .limit(1);
+        if (partnerRows[0]?.partnerTier === 'dgoinks_hub') {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Perusahaan Pusat tidak membuat batch settlement penjualan untuk DGOINKS Hub. Seluruh pembayaran pelanggan masuk langsung ke rekening/QRIS resmi DGOINKS Hub.',
+          });
+        }
+
         const check = canApplyWalletOutflow({
           walletStatus: wallet.status,
           availableBalance: wallet.availableBalance,
@@ -3777,6 +4090,57 @@ export function registerPrompt6FinanceRoutes(app: Express) {
             d.externalReference ?? '-',
             d.createdAt,
           ]);
+        } else if (type === 'hub_centric_ledger') {
+          const overview = await loadHubCentricFinanceLedger(db);
+          headers = [
+            'Kelompok Keuangan',
+            'Metrik',
+            'Nominal (IDR)',
+            'Keterangan',
+          ];
+          const l = overview.ledger;
+          rows = [
+            ['1. Keuangan Perusahaan Pusat (PT AINK JAYA SEJAHTERA)', 'Pengadaan Stok Hub Lunas (PO Hub -> HQ)', l.group1CompanyHqFinance.hqProcurementPaidRevenue, l.group1CompanyHqFinance.note],
+            ['1. Keuangan Perusahaan Pusat (PT AINK JAYA SEJAHTERA)', 'Tagihan Pengadaan Stok Hub Menunggu Bayar', l.group1CompanyHqFinance.hqProcurementPendingValue, 'Piutang PO Hub ke Pusat'],
+            ['1. Keuangan Perusahaan Pusat (PT AINK JAYA SEJAHTERA)', 'Penerimaan Paket Kemitraan Hub/Reseller', l.group1CompanyHqFinance.hqPackagePaidRevenue, 'Biaya pendaftaran/paket'],
+            ['1. Keuangan Perusahaan Pusat (PT AINK JAYA SEJAHTERA)', 'Total Penerimaan Terverifikasi Pusat', l.group1CompanyHqFinance.hqTotalVerifiedRevenue, 'Pendapatan riil Pusat'],
+            ['2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)', 'Penjualan Pelanggan POS Hub (Terverifikasi)', l.group2HubDirectSales.hubPosPaidSales, 'Masuk langsung ke rekening/QRIS Hub'],
+            ['2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)', 'Penjualan Pelanggan Website/Pickup Hub (Terverifikasi)', l.group2HubDirectSales.hubOnlinePaidSales, 'Masuk langsung ke rekening/QRIS Hub'],
+            ['2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)', 'Total Penjualan Pelanggan Hub (Gross)', l.group2HubDirectSales.hubGrossSalesTotal, l.group2HubDirectSales.note],
+            ['2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)', 'Total Refund Pelanggan di Hub', l.group2HubDirectSales.hubTotalRefunds, 'Dikelola Hub'],
+            ['2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)', 'HPP Stok Hub (COGS Pembelian ke Pusat)', l.group2HubDirectSales.hubCogsTotal, overview.cogsNote],
+            ['2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)', 'Estimasi Margin Kotor Hub', l.group2HubDirectSales.hubGrossMargin, 'Tidak pernah dipotong komisi affiliate'],
+            ['3. Kewajiban Komisi Affiliate (Ditanggung Pusat)', 'Komisi Affiliate Menunggu Review', l.group3AffiliateLiability.affiliatePendingAmount, l.group3AffiliateLiability.note],
+            ['3. Kewajiban Komisi Affiliate (Ditanggung Pusat)', 'Komisi Affiliate Disetujui / Siap Cair', l.group3AffiliateLiability.affiliateApprovedAmount, 'Kewajiban HQ ke Affiliate'],
+            ['3. Kewajiban Komisi Affiliate (Ditanggung Pusat)', 'Komisi Affiliate Sudah Dibayarkan Pusat', l.group3AffiliateLiability.affiliatePaidOutAmount, 'Realisasi payout HQ'],
+            ['3. Kewajiban Komisi Affiliate (Ditanggung Pusat)', 'Potongan Komisi dari Margin Hub', 0, 'Selalu Rp 0 (ditanggung 100% Pusat)'],
+          ];
+        } else if (type === 'hub_margin_summary') {
+          const overview = await loadHubCentricFinanceLedger(db);
+          headers = [
+            'Kode Hub',
+            'Nama Hub',
+            'Status Pembayaran Hub',
+            'PO Dibayar ke Pusat (IDR)',
+            'Penjualan Pelanggan Terverifikasi (IDR)',
+            'Menunggu Verifikasi (IDR)',
+            'Refund Hub (IDR)',
+            'HPP Tercatat (IDR)',
+            'Margin Kotor Hub (IDR)',
+            'Potongan Komisi Affiliate dari Hub (IDR)',
+          ];
+          rows = overview.hubsSummary.map((h) => [
+            h.partnerCode,
+            h.businessName,
+            h.paymentVerificationStatus,
+            h.hqProcurementPaidTotal,
+            h.directSalesVerifiedTotal,
+            h.pendingVerificationTotal,
+            h.refundedTotal,
+            h.recordedCogsTotal,
+            h.grossMarginTotal,
+            0,
+          ]);
         } else {
           // commission_by_partner
           const data = await db
@@ -3830,6 +4194,207 @@ export function registerPrompt6FinanceRoutes(app: Express) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Gagal membuat laporan keuangan.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 9b. Hub-Centric Hybrid Financial Overview & Affiliate Budget Cap
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/hub-centric-overview',
+    requireFinancePermission('finance', 'view'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const format = String(req.query.format ?? 'json').trim().toLowerCase();
+
+      if (format === 'csv') {
+        const { roleCodes, isSuperAdmin, grants } = await resolveUserGrants(db, actor);
+        const canExport =
+          isSuperAdmin || evaluatePermissionFromGrants(roleCodes, grants, 'finance', 'export');
+        if (!canExport) {
+          return res.status(403).json({
+            ok: false,
+            message: 'Izin "finance.export" diperlukan untuk mengekspor ikhtisar CSV.',
+          });
+        }
+      }
+
+      try {
+        const overview = await loadHubCentricFinanceLedger(db);
+        if (format === 'csv') {
+          const headers = [
+            'Kode Hub',
+            'Nama Hub',
+            'Status Pembayaran Hub',
+            'Rekening/QRIS',
+            'PO Dibayar ke Pusat (IDR)',
+            'Penjualan Pelanggan Hub (IDR)',
+            'Menunggu Verifikasi (IDR)',
+            'Refund Hub (IDR)',
+            'HPP Tercatat (IDR)',
+            'Margin Kotor Hub (IDR)',
+            'Komisi Affiliate Dipotong dari Hub (IDR)',
+          ];
+          const csvRows = overview.hubsSummary.map((h) => [
+            h.partnerCode,
+            h.businessName,
+            h.paymentVerificationStatus,
+            h.maskedPaymentSummary,
+            h.hqProcurementPaidTotal,
+            h.directSalesVerifiedTotal,
+            h.pendingVerificationTotal,
+            h.refundedTotal,
+            h.recordedCogsTotal,
+            h.grossMarginTotal,
+            0,
+          ]);
+          const csvBody = buildSafeCsvContent(headers, csvRows);
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            'attachment; filename="dgoinks-hub-centric-ledger.csv"'
+          );
+          return res.send(csvBody);
+        }
+
+        return res.json({
+          ok: true,
+          ...overview,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat ikhtisar keuangan Hub-Centric.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/enterprise/finance/affiliate-budget',
+    requireSameOriginForCookieMutation,
+    requireFinancePermission('finance', 'approve'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const rawBudget = req.body?.affiliateBudgetCapIdr;
+      const rawTtl = req.body?.orderReservationTtlMinutes;
+
+      let parsedBudget: number | null | undefined = undefined;
+      if (rawBudget !== undefined) {
+        if (rawBudget === null || rawBudget === '') {
+          parsedBudget = null;
+        } else {
+          const num = Math.round(Number(rawBudget));
+          if (!Number.isFinite(num) || num < 0) {
+            return res.status(400).json({
+              ok: false,
+              message: 'Batas anggaran komisi affiliate harus berupa angka >= 0 atau kosong.',
+            });
+          }
+          parsedBudget = num === 0 ? null : num;
+        }
+      }
+
+      let parsedTtl: number | undefined = undefined;
+      if (rawTtl !== undefined) {
+        const ttl = Math.round(Number(rawTtl));
+        if (!Number.isFinite(ttl) || ttl < 15 || ttl > 10080) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Batas waktu reservasi stok pesanan (TTL) harus antara 15 hingga 10080 menit.',
+          });
+        }
+        parsedTtl = ttl;
+      }
+
+      if (parsedBudget === undefined && parsedTtl === undefined) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Tidak ada parameter anggaran affiliate atau TTL reservasi yang dikirim.',
+        });
+      }
+
+      try {
+        const nowIso = new Date().toISOString();
+        await db.transaction(async (tx) => {
+          if (parsedBudget !== undefined) {
+            await tx
+              .insert(systemSettings)
+              .values({
+                id: 'set_affiliate_commission_budget_idr',
+                settingGroup: 'finance',
+                settingKey: 'finance.affiliate_commission_budget_idr',
+                valueJson: JSON.stringify(parsedBudget),
+                isSensitive: false,
+                updatedByUserId: actor.id,
+                updatedAt: nowIso,
+              })
+              .onConflictDoUpdate({
+                target: systemSettings.settingKey,
+                set: {
+                  valueJson: JSON.stringify(parsedBudget),
+                  updatedByUserId: actor.id,
+                  updatedAt: nowIso,
+                },
+              });
+          }
+          if (parsedTtl !== undefined) {
+            await tx
+              .insert(systemSettings)
+              .values({
+                id: 'set_order_reservation_ttl_minutes',
+                settingGroup: 'finance',
+                settingKey: 'finance.order_reservation_ttl_minutes',
+                valueJson: JSON.stringify(parsedTtl),
+                isSensitive: false,
+                updatedByUserId: actor.id,
+                updatedAt: nowIso,
+              })
+              .onConflictDoUpdate({
+                target: systemSettings.settingKey,
+                set: {
+                  valueJson: JSON.stringify(parsedTtl),
+                  updatedByUserId: actor.id,
+                  updatedAt: nowIso,
+                },
+              });
+          }
+        });
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'policy',
+          action: 'affiliate_budget_and_ttl_updated',
+          targetTable: 'system_settings',
+          targetId: 'finance.affiliate_commission_budget_idr',
+          amount: parsedBudget ?? null,
+          details: {
+            affiliateBudgetCapIdr: parsedBudget,
+            orderReservationTtlMinutes: parsedTtl,
+          },
+        });
+
+        const overview = await loadHubCentricFinanceLedger(db);
+        return res.json({
+          ok: true,
+          message: 'Kebijakan anggaran komisi affiliate Pusat & batas reservasi stok diperbarui.',
+          ...overview,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memperbarui anggaran komisi affiliate.',
         });
       }
     }

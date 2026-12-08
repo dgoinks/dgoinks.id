@@ -180,8 +180,18 @@ export function AdminPrompt6FinanceConsole({
   const [reverseReason, setReverseReason] = useState('');
 
   const [evalOrderId, setEvalOrderId] = useState('');
-  const [reportType, setReportType] = useState<'commission_by_partner' | 'wallet_balances' | 'settlements'>('commission_by_partner');
+  const [reportType, setReportType] = useState<
+    | 'commission_by_partner'
+    | 'wallet_balances'
+    | 'settlements'
+    | 'hub_centric_ledger'
+    | 'hub_margin_summary'
+  >('commission_by_partner');
   const [reportPreview, setReportPreview] = useState<{ headers: string[]; rows: any[] } | null>(null);
+  const [hubCentricOverview, setHubCentricOverview] = useState<any>(null);
+  const [budgetCapInput, setBudgetCapInput] = useState('');
+  const [reservationTtlInput, setReservationTtlInput] = useState('1440');
+  const [savingBudgetConfig, setSavingBudgetConfig] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -250,23 +260,37 @@ export function AdminPrompt6FinanceConsole({
         if (payJson?.items) {
           setAffiliatePayouts(Array.isArray(payJson.items) ? payJson.items : []);
         }
-        const firstWallet = wJson?.wallets?.[0]?.id;
+        const nonHubWallets = (wJson?.wallets ?? []).filter(
+          (w: any) => w.partner?.partnerTier !== 'dgoinks_hub'
+        );
+        const firstWallet = nonHubWallets[0]?.id ?? '';
         if (firstWallet && !stlWalletId) setStlWalletId(firstWallet);
       } else {
-        const [prepRes, audRes, repRes] = await Promise.all([
+        const [prepRes, audRes, repRes, hubFinRes] = await Promise.all([
           apiFetch('/api/enterprise/preparation/finance', { credentials: 'same-origin' }),
           apiFetch('/api/enterprise/finance/audit-logs', { credentials: 'same-origin' }),
           apiFetch(`/api/enterprise/finance/reports?type=${reportType}`, { credentials: 'same-origin' }),
+          apiFetch('/api/enterprise/finance/hub-centric-overview', { credentials: 'same-origin' }),
         ]);
-        const [prepJson, audJson, repJson] = await Promise.all([
+        const [prepJson, audJson, repJson, hubFinJson] = await Promise.all([
           prepRes.json(),
           audRes.json(),
           repRes.json(),
+          hubFinRes.ok ? hubFinRes.json() : Promise.resolve(null),
         ]);
         setPrepFinance(prepJson);
         setFinAuditLogs(Array.isArray(audJson.items) ? audJson.items : []);
         if (repRes.ok) {
           setReportPreview({ headers: repJson.headers ?? [], rows: repJson.rows ?? [] });
+        }
+        if (hubFinJson?.ok) {
+          setHubCentricOverview(hubFinJson);
+          setBudgetCapInput(
+            hubFinJson.metrics?.affiliateBudgetCapIdr != null
+              ? String(hubFinJson.metrics.affiliateBudgetCapIdr)
+              : ''
+          );
+          setReservationTtlInput(String(hubFinJson.reservationTtlMinutes ?? 1440));
         }
       }
     } catch {
@@ -649,6 +673,31 @@ export function AdminPrompt6FinanceConsole({
     const json = await res.json();
     setBanner({ type: res.ok ? 'success' : 'error', text: json.message });
     if (res.ok) await loadAll();
+  };
+
+  const handleSaveAffiliateBudget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    setSavingBudgetConfig(true);
+    try {
+      const res = await apiFetch('/api/enterprise/finance/affiliate-budget', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          affiliateBudgetCapIdr: budgetCapInput.trim() === '' ? null : Number(budgetCapInput),
+          orderReservationTtlMinutes: Number(reservationTtlInput),
+        }),
+      });
+      const json = await res.json();
+      setBanner({
+        type: res.ok ? 'success' : 'error',
+        text: json.message ?? bi('Pengaturan anggaran affiliate & TTL reservasi tersimpan.', 'Affiliate budget & reservation TTL saved.'),
+      });
+      if (res.ok) await loadAll();
+    } finally {
+      setSavingBudgetConfig(false);
+    }
   };
 
   if (loading) return <LoadingState rows={5} />;
@@ -2164,12 +2213,19 @@ export function AdminPrompt6FinanceConsole({
           </Card>
 
           <div className="grid gap-6 lg:grid-cols-12">
-            {/* Create Batch Form */}
-            {canCreate && (walletsData?.wallets?.length ?? 0) > 0 ? (
+            {/* Create Batch Form (Non-Hub Partners Only: DGOINKS Hub receives customer payments directly) */}
+            {canCreate &&
+            (walletsData?.wallets ?? []).some((w: any) => w.partner?.partnerTier !== 'dgoinks_hub') ? (
               <Card className="lg:col-span-4">
                 <h3 className="font-display text-base font-bold text-[#17211B]">
                   {bi('Siapkan Batch Settlement Baru', 'Prepare Settlement Batch')}
                 </h3>
+                <p className="mt-1 text-[11px] text-[#5A695E]">
+                  {bi(
+                    'DGOINKS Hub menerima pembayaran pelanggan langsung (Rp 0 hutang settlement Pusat → Hub). Batch ini hanya untuk dompet mitra non-Hub.',
+                    'DGOINKS Hubs collect customer payments directly (zero HQ-to-Hub sales settlement). Batches apply only to eligible non-Hub wallets.'
+                  )}
+                </p>
                 <form onSubmit={handleCreateSettlement} className="mt-4 space-y-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#17211B]">{bi('Pilih Dompet Mitra', 'Partner Wallet')}</label>
@@ -2178,11 +2234,13 @@ export function AdminPrompt6FinanceConsole({
                       onChange={(e) => setStlWalletId(e.target.value)}
                       className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs"
                     >
-                      {walletsData.wallets.map((w: any) => (
-                        <option key={w.id} value={w.id}>
-                          {w.partner?.businessName} (Tersedia: {formatCurrencyAmount(w.availableBalance, w.currency)})
-                        </option>
-                      ))}
+                      {(walletsData.wallets ?? [])
+                        .filter((w: any) => w.partner?.partnerTier !== 'dgoinks_hub')
+                        .map((w: any) => (
+                          <option key={w.id} value={w.id}>
+                            {w.partner?.businessName} (Tersedia: {formatCurrencyAmount(w.availableBalance, w.currency)})
+                          </option>
+                        ))}
                     </select>
                   </div>
                   <div>
@@ -2227,10 +2285,22 @@ export function AdminPrompt6FinanceConsole({
                   </Button>
                 </form>
               </Card>
+            ) : canCreate ? (
+              <Card className="lg:col-span-4 border-[#DCE8D0] bg-[#FAFFF4]">
+                <h3 className="font-display text-base font-bold text-[#17211B]">
+                  {bi('Tidak Ada Batch Settlement Penjualan Hub', 'No HQ → Hub Sales Settlements')}
+                </h3>
+                <p className="mt-2 text-xs text-[#5A695E]">
+                  {bi(
+                    'Sesuai arsitektur Hub-Centric Hybrid Payment, DGOINKS Hub menerima pembayaran pelanggan secara langsung ke rekening/QRIS Hub. Gunakan antrean Pencairan Komisi Affiliate di bawah untuk pembayaran komisi 5% oleh Pusat.',
+                    'Under the Hub-Centric Hybrid Payment system, DGOINKS Hubs receive customer payments directly. Use the Affiliate Commission Payout Queue below for HQ-funded 5% affiliate payouts.'
+                  )}
+                </p>
+              </Card>
             ) : null}
 
             {/* Settlement Batches Queue */}
-            <Card className={canCreate && (walletsData?.wallets?.length ?? 0) > 0 ? 'lg:col-span-8' : 'lg:col-span-12'}>
+            <Card className={canCreate ? 'lg:col-span-8' : 'lg:col-span-12'}>
               <h3 className="font-display text-base font-bold text-[#17211B]">
                 {bi('Daftar Batch Settlement Mitra', 'Partner Settlement Batches')}
               </h3>
@@ -2548,6 +2618,259 @@ export function AdminPrompt6FinanceConsole({
             </Card>
           </div>
 
+          {/* 3-Group Separated Hub-Centric Hybrid Financial Ledger */}
+          {hubCentricOverview?.ledger ? (
+            <Card className="space-y-5" data-testid="admin-hub-centric-ledger">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 className="font-display text-base font-bold text-[#17211B]">
+                    {bi(
+                      'Pemisahan Arus Kas 3 Kelompok (Hub-Centric Hybrid Payment)',
+                      '3-Group Separated Financial Ledger (Hub-Centric Hybrid Payment)'
+                    )}
+                  </h3>
+                  <p className="text-xs text-[#5A695E]">
+                    {bi(
+                      'Pemisahan tegas pendapatan PT AINK JAYA SEJAHTERA (pengadaan stok Hub), penjualan langsung pelanggan ke rekening Hub, dan kewajiban komisi affiliate 5% oleh Pusat.',
+                      'Strict separation between HQ inflows, Hub direct customer sales, and 100% HQ-funded 5% affiliate liability.'
+                    )}
+                  </p>
+                </div>
+                {canExport ? (
+                  <a
+                    href="/api/enterprise/finance/hub-centric-overview?format=csv"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#B9DBA0] bg-[#DDF2C5] px-3 text-xs font-semibold text-[#28643B] hover:bg-[#DBF0D3] shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{bi('Unduh Ikhtisar Hub-Centric CSV', 'Export Hub-Centric CSV')}</span>
+                  </a>
+                ) : null}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-3">
+                {/* Group 1: HQ Finance */}
+                <div className="rounded-[12px] border border-[#B9DBA0] bg-[#FAFFF4] p-4 space-y-2 text-xs">
+                  <p className="font-display text-sm font-bold text-[#28643B]">
+                    1. Penerimaan Perusahaan Pusat
+                  </p>
+                  <p className="text-[11px] text-[#5A695E]">
+                    {hubCentricOverview.ledger.group1CompanyHqFinance?.note}
+                  </p>
+                  <div className="space-y-1 pt-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span>PO Pengadaan Stok Hub Lunas</span>
+                      <span className="font-semibold text-[#17211B]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group1CompanyHqFinance?.hqProcurementPaidRevenue ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Tagihan PO Hub Menunggu Bayar</span>
+                      <span className="font-semibold text-[#8F5810]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group1CompanyHqFinance?.hqProcurementPendingValue ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Paket Kemitraan Hub / Reseller</span>
+                      <span className="font-semibold text-[#17211B]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group1CompanyHqFinance?.hqPackagePaidRevenue ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#DCE8D0] pt-1.5 font-bold text-[#28643B]">
+                      <span>Total Penerimaan Terverifikasi Pusat</span>
+                      <span>
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group1CompanyHqFinance?.hqTotalVerifiedRevenue ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Group 2: Hub Direct Customer Sales */}
+                <div className="rounded-[12px] border border-[#D0E0F7] bg-[#EEF4FC]/50 p-4 space-y-2 text-xs">
+                  <p className="font-display text-sm font-bold text-[#1E448A]">
+                    2. Penjualan Langsung DGOINKS Hub (Non-Kas Pusat)
+                  </p>
+                  <p className="text-[11px] text-[#2D4D8A]">
+                    {hubCentricOverview.ledger.group2HubDirectSales?.note}
+                  </p>
+                  <div className="space-y-1 pt-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span>Penjualan POS Hub (Terverifikasi)</span>
+                      <span className="font-semibold text-[#17211B]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group2HubDirectSales?.hubPosPaidSales ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Penjualan Website/Pickup Hub</span>
+                      <span className="font-semibold text-[#17211B]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group2HubDirectSales?.hubOnlinePaidSales ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Refund Pelanggan di Hub</span>
+                      <span className="font-semibold text-[#9F1F1F]">
+                        -{formatCurrencyAmount(hubCentricOverview.ledger.group2HubDirectSales?.hubTotalRefunds ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>HPP Stok Hub ({hubCentricOverview.cogsBasisStatus})</span>
+                      <span className="font-semibold text-[#17211B]">
+                        -{formatCurrencyAmount(hubCentricOverview.ledger.group2HubDirectSales?.hubCogsTotal ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#D0E0F7] pt-1.5 font-bold text-[#1E448A]">
+                      <span>Margin Kotor Hub (Tanpa Potongan Affiliate)</span>
+                      <span>
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group2HubDirectSales?.hubGrossMargin ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-semibold text-[#28643B] pt-1">
+                      Hutang Settlement HQ → Hub: {formatCurrencyAmount(hubCentricOverview.metrics?.hqSettlementOwedToHubs ?? 0, 'IDR')}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Group 3: Affiliate Liability (100% HQ) */}
+                <div className="rounded-[12px] border border-[#E2D9F7] bg-[#F3EEFC]/55 p-4 space-y-2 text-xs">
+                  <p className="font-display text-sm font-bold text-[#4D2E87]">
+                    3. Liabilitas Komisi Affiliate 5% (100% Beban Pusat)
+                  </p>
+                  <p className="text-[11px] text-[#5B4485]">
+                    {hubCentricOverview.ledger.group3AffiliateLiability?.note}
+                  </p>
+                  <div className="space-y-1 pt-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span>Komisi Menunggu Review</span>
+                      <span className="font-semibold text-[#8F5810]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group3AffiliateLiability?.affiliatePendingAmount ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Komisi Disetujui / Siap Cair</span>
+                      <span className="font-semibold text-[#4D2E87]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group3AffiliateLiability?.affiliateApprovedAmount ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Komisi Sudah Dibayarkan Pusat</span>
+                      <span className="font-semibold text-[#28643B]">
+                        {formatCurrencyAmount(hubCentricOverview.ledger.group3AffiliateLiability?.affiliatePaidOutAmount ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#E2D9F7] pt-1.5 font-bold text-[#4D2E87]">
+                      <span>Potongan dari Margin Hub</span>
+                      <span>
+                        {formatCurrencyAmount(hubCentricOverview.metrics?.affiliateCommissionDeductedFromHubTotal ?? 0, 'IDR')}
+                      </span>
+                    </div>
+                    {hubCentricOverview.ledger.group3AffiliateLiability?.affiliateBudgetCapIdr != null ? (
+                      <p className="text-[11px] text-[#4D2E87]">
+                        Sisa Pagu Anggaran: {formatCurrencyAmount(hubCentricOverview.ledger.group3AffiliateLiability?.remainingAffiliateBudgetIdr ?? 0, 'IDR')}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              {/* Affiliate Budget Cap & Reservation TTL Controls */}
+              {canApprove ? (
+                <form
+                  onSubmit={handleSaveAffiliateBudget}
+                  className="grid gap-3 sm:grid-cols-3 items-end rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-3 text-xs"
+                >
+                  <div>
+                    <label className="block font-semibold text-[#17211B]">
+                      {bi('Pagu Anggaran Komisi Affiliate Pusat (IDR, opsional)', 'HQ Affiliate Commission Budget Cap (IDR, optional)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={budgetCapInput}
+                      onChange={(e) => setBudgetCapInput(e.target.value)}
+                      placeholder={bi('Kosongkan jika tanpa batas', 'Leave blank for no cap')}
+                      className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#17211B]">
+                      {bi('Batas Waktu Reservasi Stok Belum Bayar (Menit)', 'Unpaid Order Stock Reservation TTL (Minutes)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={10080}
+                      required
+                      value={reservationTtlInput}
+                      onChange={(e) => setReservationTtlInput(e.target.value)}
+                      className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 tabular-nums"
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" size="sm" disabled={savingBudgetConfig}>
+                    {savingBudgetConfig
+                      ? bi('Menyimpan...', 'Saving...')
+                      : bi('Simpan Pagu Affiliate & TTL Stok', 'Save Budget Cap & Stock TTL')}
+                  </Button>
+                </form>
+              ) : null}
+
+              {/* Per-Hub Verification & Margin Summary */}
+              {Array.isArray(hubCentricOverview.hubsSummary) && hubCentricOverview.hubsSummary.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs tabular-nums">
+                    <thead>
+                      <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                        <th className="py-2 pr-3 font-semibold">DGOINKS Hub</th>
+                        <th className="py-2 pr-3 font-semibold">Status & Rekening Hub</th>
+                        <th className="py-2 pr-3 font-semibold text-right">PO ke Pusat</th>
+                        <th className="py-2 pr-3 font-semibold text-right">Penjualan Langsung</th>
+                        <th className="py-2 pr-3 font-semibold text-right">HPP Tercatat</th>
+                        <th className="py-2 pr-3 font-semibold text-right">Margin Kotor Hub</th>
+                        <th className="py-2 font-semibold text-right">Potongan Affiliate</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0F2F0]">
+                      {hubCentricOverview.hubsSummary.map((hs: any) => (
+                        <tr key={hs.partnerId}>
+                          <td className="py-2 pr-3">
+                            <p className="font-semibold text-[#17211B]">{hs.businessName}</p>
+                            <p className="font-mono text-[11px] text-[#5A695E]">{hs.partnerCode}</p>
+                          </td>
+                          <td className="py-2 pr-3">
+                            <StatusBadge
+                              tone={
+                                hs.paymentVerificationStatus === 'VERIFIED'
+                                  ? 'success'
+                                  : hs.paymentVerificationStatus === 'REJECTED'
+                                    ? 'error'
+                                    : 'warning'
+                              }
+                              label={hs.paymentVerificationStatus}
+                            />
+                            <p className="mt-0.5 text-[11px] text-[#5A695E]">{hs.maskedPaymentSummary}</p>
+                          </td>
+                          <td className="py-2 pr-3 text-right">
+                            {formatCurrencyAmount(hs.hqProcurementPaidTotal ?? 0, 'IDR')}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-semibold text-[#1E448A]">
+                            {formatCurrencyAmount(hs.directSalesVerifiedTotal ?? 0, 'IDR')}
+                          </td>
+                          <td className="py-2 pr-3 text-right">
+                            {formatCurrencyAmount(hs.recordedCogsTotal ?? 0, 'IDR')}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-bold text-[#28643B]">
+                            {formatCurrencyAmount(hs.grossMarginTotal ?? 0, 'IDR')}
+                          </td>
+                          <td className="py-2 text-right font-mono text-[#5A695E]">
+                            {formatCurrencyAmount(hs.affiliateCommissionDeductedFromHubTotal ?? 0, 'IDR')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </Card>
+          ) : null}
+
           {/* Partner Financial Reports */}
           <Card>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -2568,6 +2891,8 @@ export function AdminPrompt6FinanceConsole({
                   <option value="commission_by_partner">{bi('Komisi per Mitra', 'Commissions by Partner')}</option>
                   <option value="wallet_balances">{bi('Saldo Dompet Mitra', 'Partner Wallet Balances')}</option>
                   <option value="settlements">{bi('Riwayat Settlement', 'Settlement History')}</option>
+                  <option value="hub_centric_ledger">{bi('Ikhtisar 3 Kelompok Hub-Centric', '3-Group Hub-Centric Ledger')}</option>
+                  <option value="hub_margin_summary">{bi('Ringkasan Margin & Rekening Hub', 'Hub Margin & Account Summary')}</option>
                 </select>
                 {canExport ? (
                   <a

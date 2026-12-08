@@ -80,6 +80,16 @@ import {
   getAffiliateAttributionSettings,
   verifyAffiliateContextCookie,
 } from './affiliateAttributionHelpers';
+import {
+  computeOrderLineMargin,
+  redactHubPaymentProfileForPublic,
+  validateCustomerPaymentRouting,
+} from '../shared/hubHybridPayment';
+import {
+  getOrderReservationTtlMinutes,
+  releaseExpiredUnpaidOrderReservations,
+  resolveHubWholesaleUnitCostMap,
+} from './hubHybridPaymentHelpers';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -115,8 +125,14 @@ async function hydrateOrders(
     deliveryTrackingNumber?: string | null;
     shippedAt?: string | null;
     deliveredAt?: string | null;
+    stockReservationExpiresAt?: string | null;
     refundStatus?: string | null;
     refundedAt?: string | null;
+    refundAmount?: number | null;
+    refundMethod?: string | null;
+    refundReference?: string | null;
+    refundProofUrl?: string | null;
+    refundReason?: string | null;
     shippingAddressId: string | null;
     shippingSnapshotJson: string | null;
     orderChannel: string;
@@ -219,8 +235,14 @@ async function hydrateOrders(
     deliveryTrackingNumber: row.deliveryTrackingNumber ?? null,
     shippedAt: row.shippedAt ?? null,
     deliveredAt: row.deliveredAt ?? null,
+    stockReservationExpiresAt: row.stockReservationExpiresAt ?? null,
     refundStatus: row.refundStatus ?? null,
     refundedAt: row.refundedAt ?? null,
+    refundAmount: row.refundAmount ?? null,
+    refundMethod: row.refundMethod ?? null,
+    refundReference: row.refundReference ?? null,
+    refundProofUrl: row.refundProofUrl ?? null,
+    refundReason: row.refundReason ?? null,
     shippingAddressId: row.shippingAddressId,
     shippingSnapshot: safeParseShippingSnapshot(row.shippingSnapshotJson),
     orderChannel: row.orderChannel,
@@ -266,6 +288,8 @@ export function registerStage3Routes(app: Express) {
     }
 
     try {
+      await releaseExpiredUnpaidOrderReservations(db).catch(() => undefined);
+
       const [stockRows, balanceRows, warehouseRows, approvedPartners, hubProfileRows] = await Promise.all([
         db
           .select({
@@ -367,69 +391,92 @@ export function registerStage3Routes(app: Express) {
         }
       }
 
-      const options: FulfillmentLocationOption[] = [
-        {
-          partnerProfileId: null,
-          warehouseId: 'wh-main-central',
-          locationLabel: 'Central Warehouse (PT AINK JAYA SEJAHTERA)',
-          cityProvince: 'Headquarters Fulfillment',
-          partnerTier: null,
-          publicAddress: 'PT AINK JAYA SEJAHTERA Central Distribution Center',
-          operatingHours: 'Mon–Sat 08:30–17:00 WIB',
-          operationalPhone: null,
-          pickupEnabled: true,
-          deliveryEnabled: true,
-          deliveryCoverageAreas: [],
-          deliveryTariffMode: 'free',
-          deliveryFlatFeeAmount: 0,
-          stockByProductId: centralStockByProduct,
-          stockByVariantKey: centralBalVariants,
-        },
-        ...approvedPartners
-          .filter((p) => {
-            if (p.partnerTier !== 'dgoinks_hub') return false;
-            const hp = hubProfileByPartner.get(p.id);
-            if (!hp || hp.operationalStatus !== 'ACTIVE') return false;
-            return Boolean(hp.pickupEnabled) || Boolean(hp.deliveryEnabled);
-          })
-          .map((p) => {
-            const hp = hubProfileByPartner.get(p.id)!;
-            const rawMode = String(hp.deliveryTariffMode ?? 'unconfigured').toLowerCase();
-            const tariffMode: 'unconfigured' | 'free' | 'flat' =
-              rawMode === 'free' || rawMode === 'flat' ? rawMode : 'unconfigured';
-            const parsedOperatingHours = (() => {
-              if (!hp.operatingHoursJson) return p.operatingHours ?? null;
-              try {
-                const parsed = JSON.parse(hp.operatingHoursJson);
-                return typeof parsed?.schedule === 'string' && parsed.schedule.trim()
-                  ? parsed.schedule
-                  : p.operatingHours ?? hp.operatingHoursJson;
-              } catch {
-                return hp.operatingHoursJson;
-              }
-            })();
-            return {
-              partnerProfileId: p.id,
-              warehouseId: warehouseByPartner.get(p.id) ?? null,
-              locationLabel: `${p.businessName} (${p.partnerCode})`,
-              cityProvince: p.cityProvince,
-              partnerTier: p.partnerTier as PartnershipTierCode,
-              publicAddress: hp.streetAddress ?? p.publicAddress,
-              operatingHours: parsedOperatingHours,
-              operationalPhone: hp.operationalPhone ?? null,
-              pickupEnabled: Boolean(hp.pickupEnabled),
-              deliveryEnabled: Boolean(hp.deliveryEnabled),
-              deliveryCoverageAreas: parseHubDeliveryCoverageAreas(
-                hp.deliveryCoverageAreasJson,
-                hp.serviceArea
-              ),
-              deliveryTariffMode: tariffMode,
-              deliveryFlatFeeAmount: hp.deliveryFlatFeeAmount ?? null,
-              stockByProductId: partnerStockMap.get(p.id) ?? {},
-              stockByVariantKey: partnerBalVariants.get(p.id) ?? {},
-            };
-          }),
-      ];
+      const activeHubOptions: FulfillmentLocationOption[] = approvedPartners
+        .filter((p) => {
+          if (p.partnerTier !== 'dgoinks_hub') return false;
+          const hp = hubProfileByPartner.get(p.id);
+          if (!hp || hp.operationalStatus !== 'ACTIVE') return false;
+          return Boolean(hp.pickupEnabled) || Boolean(hp.deliveryEnabled);
+        })
+        .map((p) => {
+          const hp = hubProfileByPartner.get(p.id)!;
+          const rawMode = String(hp.deliveryTariffMode ?? 'unconfigured').toLowerCase();
+          const tariffMode: 'unconfigured' | 'free' | 'flat' =
+            rawMode === 'free' || rawMode === 'flat' ? rawMode : 'unconfigured';
+          const parsedOperatingHours = (() => {
+            if (!hp.operatingHoursJson) return p.operatingHours ?? null;
+            try {
+              const parsed = JSON.parse(hp.operatingHoursJson);
+              return typeof parsed?.schedule === 'string' && parsed.schedule.trim()
+                ? parsed.schedule
+                : p.operatingHours ?? hp.operatingHoursJson;
+            } catch {
+              return hp.operatingHoursJson;
+            }
+          })();
+          const redactedPayment = redactHubPaymentProfileForPublic(hp);
+          return {
+            partnerProfileId: p.id,
+            warehouseId: warehouseByPartner.get(p.id) ?? null,
+            locationLabel: `${p.businessName} (${p.partnerCode})`,
+            cityProvince: p.cityProvince,
+            partnerTier: p.partnerTier as PartnershipTierCode,
+            publicAddress: hp.streetAddress ?? p.publicAddress,
+            operatingHours: parsedOperatingHours,
+            operationalPhone: hp.operationalPhone ?? null,
+            pickupEnabled: Boolean(hp.pickupEnabled),
+            deliveryEnabled: Boolean(hp.deliveryEnabled),
+            deliveryCoverageAreas: parseHubDeliveryCoverageAreas(
+              hp.deliveryCoverageAreasJson,
+              hp.serviceArea
+            ),
+            deliveryTariffMode: tariffMode,
+            deliveryFlatFeeAmount: hp.deliveryFlatFeeAmount ?? null,
+            paymentProfileSummary: {
+              verificationStatus: redactedPayment.paymentVerificationStatus,
+              bankTransferEnabled: redactedPayment.activeMethods.bank_transfer,
+              qrisEnabled: redactedPayment.activeMethods.qris_manual,
+              cashEnabled: redactedPayment.activeMethods.cod || redactedPayment.activeMethods.cash,
+              bankName: redactedPayment.bankName,
+              accountNumberMasked: redactedPayment.maskedAccountNumber,
+              accountHolder: redactedPayment.accountHolder,
+              qrisMerchantId: redactedPayment.verifiedForOnlinePayment
+                ? (hp.paymentQrisMerchantId ?? null)
+                : null,
+              qrisImageUrl: redactedPayment.verifiedForOnlinePayment
+                ? (hp.paymentQrisImageUrl ?? null)
+                : null,
+              canAcceptTransferOrQris:
+                redactedPayment.activeMethods.bank_transfer || redactedPayment.activeMethods.qris_manual,
+            },
+            stockByProductId: partnerStockMap.get(p.id) ?? {},
+            stockByVariantKey: partnerBalVariants.get(p.id) ?? {},
+          };
+        });
+
+      const options: FulfillmentLocationOption[] =
+        activeHubOptions.length > 0
+          ? activeHubOptions
+          : [
+              {
+                partnerProfileId: null,
+                warehouseId: 'wh-main-central',
+                locationLabel: 'Central Warehouse (PT AINK JAYA SEJAHTERA)',
+                cityProvince: 'Headquarters Fulfillment',
+                partnerTier: null,
+                publicAddress: 'PT AINK JAYA SEJAHTERA Central Distribution Center',
+                operatingHours: 'Mon–Sat 08:30–17:00 WIB',
+                operationalPhone: null,
+                pickupEnabled: true,
+                deliveryEnabled: true,
+                deliveryCoverageAreas: [],
+                deliveryTariffMode: 'free',
+                deliveryFlatFeeAmount: 0,
+                paymentProfileSummary: null,
+                stockByProductId: centralStockByProduct,
+                stockByVariantKey: centralBalVariants,
+              },
+            ];
 
       return res.json({ configured: true, items: options });
     } catch (err) {
@@ -630,7 +677,12 @@ export function registerStage3Routes(app: Express) {
         });
       }
 
-      // Resolve fulfillment source & warehouse ID
+      // Resolve fulfillment source & warehouse ID + enforce Hub-centric payment routing
+      const requestedRecipientType =
+        typeof req.body?.paymentRecipientType === 'string'
+          ? req.body.paymentRecipientType.trim()
+          : null;
+
       let fulfillmentLocationLabel = 'Central Warehouse (PT AINK JAYA SEJAHTERA)';
       let partnerRecord: {
         id: string;
@@ -642,6 +694,18 @@ export function registerStage3Routes(app: Express) {
       } | null = null;
       let activeHubProfile: typeof hubProfiles.$inferSelect | null = null;
       let resolvedWarehouseId = requestedWarehouseId || 'wh-main-central';
+
+      const activeHubRows = await db
+        .select({ id: hubProfiles.id })
+        .from(hubProfiles)
+        .innerJoin(partnerProfiles, eq(hubProfiles.partnerProfileId, partnerProfiles.id))
+        .where(
+          and(
+            eq(hubProfiles.operationalStatus, 'ACTIVE'),
+            eq(partnerProfiles.verificationStatus, 'approved')
+          )
+        );
+      const activeHubCountInSystem = activeHubRows.length;
 
       if (fulfillmentPartnerId) {
         const partnerRows = await db
@@ -705,6 +769,22 @@ export function registerStage3Routes(app: Express) {
             .limit(1);
           if (whPartner.length > 0) resolvedWarehouseId = whPartner[0].id;
         }
+      }
+
+      const routingCheck = validateCustomerPaymentRouting({
+        requestedRecipientType,
+        fulfillmentPartnerId,
+        activeHubCountInSystem,
+        paymentMethod,
+        hubOperationalStatus: activeHubProfile?.operationalStatus ?? null,
+        hubPaymentProfile: activeHubProfile,
+      });
+      if (!routingCheck.allowed) {
+        return res.status(400).json({
+          ok: false,
+          code: routingCheck.code,
+          message: routingCheck.message,
+        });
       }
 
       // Resolve delivery or pickup snapshot
@@ -918,6 +998,17 @@ export function registerStage3Routes(app: Express) {
               ? 'member_direct'
               : 'guest_direct';
 
+      const [ttlMinutes, wholesaleCostMap] = await Promise.all([
+        getOrderReservationTtlMinutes(db),
+        activeHubProfile
+          ? resolveHubWholesaleUnitCostMap(db, fulfillmentPartnerId, pricedLines)
+          : Promise.resolve(new Map()),
+      ]);
+      const reservationExpiresAt =
+        paymentMethod === 'cod'
+          ? null
+          : new Date(Date.now() + ttlMinutes * 60_000).toISOString();
+
       await db.transaction(async (tx) => {
         await tx.insert(orders).values({
           id: orderId,
@@ -944,6 +1035,7 @@ export function registerStage3Routes(app: Express) {
           transactionFeeAmount: 0,
           totalAmount: totals.totalAmount,
           currency: 'IDR',
+          stockReservationExpiresAt: reservationExpiresAt,
           affiliateCode: resolvedAffiliateCode,
           affiliateUserId: resolvedAffiliateUserId,
           affiliateLinkId: resolvedAffiliateLinkId,
@@ -1056,6 +1148,13 @@ export function registerStage3Routes(app: Express) {
         });
 
         for (const line of pricedLines) {
+          const costKey = `${line.productId}::${line.variantId || '__BASE__'}`;
+          const unitCostInfo = wholesaleCostMap.get(costKey);
+          const marginCalc = computeOrderLineMargin({
+            lineTotalAmount: line.lineTotalAmount,
+            quantity: line.quantity,
+            hubUnitPurchaseCost: unitCostInfo?.unitCost ?? null,
+          });
           await tx.insert(orderItems).values({
             id: crypto.randomUUID(),
             orderId,
@@ -1067,6 +1166,12 @@ export function registerStage3Routes(app: Express) {
             unitPriceAmount: line.unitPriceAmount,
             quantity: line.quantity,
             lineTotalAmount: line.lineTotalAmount,
+            fulfillmentSourceType: activeHubProfile ? 'hub_direct' : 'company_central',
+            fulfillmentWarehouseId: resolvedWarehouseId,
+            fulfillmentPartnerId,
+            fulfillmentSourceLabel: fulfillmentLocationLabel,
+            hubPurchaseCostSnapshot: marginCalc.hubPurchaseCostTotal,
+            hubGrossMarginSnapshot: marginCalc.hubGrossMarginTotal,
             affiliateEligibleSnapshot: line.affiliateEligibleSnapshot,
             commissionRateBpsSnapshot: line.commissionRateBpsSnapshot,
             eligibleLineAmountSnapshot: line.eligibleLineAmountSnapshot,
@@ -1082,6 +1187,30 @@ export function registerStage3Routes(app: Express) {
           currency: 'IDR',
           paymentStatus: 'unpaid',
           paidAt: null,
+          recipientType: routingCheck.recipientType,
+          recipientPartnerId: activeHubProfile ? fulfillmentPartnerId : null,
+          recipientLabelSnapshot: fulfillmentLocationLabel,
+          recipientBankName:
+            activeHubProfile && paymentMethod === 'bank_transfer'
+              ? activeHubProfile.paymentBankName ?? null
+              : null,
+          recipientAccountNumber:
+            activeHubProfile && paymentMethod === 'bank_transfer'
+              ? activeHubProfile.paymentAccountNumber ?? null
+              : null,
+          recipientAccountHolder:
+            activeHubProfile && paymentMethod === 'bank_transfer'
+              ? activeHubProfile.paymentAccountHolder ?? null
+              : null,
+          recipientQrisMerchantId:
+            activeHubProfile && paymentMethod === 'qris_manual'
+              ? activeHubProfile.paymentQrisMerchantId ?? null
+              : null,
+          recipientQrisImageUrl:
+            activeHubProfile && paymentMethod === 'qris_manual'
+              ? activeHubProfile.paymentQrisImageUrl ?? null
+              : null,
+          expiresAt: reservationExpiresAt,
         });
 
         if (deliveryMode === 'pickup' && partnerRecord?.partnerTier === 'dgoinks_hub') {
@@ -1232,8 +1361,14 @@ export function registerStage3Routes(app: Express) {
           deliveryTrackingNumber: orders.deliveryTrackingNumber,
           shippedAt: orders.shippedAt,
           deliveredAt: orders.deliveredAt,
+          stockReservationExpiresAt: orders.stockReservationExpiresAt,
           refundStatus: orders.refundStatus,
           refundedAt: orders.refundedAt,
+          refundAmount: orders.refundAmount,
+          refundMethod: orders.refundMethod,
+          refundReference: orders.refundReference,
+          refundProofUrl: orders.refundProofUrl,
+          refundReason: orders.refundReason,
           shippingAddressId: orders.shippingAddressId,
           shippingSnapshotJson: orders.shippingSnapshotJson,
           orderChannel: orders.orderChannel,
@@ -1339,8 +1474,14 @@ export function registerStage3Routes(app: Express) {
           deliveryTrackingNumber: orders.deliveryTrackingNumber,
           shippedAt: orders.shippedAt,
           deliveredAt: orders.deliveredAt,
+          stockReservationExpiresAt: orders.stockReservationExpiresAt,
           refundStatus: orders.refundStatus,
           refundedAt: orders.refundedAt,
+          refundAmount: orders.refundAmount,
+          refundMethod: orders.refundMethod,
+          refundReference: orders.refundReference,
+          refundProofUrl: orders.refundProofUrl,
+          refundReason: orders.refundReason,
           shippingAddressId: orders.shippingAddressId,
           shippingSnapshotJson: orders.shippingSnapshotJson,
           orderChannel: orders.orderChannel,
@@ -1403,8 +1544,14 @@ export function registerStage3Routes(app: Express) {
           deliveryTrackingNumber: orders.deliveryTrackingNumber,
           shippedAt: orders.shippedAt,
           deliveredAt: orders.deliveredAt,
+          stockReservationExpiresAt: orders.stockReservationExpiresAt,
           refundStatus: orders.refundStatus,
           refundedAt: orders.refundedAt,
+          refundAmount: orders.refundAmount,
+          refundMethod: orders.refundMethod,
+          refundReference: orders.refundReference,
+          refundProofUrl: orders.refundProofUrl,
+          refundReason: orders.refundReason,
           shippingAddressId: orders.shippingAddressId,
           shippingSnapshotJson: orders.shippingSnapshotJson,
           orderChannel: orders.orderChannel,
@@ -1455,6 +1602,14 @@ export function registerStage3Routes(app: Express) {
       typeof req.body?.contact === 'string' ? req.body.contact : ''
     );
     const paymentReference = String(req.body?.paymentReference ?? '').trim();
+    const proofImageUrl =
+      typeof req.body?.proofImageUrl === 'string' && req.body.proofImageUrl.trim()
+        ? req.body.proofImageUrl.trim().slice(0, 500)
+        : null;
+    const proofNotes =
+      typeof req.body?.proofNotes === 'string' && req.body.proofNotes.trim()
+        ? req.body.proofNotes.trim().slice(0, 300)
+        : null;
 
     if (orderNumber.length < 6) {
       return res.status(400).json({
@@ -1476,6 +1631,7 @@ export function registerStage3Routes(app: Express) {
           id: orders.id,
           orderNumber: orders.orderNumber,
           orderStatus: orders.orderStatus,
+          fulfillmentPartnerId: orders.fulfillmentPartnerId,
           buyerUserId: orders.buyerUserId,
           buyerEmail: users.email,
           userPhone: users.phoneWhatsapp,
@@ -1543,6 +1699,8 @@ export function registerStage3Routes(app: Express) {
         .update(payments)
         .set({
           paymentReference,
+          ...(proofImageUrl ? { proofImageUrl } : {}),
+          ...(proofNotes ? { proofNotes } : {}),
           paymentStatus: 'pending_verification',
         })
         .where(eq(payments.orderId, order.id));
@@ -1550,25 +1708,51 @@ export function registerStage3Routes(app: Express) {
       await writeAuditLog(db, sessionUser?.id ?? null, 'guest_payment_reference_submitted', 'payments', order.id, {
         orderNumber: order.orderNumber,
         paymentReference,
+        hasProofImage: Boolean(proofImageUrl),
         isGuest: !order.buyerUserId,
       });
+
+      if (order.fulfillmentPartnerId) {
+        const partnerOwners = await db
+          .select({ userId: partnerProfiles.userId })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, order.fulfillmentPartnerId))
+          .limit(1);
+        const hubOwnerId = partnerOwners[0]?.userId;
+        if (hubOwnerId && hubOwnerId !== sessionUser?.id) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: hubOwnerId,
+            category: 'payment',
+            messageGroup: 'operational',
+            notificationType: 'hub_payment_proof_submitted',
+            title: `Bukti Bayar Masuk untuk ${order.orderNumber}`,
+            message: `${order.guestName ?? 'Pembeli'} mengirim bukti transfer "${paymentReference}" untuk pesanan ${order.orderNumber}. Silakan cek mutasi rekening/QRIS Hub Anda dan verifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: order.id,
+            priority: 'high',
+            idempotencyKey: `hub_payproof:${order.id}:${paymentReference}`,
+          });
+        }
+      }
 
       await notifyAdminsDirectInAppOnly(db, {
         category: 'payment',
         notificationType: 'payment_verification_needed',
-        title: `Verifikasi Pembayaran Diperlukan (${order.orderNumber})`,
+        title: `Bukti Pembayaran Pelanggan (${order.orderNumber})`,
         message: `${order.guestName ?? 'Pembeli'} mengunggah referensi pembayaran "${paymentReference}" untuk ${order.orderNumber}.`,
         relatedEntityType: 'orders',
         relatedRecordId: order.id,
-        priority: 'high',
+        priority: 'normal',
         roleCodes: ['super_admin', 'admin', 'finance_controller', 'operations_manager'],
       });
 
       return res.json({
         ok: true,
         paymentReference,
+        proofImageUrl,
+        proofNotes,
         paymentStatus: 'pending_verification',
-        message: 'Referensi pembayaran berhasil dikirim dan menunggu verifikasi Finance.',
+        message: 'Referensi pembayaran berhasil dikirim dan menunggu verifikasi DGOINKS Hub.',
       });
     } catch (err) {
       return res.status(500).json({
@@ -1745,6 +1929,14 @@ export function registerStage3Routes(app: Express) {
     const user = req.authUser!;
     const orderId = String(req.params.id ?? '');
     const paymentReference = String(req.body?.paymentReference ?? '').trim();
+    const proofImageUrl =
+      typeof req.body?.proofImageUrl === 'string' && req.body.proofImageUrl.trim()
+        ? req.body.proofImageUrl.trim().slice(0, 500)
+        : null;
+    const proofNotes =
+      typeof req.body?.proofNotes === 'string' && req.body.proofNotes.trim()
+        ? req.body.proofNotes.trim().slice(0, 300)
+        : null;
 
     if (paymentReference.length < 3 || paymentReference.length > 120) {
       return res.status(400).json({
@@ -1775,6 +1967,8 @@ export function registerStage3Routes(app: Express) {
         .update(payments)
         .set({
           paymentReference,
+          ...(proofImageUrl ? { proofImageUrl } : {}),
+          ...(proofNotes ? { proofNotes } : {}),
           paymentStatus: 'pending_verification',
         })
         .where(eq(payments.orderId, orderId));
@@ -1782,6 +1976,7 @@ export function registerStage3Routes(app: Express) {
       await writeAuditLog(db, user.id, 'payment_reference_submitted', 'payments', orderId, {
         orderNumber: order.orderNumber,
         paymentReference,
+        hasProofImage: Boolean(proofImageUrl),
       });
 
       await createAndQueueBusinessNotification(db, {
@@ -1790,27 +1985,54 @@ export function registerStage3Routes(app: Express) {
         messageGroup: 'transactional',
         notificationType: 'payment_reference_submitted',
         title: `Bukti Pembayaran ${order.orderNumber} Diterima`,
-        message: `Referensi pembayaran "${paymentReference}" telah dicatat dan menunggu verifikasi admin/finance.`,
+        message: `Referensi pembayaran "${paymentReference}" telah dicatat dan menunggu verifikasi DGOINKS Hub.`,
         relatedEntityType: 'orders',
         relatedRecordId: orderId,
         priority: 'normal',
         idempotencyKey: `payref:${orderId}:${paymentReference}`,
       });
 
+      if (order.fulfillmentPartnerId) {
+        const partnerOwners = await db
+          .select({ userId: partnerProfiles.userId })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, order.fulfillmentPartnerId))
+          .limit(1);
+        const hubOwnerId = partnerOwners[0]?.userId;
+        if (hubOwnerId && hubOwnerId !== user.id) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: hubOwnerId,
+            category: 'payment',
+            messageGroup: 'operational',
+            notificationType: 'hub_payment_proof_submitted',
+            title: `Bukti Bayar Masuk untuk ${order.orderNumber}`,
+            message: `${user.fullName} mengirim bukti transfer "${paymentReference}" untuk pesanan ${order.orderNumber}. Silakan cek mutasi rekening/QRIS Hub Anda dan verifikasi.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: 'high',
+            idempotencyKey: `hub_payproof:${orderId}:${paymentReference}`,
+          });
+        }
+      }
+
       await notifyAdminsDirectInAppOnly(db, {
         category: 'payment',
         notificationType: 'payment_verification_needed',
-        title: `Verifikasi Pembayaran Diperlukan (${order.orderNumber})`,
+        title: `Bukti Pembayaran Pelanggan (${order.orderNumber})`,
         message: `${user.fullName} mengunggah referensi pembayaran "${paymentReference}" untuk ${order.orderNumber}.`,
         relatedEntityType: 'orders',
         relatedRecordId: orderId,
-        priority: 'high',
+        priority: 'normal',
         roleCodes: ['super_admin', 'admin', 'finance_controller', 'operations_manager'],
       });
 
       return res.json({
         ok: true,
-        message: 'Payment reference saved. Administration or your fulfillment hub will verify it shortly.',
+        paymentStatus: 'pending_verification',
+        paymentReference,
+        proofImageUrl,
+        proofNotes,
+        message: 'Payment proof saved. Your serving DGOINKS Hub will verify it shortly.',
       });
     } catch (err) {
       return res.status(500).json({

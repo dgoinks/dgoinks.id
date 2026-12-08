@@ -30,6 +30,10 @@ export function AdminHubGovernanceDrawer({
   // Lifecycle Action Reason
   const [reasonDraft, setReasonDraft] = useState('');
 
+  // Hub Payment Profile Verification (Admin verifies only; never edits Hub account)
+  const [paymentVerifyReason, setPaymentVerifyReason] = useState('');
+  const [approvePersonalAccount, setApprovePersonalAccount] = useState(false);
+
   // Config & Flags
   const [pickupEnabled, setPickupEnabled] = useState(true);
   const [deliveryEnabled, setDeliveryEnabled] = useState(true);
@@ -100,6 +104,7 @@ export function AdminHubGovernanceDrawer({
       setLatitude(pp.latitude || '');
       setLongitude(pp.longitude || '');
       setPermissions(json.permissions ?? buildDefaultHubPermissions());
+      setApprovePersonalAccount(Boolean(json.paymentProfile?.personalAccountApprovedByUserId));
     } finally {
       setLoading(false);
     }
@@ -129,6 +134,38 @@ export function AdminHubGovernanceDrawer({
       });
       if (res.ok) {
         setReasonDraft('');
+        await loadOverview();
+        await onChanged();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleVerifyPaymentProfile = async (decision: 'VERIFIED' | 'REJECTED') => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/enterprise/hubs/${encodeURIComponent(partnerId)}/payment-profile/verify`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            decision,
+            reason: paymentVerifyReason.trim() || undefined,
+            approvePersonalAccount,
+          }),
+        }
+      );
+      const json = await res.json();
+      setFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: json.message ?? 'Status profil pembayaran Hub diperbarui.',
+      });
+      if (res.ok) {
+        setPaymentVerifyReason('');
         await loadOverview();
         await onChanged();
       }
@@ -302,6 +339,165 @@ export function AdminHubGovernanceDrawer({
                   >
                     Hentikan Permanen (TERMINATE)
                   </Button>
+                </div>
+              ) : null}
+            </div>
+
+            {/* 1b. Read-Only Hub Payment Profile Verification (Never Overwrites Hub Account) */}
+            <div
+              className="rounded-[14px] border border-[#DCE8D0] bg-[#FFFFFF] p-4 space-y-3 text-xs"
+              data-testid="admin-hub-payment-verify-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-display text-sm font-bold text-[#171A18]">
+                    Verifikasi Rekening Bank & QRIS Resmi DGOINKS Hub
+                  </p>
+                  <p className="text-[11px] text-[#68716B]">
+                    Pembayaran pelanggan masuk langsung ke rekening/QRIS ini. Admin hanya meninjau & memverifikasi (tidak dapat mengubah nomor rekening Hub).
+                  </p>
+                </div>
+                <StatusBadge
+                  tone={
+                    data?.paymentProfile?.verificationStatus === 'VERIFIED'
+                      ? 'success'
+                      : data?.paymentProfile?.verificationStatus === 'REJECTED'
+                        ? 'error'
+                        : 'warning'
+                  }
+                  label={String(data?.paymentProfile?.verificationStatus ?? 'UNCONFIGURED')}
+                />
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
+                <div>
+                  <p className="text-[11px] text-[#68716B]">Bank Resmi Hub</p>
+                  <p className="font-semibold text-[#171A18]">
+                    {data?.paymentProfile?.bankName || 'Belum diisi'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#68716B]">No. Rekening / Atas Nama</p>
+                  <p className="font-mono font-semibold text-[#171A18]">
+                    {data?.paymentProfile?.accountNumber || '-'}
+                  </p>
+                  <p className="text-[11px] text-[#355E51]">
+                    {data?.paymentProfile?.accountHolder || '-'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#68716B]">QRIS Merchant ID</p>
+                  <p className="font-mono font-semibold text-[#171A18]">
+                    {data?.paymentProfile?.qrisMerchantId || 'Belum diisi'}
+                  </p>
+                  {data?.paymentProfile?.qrisImageUrl ? (
+                    <a
+                      href={data.paymentProfile.qrisImageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-[#174B3D] underline"
+                    >
+                      Lihat Gambar QRIS Hub
+                    </a>
+                  ) : null}
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#68716B]">Metode Aktif & Kategori Rekening</p>
+                  <p className="font-medium text-[#171A18]">
+                    {[
+                      data?.paymentProfile?.methods?.bank_transfer ? 'Transfer Bank' : null,
+                      data?.paymentProfile?.methods?.qris_manual ? 'QRIS' : null,
+                      data?.paymentProfile?.methods?.cod ? 'COD' : null,
+                      data?.paymentProfile?.methods?.cash ? 'Tunai POS' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '-'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#68716B]">
+                    {data?.paymentProfile?.isPersonalAccount
+                      ? data?.paymentProfile?.personalAccountApprovedByUserId
+                        ? 'Rekening Pribadi (Pengecualian Disetujui Admin)'
+                        : 'Rekening Pribadi (Perlu Persetujuan Kebijakan)'
+                      : 'Rekening Usaha / Operasional Hub'}
+                  </p>
+                </div>
+              </div>
+
+              {data?.paymentProfile?.rejectedReason ? (
+                <div className="rounded-[8px] border border-[#F4CCD1] bg-[#FCEEEF] px-3 py-2 text-[11px] text-[#9F303F]">
+                  Catatan Penolakan Terakhir: {data.paymentProfile.rejectedReason}
+                </div>
+              ) : null}
+
+              {canManage ? (
+                <div className="space-y-2.5 pt-1">
+                  {data?.paymentProfile?.isPersonalAccount ? (
+                    <label className="flex items-center gap-2 rounded-[8px] border border-[#F4DF9B] bg-[#FEF7E0] px-3 py-2 cursor-pointer text-[#5C3A06]">
+                      <input
+                        type="checkbox"
+                        checked={approvePersonalAccount}
+                        onChange={(e) => setApprovePersonalAccount(e.target.checked)}
+                        className="accent-[#174B3D]"
+                      />
+                      <span>
+                        Setujui pengecualian kebijakan penggunaan rekening pribadi untuk Hub ini
+                      </span>
+                    </label>
+                  ) : null}
+                  <input
+                    type="text"
+                    value={paymentVerifyReason}
+                    onChange={(e) => setPaymentVerifyReason(e.target.value)}
+                    placeholder="Catatan verifikasi atau alasan penolakan (min. 5 karakter saat menolak)..."
+                    className="h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => handleVerifyPaymentProfile('VERIFIED')}
+                    >
+                      Verifikasi Sah (VERIFIED)
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => handleVerifyPaymentProfile('REJECTED')}
+                    >
+                      Tolak Profil (REJECTED)
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {Array.isArray(data?.paymentProfileHistory) && data.paymentProfileHistory.length > 0 ? (
+                <div className="pt-2 border-t border-[#E7EBE8]">
+                  <p className="font-semibold text-[#171A18] mb-1.5">
+                    Riwayat Perubahan & Verifikasi Profil Pembayaran
+                  </p>
+                  <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                    {data.paymentProfileHistory.slice(0, 8).map((hist: any) => (
+                      <div
+                        key={hist.id}
+                        className="flex items-start justify-between gap-2 rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div>
+                          <span className="font-semibold text-[#174B3D]">{hist.actionType}</span>{' '}
+                          <span className="text-[#68716B]">
+                            ({hist.previousVerificationStatus || '-'} → {hist.nextVerificationStatus})
+                          </span>
+                          {hist.reason ? <p className="text-[#171A18]">{hist.reason}</p> : null}
+                        </div>
+                        <span className="shrink-0 font-mono text-[#68716B]">
+                          {String(hist.createdAt ?? '').slice(0, 16).replace('T', ' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : null}
             </div>

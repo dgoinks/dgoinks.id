@@ -221,6 +221,35 @@ export function CheckoutPage({
     }
   }, [selectedLocation, deliveryMode]);
 
+  const hubPaySummary = selectedLocation?.partnerTier === 'dgoinks_hub' ? selectedLocation.paymentProfileSummary ?? null : null;
+
+  const isPaymentMethodAvailable = (code: PaymentMethod): boolean => {
+    if (!selectedLocation || selectedLocation.partnerTier !== 'dgoinks_hub' || !hubPaySummary) {
+      return true;
+    }
+    const methods = hubPaySummary.activeMethods ?? [];
+    if (code === 'cod') {
+      return methods.includes('cod');
+    }
+    // Online transfer & QRIS require verified Hub payment profile + method toggled active
+    return Boolean(hubPaySummary.verifiedForOnlinePayment) && methods.includes(code);
+  };
+
+  const anyPaymentMethodAvailable = paymentOptions.some((o) => isPaymentMethodAvailable(o.code));
+
+  useEffect(() => {
+    if (!selectedLocation || selectedLocation.partnerTier !== 'dgoinks_hub' || !hubPaySummary) return;
+    const isAvail = (code: PaymentMethod) => {
+      const methods = hubPaySummary.activeMethods ?? [];
+      if (code === 'cod') return methods.includes('cod');
+      return Boolean(hubPaySummary.verifiedForOnlinePayment) && methods.includes(code);
+    };
+    if (!isAvail(paymentMethod)) {
+      const next = paymentOptions.find((o) => isAvail(o.code));
+      if (next) setPaymentMethod(next.code);
+    }
+  }, [selectedLocation, hubPaySummary, paymentMethod, paymentOptions]);
+
   const deliveryTariffEvaluation = useMemo(() => {
     if (deliveryMode !== 'delivery' || !selectedLocation) {
       return {
@@ -452,17 +481,34 @@ export function CheckoutPage({
     const paymentOpt = paymentOptions.find(
       (p) => p.code === placedOrder.payment?.paymentMethod
     );
+    const payRec = placedOrder.payment;
+    const isHubRecipient = payRec?.recipientType === 'dgoinks_hub';
+    const recipientTitle =
+      payRec?.recipientLabelSnapshot || placedOrder.fulfillmentLocationLabel || 'DGOINKS Hub';
+    const reservationDeadline =
+      placedOrder.stockReservationExpiresAt || payRec?.expiresAt || null;
+
     const paymentInstructionText =
-      placedOrder.payment?.paymentMethod === 'bank_transfer'
-        ? bi(
-            'Cantumkan Nomor Pesanan pada keterangan transfer, lalu kirim nomor referensi transfer di menu Lacak Pesanan untuk verifikasi.',
-            'Include your Order Number in the transfer remark, then submit your bank transfer reference in Order Tracking for verification.'
-          )
-        : placedOrder.payment?.paymentMethod === 'qris_manual'
+      payRec?.paymentMethod === 'bank_transfer'
+        ? isHubRecipient
           ? bi(
-              'Pindai QRIS resmi PT AINK JAYA SEJAHTERA dan masukkan kode referensi pembayaran pada Portal untuk verifikasi.',
-              'Scan the official PT AINK JAYA SEJAHTERA merchant QRIS issued at order confirmation and upload or enter the payment reference.'
+              `Lakukan transfer langsung ke rekening resmi DGOINKS Hub (${recipientTitle}) dengan mencantumkan Nomor Pesanan, lalu unggah bukti/referensi transfer di halaman Lacak Pesanan.`,
+              `Transfer directly to the serving DGOINKS Hub account (${recipientTitle}) with your Order Number, then submit your transfer proof/reference in Track Order.`
             )
+          : bi(
+              'Cantumkan Nomor Pesanan pada keterangan transfer, lalu kirim nomor referensi transfer di menu Lacak Pesanan untuk verifikasi.',
+              'Include your Order Number in the transfer remark, then submit your bank transfer reference in Order Tracking for verification.'
+            )
+        : payRec?.paymentMethod === 'qris_manual'
+          ? isHubRecipient
+            ? bi(
+                `Pindai QRIS resmi milik ${recipientTitle} dan kirim kode referensi pembayaran pada halaman Lacak Pesanan untuk verifikasi oleh Hub.`,
+                `Scan the official QRIS of ${recipientTitle} and submit your payment reference on Track Order for Hub verification.`
+              )
+            : bi(
+                'Pindai QRIS resmi PT AINK JAYA SEJAHTERA dan masukkan kode referensi pembayaran pada Portal untuk verifikasi.',
+                'Scan the official PT AINK JAYA SEJAHTERA merchant QRIS issued at order confirmation and upload or enter the payment reference.'
+              )
           : bi(
               'Siapkan pembayaran tunai sesuai nominal saat kurir tiba atau saat verifikasi pengambilan di DGOINKS Hub.',
               'Have exact payment ready when your DGOINKS Hub courier arrives or during Hub pickup verification.'
@@ -496,11 +542,55 @@ export function CheckoutPage({
             </div>
 
             {paymentOpt ? (
-              <div className="mt-5 rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5] p-4 text-xs text-[#28643B]">
-                <p className="font-semibold">
-                  {bi('Metode Pembayaran:', 'Payment Method:')} {paymentOpt.label}
-                </p>
-                <p className="mt-1 leading-relaxed">{paymentInstructionText}</p>
+              <div className="mt-5 rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5]/75 p-4 text-xs text-[#174B3D] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[#28643B]">
+                    {bi('Metode Pembayaran:', 'Payment Method:')} {paymentOpt.label}
+                  </p>
+                  {isHubRecipient ? (
+                    <span className="rounded-[6px] border border-[#8FD85B] bg-[#FFFFFF] px-2 py-0.5 font-semibold text-[#174B3D]">
+                      {bi('Penerima Langsung: DGOINKS Hub', 'Direct Recipient: DGOINKS Hub')}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="leading-relaxed text-[#28643B]">{paymentInstructionText}</p>
+                {isHubRecipient && (payRec?.recipientBankName || payRec?.recipientQrisMerchantId || payRec?.recipientQrisImageUrl) ? (
+                  <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 text-[#17211B] space-y-1">
+                    <p className="font-semibold text-[#28643B]">
+                      {bi('Tujuan Pembayaran Resmi Hub:', 'Official Hub Payment Destination:')} {recipientTitle}
+                    </p>
+                    {payRec.paymentMethod === 'bank_transfer' && payRec.recipientBankName ? (
+                      <p className="font-mono text-xs">
+                        {payRec.recipientBankName} · {payRec.recipientAccountNumber || '-'} · a.n.{' '}
+                        <span className="font-sans font-semibold">{payRec.recipientAccountHolder || '-'}</span>
+                      </p>
+                    ) : null}
+                    {payRec.paymentMethod === 'qris_manual' && (payRec.recipientQrisMerchantId || payRec.recipientQrisImageUrl) ? (
+                      <div className="space-y-1.5">
+                        {payRec.recipientQrisMerchantId ? (
+                          <p className="font-mono text-xs">
+                            QRIS Merchant ID: <strong>{payRec.recipientQrisMerchantId}</strong>
+                          </p>
+                        ) : null}
+                        {payRec.recipientQrisImageUrl ? (
+                          <img
+                            src={payRec.recipientQrisImageUrl}
+                            alt={`QRIS ${recipientTitle}`}
+                            className="h-36 w-36 rounded-[8px] border border-[#DCE8D0] object-contain bg-[#FFFFFF] p-1"
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {reservationDeadline ? (
+                  <p className="text-[11px] font-medium text-[#6B4A08]">
+                    {bi('Batas waktu pembayaran & reservasi stok:', 'Payment & stock reservation deadline:')}{' '}
+                    <span className="font-mono font-bold">
+                      {reservationDeadline.slice(0, 16).replace('T', ' ')} UTC
+                    </span>
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
@@ -1121,45 +1211,120 @@ export function CheckoutPage({
 
               {/* Step 3: Payment Method */}
               <Card padding="lg">
-                <div className="flex items-start gap-3">
-                  <CreditCard className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
-                  <div>
-                    <h2 className="font-display text-base font-bold text-[#17211B]">
-                      {bi('3. Metode Pembayaran & Catatan', '3. Payment Method & Notes')}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-[#5A695E]">
-                      {bi(
-                        'Seluruh transaksi tercatat langsung secara aman di bawah PT AINK JAYA SEJAHTERA.',
-                        'All transactions are recorded securely under PT AINK JAYA SEJAHTERA.'
-                      )}
-                    </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <CreditCard className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
+                    <div>
+                      <h2 className="font-display text-base font-bold text-[#17211B]">
+                        {bi('3. Metode Pembayaran & Catatan', '3. Payment Method & Notes')}
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#5A695E]">
+                        {selectedLocation?.partnerTier === 'dgoinks_hub'
+                          ? bi(
+                              `Pembayaran masuk langsung ke rekening atau QRIS resmi ${selectedLocation.locationLabel}.`,
+                              `Payments go directly to the verified bank account or QRIS of ${selectedLocation.locationLabel}.`
+                            )
+                          : bi(
+                              'Seluruh transaksi tercatat langsung secara aman di bawah PT AINK JAYA SEJAHTERA.',
+                              'All transactions are recorded securely under PT AINK JAYA SEJAHTERA.'
+                            )}
+                      </p>
+                    </div>
                   </div>
+                  {hubPaySummary ? (
+                    <StatusBadge
+                      tone={hubPaySummary.verifiedForOnlinePayment ? 'success' : 'warning'}
+                      label={
+                        hubPaySummary.verifiedForOnlinePayment
+                          ? bi('Rekening & QRIS Hub Terverifikasi', 'Verified Hub Account')
+                          : bi('Menunggu Verifikasi Pembayaran Hub', 'Hub Verification Pending')
+                      }
+                    />
+                  ) : null}
                 </div>
 
+                {hubPaySummary ? (
+                  <div
+                    data-testid="checkout-hub-payment-summary"
+                    className={`mt-3 rounded-[12px] border p-3 text-xs space-y-1 ${
+                      hubPaySummary.verifiedForOnlinePayment
+                        ? 'border-[#B9DBA0] bg-[#EAF6E5]/65 text-[#174B3D]'
+                        : 'border-[#E7CFA2] bg-[#FDF4D9] text-[#6B4A08]'
+                    }`}
+                  >
+                    {hubPaySummary.verifiedForOnlinePayment ? (
+                      <>
+                        <p className="font-semibold">
+                          {bi('Penerima Pembayaran:', 'Payment Recipient:')} {selectedLocation?.locationLabel}
+                        </p>
+                        {hubPaySummary.bankName ? (
+                          <p className="font-mono text-[11px]">
+                            {hubPaySummary.bankName} · {hubPaySummary.maskedAccountNumber || '-'} · a.n.{' '}
+                            {hubPaySummary.accountHolder || '-'}
+                          </p>
+                        ) : null}
+                        <p className="text-[11px]">
+                          {hubPaySummary.qrisAvailable
+                            ? bi('QRIS Resmi Hub siap digunakan (nomor rekening lengkap tampil setelah pesanan dibuat).', 'Official Hub QRIS ready (full bank number appears after order placement).')
+                            : bi('Nomor rekening penuh ditampilkan setelah pesanan dikonfirmasi.', 'Full bank number appears right after order confirmation.')}
+                        </p>
+                      </>
+                    ) : (
+                      <p>
+                        {hubPaySummary.activeMethods.includes('cod')
+                          ? bi(
+                              'Profil rekening & QRIS Hub ini belum diverifikasi Admin pusat. Saat ini hanya COD yang tersedia untuk Hub ini.',
+                              'This Hub payment profile is awaiting Admin verification. Only COD is currently available.'
+                            )
+                          : bi(
+                              'Profil pembayaran Hub ini belum terverifikasi. Pilih DGOINKS Hub lain atau Gudang Pusat untuk melanjutkan checkout.',
+                              'This Hub payment profile is unverified. Please choose another verified Hub or Central Warehouse.'
+                            )}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+
                 <div className="mt-4 space-y-2.5">
-                  {paymentOptions.map((opt) => (
-                    <label
-                      key={opt.code}
-                      className={`flex items-start gap-2.5 rounded-[12px] border p-3.5 text-xs cursor-pointer ${
-                        paymentMethod === opt.code
-                          ? 'border-[#28643B] bg-[#DDF2C5]/50'
-                          : 'border-[#DCE8D0] bg-[#FFFFFF]'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="paymentMethod"
-                        value={opt.code}
-                        checked={paymentMethod === opt.code}
-                        onChange={() => setPaymentMethod(opt.code)}
-                        className="mt-0.5 h-4 w-4 accent-[#28643B]"
-                      />
-                      <div>
-                        <p className="font-semibold text-[#17211B]">{opt.label}</p>
-                        <p className="mt-0.5 text-[#5A695E]">{opt.description}</p>
-                      </div>
-                    </label>
-                  ))}
+                  {paymentOptions.map((opt) => {
+                    const available = isPaymentMethodAvailable(opt.code);
+                    const disabledDesc =
+                      selectedLocation?.partnerTier === 'dgoinks_hub' && !available
+                        ? opt.code === 'cod'
+                          ? bi('COD tidak diaktifkan untuk DGOINKS Hub ini.', 'COD is disabled for this DGOINKS Hub.')
+                          : bi(
+                              'Memerlukan verifikasi rekening/QRIS Hub oleh Admin sebelum dapat dipilih.',
+                              'Requires Hub bank/QRIS verification by Admin before selection.'
+                            )
+                        : opt.description;
+                    return (
+                      <label
+                        key={opt.code}
+                        data-testid={`payment-method-${opt.code}`}
+                        className={`flex items-start gap-2.5 rounded-[12px] border p-3.5 text-xs ${
+                          !available
+                            ? 'border-[#DCE8D0] bg-[#F8FAF8] opacity-55 cursor-not-allowed'
+                            : paymentMethod === opt.code
+                              ? 'border-[#28643B] bg-[#DDF2C5]/50 cursor-pointer'
+                              : 'border-[#DCE8D0] bg-[#FFFFFF] cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value={opt.code}
+                          disabled={!available}
+                          checked={paymentMethod === opt.code}
+                          onChange={() => available && setPaymentMethod(opt.code)}
+                          className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                        />
+                        <div>
+                          <p className="font-semibold text-[#17211B]">{opt.label}</p>
+                          <p className="mt-0.5 text-[#5A695E]">{disabledDesc}</p>
+                        </div>
+                      </label>
+                    );
+                  })}
                 </div>
 
                 <div className="mt-4">
@@ -1265,6 +1430,8 @@ export function CheckoutPage({
                   disabled={
                     submitting ||
                     !selectedLocationCheck.eligible ||
+                    !anyPaymentMethodAvailable ||
+                    !isPaymentMethodAvailable(paymentMethod) ||
                     (deliveryMode === 'delivery' && !deliveryTariffEvaluation.allowed)
                   }
                 >

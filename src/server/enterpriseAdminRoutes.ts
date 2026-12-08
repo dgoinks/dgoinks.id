@@ -8,6 +8,7 @@ import {
   commissionPolicies,
   financeModuleSettings,
   fulfillments,
+  hubProfiles,
   inventoryBalances,
   inventoryMovements,
   notificationRecipients,
@@ -45,10 +46,11 @@ import {
   type EnterpriseActionKey,
   type EnterpriseModuleKey,
 } from '../shared/enterpriseAdmin';
+import { maskBankAccountNumber } from '../shared/hubHybridPayment';
 import { hasOperationalCapability } from '../shared/operations';
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
-import { evaluateAndRecordOrderCommissions } from './prompt6FinanceRoutes';
+import { evaluateAndRecordOrderCommissions, writeFinancialAuditLog } from './prompt6FinanceRoutes';
 import {
   requireSameOriginForCookieMutation,
   resolveSessionUser,
@@ -1531,7 +1533,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
     const dateTo = String(req.query.dateTo ?? '').trim();
 
     try {
-      const [allPartners, whRows, balRows, ordRows, pkgOrders, appRows, historyRows] =
+      const [allPartners, hubProfileRows, whRows, balRows, ordRows, pkgOrders, appRows, historyRows] =
         await Promise.all([
           db
             .select({
@@ -1563,6 +1565,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             .from(partnerProfiles)
             .innerJoin(users, eq(partnerProfiles.userId, users.id))
             .orderBy(asc(partnerProfiles.businessName)),
+          tierCode === 'dgoinks_hub' ? db.select().from(hubProfiles) : Promise.resolve([]),
           db.select().from(warehouses),
           db
             .select({
@@ -1583,6 +1586,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           db.select().from(partnerApprovalHistory).orderBy(desc(partnerApprovalHistory.createdAt)),
         ]);
 
+      const hubProfileByPartnerId = new Map(hubProfileRows.map((hp) => [hp.partnerProfileId, hp]));
       const parentLookup = new Map(allPartners.map((p) => [p.id, p.businessName]));
       const childrenCount = new Map<string, number>();
       for (const p of allPartners) {
@@ -1617,6 +1621,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
 
           const pkgOrder = latestPkgOrderByUser.get(p.userId) ?? null;
           const appRow = latestAppByUser.get(p.userId) ?? null;
+          const hp = hubProfileByPartnerId.get(p.id) ?? null;
 
           return {
             ...p,
@@ -1633,6 +1638,17 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             registeredAt: appRow?.createdAt ?? p.createdAt,
             suspendedAt: appRow?.suspendedAt ?? null,
             terminatedAt: appRow?.terminatedAt ?? null,
+            ...(tierCode === 'dgoinks_hub'
+              ? {
+                  paymentVerificationStatus: hp?.paymentVerificationStatus ?? 'UNCONFIGURED',
+                  paymentBankSummary: hp?.paymentBankName
+                    ? `${hp.paymentBankName} (${maskBankAccountNumber(hp.paymentAccountNumber) ?? '-'})`
+                    : null,
+                  paymentQrisConfigured: Boolean(hp?.paymentQrisMerchantId),
+                  isPersonalAccount: Boolean(hp?.paymentIsPersonalAccount),
+                  personalAccountApprovedByAdmin: Boolean(hp?.paymentPersonalAccountApprovedByUserId),
+                }
+              : {}),
           };
         })
         .filter((p) => {
@@ -1756,11 +1772,19 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               guestName: orders.guestName,
               guestEmail: orders.guestEmail,
               fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
+              fulfillmentPartnerId: orders.fulfillmentPartnerId,
               fulfillmentStatus: orders.fulfillmentStatus,
               orderChannel: orders.orderChannel,
               orderStatus: orders.orderStatus,
               totalAmount: orders.totalAmount,
               currency: orders.currency,
+              stockReservationExpiresAt: orders.stockReservationExpiresAt,
+              refundStatus: orders.refundStatus,
+              refundAmount: orders.refundAmount,
+              refundMethod: orders.refundMethod,
+              refundReference: orders.refundReference,
+              refundReason: orders.refundReason,
+              refundedAt: orders.refundedAt,
               createdAt: orders.createdAt,
             })
             .from(orders)
@@ -1791,6 +1815,17 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               paymentStatus: p?.paymentStatus ?? 'unpaid',
               paymentMethod: p?.paymentMethod ?? 'bank_transfer',
               paymentReference: p?.paymentReference ?? null,
+              recipientType: p?.recipientType ?? 'dgoinks_hub',
+              recipientPartnerId: p?.recipientPartnerId ?? o.fulfillmentPartnerId ?? null,
+              recipientLabelSnapshot: p?.recipientLabelSnapshot ?? o.fulfillmentLocationLabel ?? null,
+              recipientBankName: p?.recipientBankName ?? null,
+              recipientAccountNumber: p?.recipientAccountNumber ?? null,
+              recipientAccountHolder: p?.recipientAccountHolder ?? null,
+              recipientQrisMerchantId: p?.recipientQrisMerchantId ?? null,
+              proofImageUrl: p?.proofImageUrl ?? null,
+              proofNotes: p?.proofNotes ?? null,
+              rejectedReason: p?.rejectedReason ?? null,
+              verifiedAt: p?.verifiedAt ?? null,
               totalUnits: qtyMap.get(o.id) ?? 0,
             };
           })
@@ -1800,7 +1835,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             if (dateFrom && o.createdAt.slice(0, 10) < dateFrom) return false;
             if (dateTo && o.createdAt.slice(0, 10) > dateTo) return false;
             if (!q) return true;
-            return `${o.orderNumber} ${o.buyerDisplayName} ${o.buyerDisplayEmail ?? ''} ${o.buyerMemberId ?? ''} ${o.paymentReference ?? ''}`
+            return `${o.orderNumber} ${o.buyerDisplayName} ${o.buyerDisplayEmail ?? ''} ${o.buyerMemberId ?? ''} ${o.paymentReference ?? ''} ${o.recipientLabelSnapshot ?? ''}`
               .toLowerCase()
               .includes(q);
           });
@@ -1839,6 +1874,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             guestName: orders.guestName,
             guestEmail: orders.guestEmail,
             guestPhone: orders.guestPhone,
+            fulfillmentPartnerId: orders.fulfillmentPartnerId,
             fulfillmentLocationLabel: orders.fulfillmentLocationLabel,
             fulfillmentStatus: orders.fulfillmentStatus,
             shippingSnapshotJson: orders.shippingSnapshotJson,
@@ -1850,6 +1886,13 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             discountAmount: orders.discountAmount,
             totalAmount: orders.totalAmount,
             currency: orders.currency,
+            stockReservationExpiresAt: orders.stockReservationExpiresAt,
+            refundStatus: orders.refundStatus,
+            refundAmount: orders.refundAmount,
+            refundMethod: orders.refundMethod,
+            refundReference: orders.refundReference,
+            refundReason: orders.refundReason,
+            refundedAt: orders.refundedAt,
             notes: orders.notes,
             createdAt: orders.createdAt,
           })
@@ -1951,6 +1994,9 @@ export function registerEnterpriseAdminRoutes(app: Express) {
                 paymentStatus: 'paid',
                 amountPaid: order.totalAmount,
                 paymentReference: paymentReference || payRows[0].paymentReference,
+                verifiedByUserId: actor.id,
+                verifiedAt: nowIso,
+                rejectedReason: null,
                 paidAt: nowIso,
               })
               .where(eq(payments.id, payRows[0].id));
@@ -1963,6 +2009,11 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               amountPaid: order.totalAmount,
               currency: order.currency,
               paymentStatus: 'paid',
+              recipientType: order.fulfillmentPartnerId ? 'dgoinks_hub' : 'hq',
+              recipientPartnerId: order.fulfillmentPartnerId ?? null,
+              recipientLabelSnapshot: order.fulfillmentLocationLabel ?? null,
+              verifiedByUserId: actor.id,
+              verifiedAt: nowIso,
               paidAt: nowIso,
             });
           }
@@ -1986,15 +2037,28 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           }
         });
 
-        await writeAuditLog(
-          db,
-          actor.id,
-          'order_payment_verified',
-          'payments',
-          orderId,
-          { orderNumber: order.orderNumber, amountPaid: order.totalAmount, paymentReference },
-          { actorRole: actor.roleCode, eventType: 'commerce' }
-        );
+        await Promise.all([
+          writeAuditLog(
+            db,
+            actor.id,
+            'order_payment_verified',
+            'payments',
+            orderId,
+            { orderNumber: order.orderNumber, amountPaid: order.totalAmount, paymentReference },
+            { actorRole: actor.roleCode, eventType: 'commerce' }
+          ),
+          writeFinancialAuditLog(db, {
+            actorUserId: actor.id,
+            actorRole: actor.roleCode,
+            eventType: 'payment_verification',
+            action: 'admin_order_payment_verified',
+            targetTable: 'orders',
+            targetId: orderId,
+            amount: order.totalAmount,
+            currency: order.currency,
+            details: { orderNumber: order.orderNumber, paymentReference: paymentReference || null },
+          }),
+        ]);
 
         await emitAdminNotification(db, {
           category: 'order',

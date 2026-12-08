@@ -370,6 +370,31 @@ export function OrderInvoiceContent({
                       {pay?.paymentReference || bi('Belum ada referensi', 'Not yet recorded')}
                     </span>
                   </p>
+                  {pay?.recipientType === 'dgoinks_hub' ? (
+                    <div className="rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] p-2.5 text-[11px] space-y-0.5">
+                      <p className="font-semibold text-[#28643B]">
+                        {bi('Penerima Pembayaran:', 'Payment Recipient:')}{' '}
+                        {pay.recipientLabelSnapshot || order.fulfillmentLocationLabel}
+                      </p>
+                      {pay.recipientBankName ? (
+                        <p className="font-mono text-[#17211B]">
+                          {pay.recipientBankName} · {pay.recipientAccountNumber || '-'} · a.n.{' '}
+                          {pay.recipientAccountHolder || '-'}
+                        </p>
+                      ) : null}
+                      {pay.recipientQrisMerchantId ? (
+                        <p className="font-mono text-[#5A695E]">QRIS ID: {pay.recipientQrisMerchantId}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {order.stockReservationExpiresAt && pay?.paymentStatus !== 'paid' && order.orderStatus !== 'cancelled' ? (
+                    <p className="text-[#6B4A08] text-[11px]">
+                      {bi('Batas Reservasi Stok:', 'Stock Reservation Expires:')}{' '}
+                      <span className="font-mono font-semibold">
+                        {formatDateTimeDisplay(order.stockReservationExpiresAt, language)}
+                      </span>
+                    </p>
+                  ) : null}
                   {pay?.paidAt ? (
                     <p className="text-[#5A695E]">
                       {bi('Diverifikasi Lunas:', 'Verified Paid:')}{' '}
@@ -378,6 +403,23 @@ export function OrderInvoiceContent({
                         {formatCurrencyAmount(pay.amountPaid, pay.currency)})
                       </span>
                     </p>
+                  ) : null}
+                  {order.refundStatus ? (
+                    <div className="rounded-[8px] border border-[#E7CFA2] bg-[#FDF4D9] p-2 text-[11px] text-[#6B4A08] space-y-0.5">
+                      <p className="font-semibold">
+                        {bi('Status Refund:', 'Refund Status:')} {order.refundStatus}{' '}
+                        {order.refundAmount != null
+                          ? `(${formatCurrencyAmount(order.refundAmount, order.currency)})`
+                          : ''}
+                      </p>
+                      {order.refundMethod || order.refundReference ? (
+                        <p>
+                          {order.refundMethod ?? ''}
+                          {order.refundReference ? ` · Ref: ${order.refundReference}` : ''}
+                        </p>
+                      ) : null}
+                      {order.refundReason ? <p>{order.refundReason}</p> : null}
+                    </div>
                   ) : null}
                   {latestFulfillment ? (
                     <div className="mt-2 flex items-start gap-2 border-t border-[#DCE8D0] pt-2 text-[#28643B]">
@@ -574,10 +616,36 @@ export function OrderInvoiceContent({
                   {formatPaymentStatusLabel(pay?.paymentStatus ?? 'unpaid', language)}
                 </span>
               </div>
+              {pay?.recipientType === 'dgoinks_hub' ? (
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#5A695E]">{bi('Penerima', 'Recipient')}</span>
+                  <span className="font-medium text-right text-[#28643B]">
+                    {pay.recipientLabelSnapshot || order.fulfillmentLocationLabel}
+                  </span>
+                </div>
+              ) : null}
+              {pay?.recipientType === 'dgoinks_hub' && pay?.recipientBankName ? (
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#5A695E]">{bi('Rekening Hub', 'Hub Bank')}</span>
+                  <span className="font-mono text-right text-[#17211B]">
+                    {pay.recipientBankName} {pay.recipientAccountNumber || ''}
+                  </span>
+                </div>
+              ) : null}
               {pay?.paymentReference ? (
                 <div className="flex justify-between gap-2">
                   <span className="text-[#5A695E]">{bi('Ref. Bayar', 'Pay Ref')}</span>
                   <span className="font-mono text-[#17211B]">{pay.paymentReference}</span>
+                </div>
+              ) : null}
+              {order.refundStatus ? (
+                <div className="flex justify-between gap-2 text-[#6B4A08]">
+                  <span>{bi('Refund', 'Refund')}</span>
+                  <span className="font-semibold text-right">
+                    {order.refundAmount != null
+                      ? formatCurrencyAmount(order.refundAmount, order.currency)
+                      : order.refundStatus}
+                  </span>
                 </div>
               ) : null}
               <div className="flex justify-between gap-2">

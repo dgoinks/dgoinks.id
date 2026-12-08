@@ -53,6 +53,8 @@ export function MemberOrdersPanel({
   const [expandedTimelineId, setExpandedTimelineId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [refInputs, setRefInputs] = useState<Record<string, string>>({});
+  const [proofUrlInputs, setProofUrlInputs] = useState<Record<string, string>>({});
+  const [proofNoteInputs, setProofNoteInputs] = useState<Record<string, string>>({});
   const [returnOpenId, setReturnOpenId] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -126,7 +128,11 @@ export function MemberOrdersPanel({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ paymentReference: refVal }),
+        body: JSON.stringify({
+          paymentReference: refVal,
+          proofImageUrl: (proofUrlInputs[orderId] ?? '').trim() || undefined,
+          proofNotes: (proofNoteInputs[orderId] ?? '').trim() || undefined,
+        }),
       });
       const data = await res.json();
       setFeedback(data.message ?? bi('Referensi pembayaran disimpan.', 'Payment reference saved.'));
@@ -569,38 +575,114 @@ export function MemberOrdersPanel({
                       </div>
                     ) : null}
 
+                    {/* Hub Payment Recipient & Refund Summary */}
+                    {pay?.recipientType === 'dgoinks_hub' ? (
+                      <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 text-xs space-y-1">
+                        <p className="font-semibold text-[#28643B]">
+                          {bi('Pembayaran ke Hub:', 'Payment to Hub:')}{' '}
+                          {pay.recipientLabelSnapshot || order.fulfillmentLocationLabel}
+                        </p>
+                        {pay.recipientBankName ? (
+                          <p className="font-mono text-[11px] text-[#17211B]">
+                            {pay.recipientBankName} · {pay.recipientAccountNumber || '-'} · a.n.{' '}
+                            {pay.recipientAccountHolder || '-'}
+                          </p>
+                        ) : null}
+                        {pay.recipientQrisMerchantId ? (
+                          <p className="font-mono text-[11px] text-[#5A695E]">
+                            QRIS ID: {pay.recipientQrisMerchantId}
+                          </p>
+                        ) : null}
+                        {order.stockReservationExpiresAt &&
+                        pay.paymentStatus !== 'paid' &&
+                        order.orderStatus !== 'cancelled' ? (
+                          <p className="text-[11px] text-[#6B4A08]">
+                            {bi('Batas Reservasi Stok:', 'Stock Reservation Deadline:')}{' '}
+                            <span className="font-mono font-semibold">
+                              {order.stockReservationExpiresAt.slice(0, 16).replace('T', ' ')} UTC
+                            </span>
+                          </p>
+                        ) : null}
+                        {pay.rejectedReason ? (
+                          <p className="text-[11px] font-medium text-[#9F303F]">
+                            {bi('Alasan Penolakan Bukti:', 'Rejected Reason:')} {pay.rejectedReason}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {order.refundStatus ? (
+                      <div className="rounded-[10px] border border-[#E7CFA2] bg-[#FDF4D9] p-3 text-xs text-[#6B4A08] space-y-0.5">
+                        <p className="font-semibold">
+                          Refund ({order.refundStatus}):{' '}
+                          {order.refundAmount != null
+                            ? formatCurrencyAmount(order.refundAmount, order.currency)
+                            : '-'}
+                        </p>
+                        {order.refundReference || order.refundReason ? (
+                          <p className="text-[11px]">
+                            {order.refundMethod ? `${order.refundMethod} · ` : ''}
+                            {order.refundReference ? `Ref: ${order.refundReference} · ` : ''}
+                            {order.refundReason ?? ''}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
                     {/* Payment Reference Submission */}
                     {needsPayRef ? (
-                      <div className="flex flex-col gap-2 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 sm:flex-row sm:items-center">
-                        <label htmlFor={`payref-${order.id}`} className="sr-only">
-                          {bi(`Referensi pembayaran untuk ${order.orderNumber}`, `Payment reference for ${order.orderNumber}`)}
-                        </label>
-                        <input
-                          id={`payref-${order.id}`}
-                          type="text"
-                          value={refInputs[order.id] ?? pay.paymentReference ?? ''}
-                          onChange={(e) =>
-                            setRefInputs((prev) => ({ ...prev, [order.id]: e.target.value }))
-                          }
-                          placeholder={bi(
-                            'Masukkan referensi transfer Bank / QRIS (cth: BCA-99812)',
-                            'Enter Bank / QRIS transfer reference (e.g. BCA-99812)'
-                          )}
-                          className="h-10 flex-1 rounded-[8px] border border-[#DCE8D0] px-3 text-xs text-[#17211B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
-                        />
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={busyId === order.id}
-                          onClick={() => handleSubmitPaymentRef(order.id)}
-                        >
-                          <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {pay.paymentReference
-                              ? bi('Perbarui Referensi', 'Update Reference')
-                              : bi('Kirim Referensi', 'Submit Reference')}
-                          </span>
-                        </Button>
+                      <div className="space-y-2 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                          <label htmlFor={`payref-${order.id}`} className="sr-only">
+                            {bi(`Referensi pembayaran untuk ${order.orderNumber}`, `Payment reference for ${order.orderNumber}`)}
+                          </label>
+                          <input
+                            id={`payref-${order.id}`}
+                            type="text"
+                            value={refInputs[order.id] ?? pay.paymentReference ?? ''}
+                            onChange={(e) =>
+                              setRefInputs((prev) => ({ ...prev, [order.id]: e.target.value }))
+                            }
+                            placeholder={bi(
+                              'Masukkan referensi transfer Bank / QRIS (cth: BCA-99812)',
+                              'Enter Bank / QRIS transfer reference (e.g. BCA-99812)'
+                            )}
+                            className="h-10 flex-1 rounded-[8px] border border-[#DCE8D0] px-3 text-xs text-[#17211B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
+                          />
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={busyId === order.id}
+                            onClick={() => handleSubmitPaymentRef(order.id)}
+                          >
+                            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {pay.paymentReference
+                                ? bi('Perbarui Referensi', 'Update Reference')
+                                : bi('Kirim Referensi', 'Submit Reference')}
+                            </span>
+                          </Button>
+                        </div>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <input
+                            type="url"
+                            value={proofUrlInputs[order.id] ?? pay.proofImageUrl ?? ''}
+                            onChange={(e) =>
+                              setProofUrlInputs((prev) => ({ ...prev, [order.id]: e.target.value }))
+                            }
+                            placeholder={bi('URL foto bukti bayar (opsional)', 'Payment proof image URL (optional)')}
+                            className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-[11px] text-[#17211B]"
+                          />
+                          <input
+                            type="text"
+                            value={proofNoteInputs[order.id] ?? pay.proofNotes ?? ''}
+                            onChange={(e) =>
+                              setProofNoteInputs((prev) => ({ ...prev, [order.id]: e.target.value }))
+                            }
+                            placeholder={bi('Catatan pengirim / rekening asal (opsional)', 'Sender note (optional)')}
+                            className="h-8 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-[11px] text-[#17211B]"
+                          />
+                        </div>
                       </div>
                     ) : null}
 

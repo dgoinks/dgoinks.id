@@ -164,7 +164,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:hub_single_package_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:hub_hybrid_payment_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -214,7 +214,8 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('affiliate_links') &&
         quickSet.has('affiliate_click_events') &&
         quickSet.has('affiliate_payout_requests') &&
-        quickSet.has('supplier_product_proposals')
+        quickSet.has('supplier_product_proposals') &&
+        quickSet.has('hub_payment_profile_history')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -852,7 +853,25 @@ export async function bootstrapTursoDatabase(options?: {
       });
     }
 
-    // Idempotent additive columns for DGOINKS HUB PARTNER Rp500.000 Single Package & 10-Status Lifecycle
+    // Create Hub payment profile audit history table non-destructively
+    await client.execute(`CREATE TABLE IF NOT EXISTS hub_payment_profile_history (
+      id TEXT PRIMARY KEY NOT NULL,
+      hub_partner_id TEXT NOT NULL REFERENCES partner_profiles(id) ON DELETE CASCADE,
+      changed_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      actor_role TEXT,
+      action_type TEXT NOT NULL,
+      previous_snapshot_json TEXT,
+      new_snapshot_json TEXT,
+      previous_verification_status TEXT,
+      next_verification_status TEXT,
+      reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    await client.execute(
+      `CREATE INDEX IF NOT EXISTS hub_pay_hist_partner_idx ON hub_payment_profile_history(hub_partner_id, created_at)`
+    );
+
+    // Idempotent additive columns for DGOINKS HUB PARTNER Rp500.000 & Hub-Centric Hybrid Payment System
     const additiveTableColumns: Array<{
       table: string;
       columns: Array<{ name: string; sqlType: string }>;
@@ -883,6 +902,85 @@ export async function bootstrapTursoDatabase(options?: {
           { name: 'prepared_at', sqlType: 'TEXT' },
           { name: 'delivered_at', sqlType: 'TEXT' },
           { name: 'delivered_by_user_id', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'orders',
+        columns: [
+          { name: 'stock_reservation_expires_at', sqlType: 'TEXT' },
+          { name: 'refund_amount', sqlType: 'INTEGER' },
+          { name: 'refund_method', sqlType: 'TEXT' },
+          { name: 'refund_reference', sqlType: 'TEXT' },
+          { name: 'refund_proof_url', sqlType: 'TEXT' },
+          { name: 'refund_reason', sqlType: 'TEXT' },
+          { name: 'refund_initiated_by_user_id', sqlType: 'TEXT' },
+          { name: 'refund_completed_by_user_id', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'order_items',
+        columns: [
+          { name: 'hub_purchase_cost_snapshot', sqlType: 'INTEGER' },
+          { name: 'hub_gross_margin_snapshot', sqlType: 'INTEGER' },
+        ],
+      },
+      {
+        table: 'payments',
+        columns: [
+          { name: 'recipient_type', sqlType: "TEXT NOT NULL DEFAULT 'dgoinks_hub'" },
+          { name: 'recipient_partner_id', sqlType: 'TEXT' },
+          { name: 'recipient_label_snapshot', sqlType: 'TEXT' },
+          { name: 'recipient_bank_name', sqlType: 'TEXT' },
+          { name: 'recipient_account_number', sqlType: 'TEXT' },
+          { name: 'recipient_account_holder', sqlType: 'TEXT' },
+          { name: 'recipient_qris_merchant_id', sqlType: 'TEXT' },
+          { name: 'recipient_qris_image_url', sqlType: 'TEXT' },
+          { name: 'proof_image_url', sqlType: 'TEXT' },
+          { name: 'proof_notes', sqlType: 'TEXT' },
+          { name: 'verified_by_user_id', sqlType: 'TEXT' },
+          { name: 'verified_at', sqlType: 'TEXT' },
+          { name: 'rejected_by_user_id', sqlType: 'TEXT' },
+          { name: 'rejected_reason', sqlType: 'TEXT' },
+          { name: 'external_transaction_id', sqlType: 'TEXT' },
+          { name: 'idempotency_key', sqlType: 'TEXT' },
+          { name: 'provider_key', sqlType: 'TEXT' },
+          { name: 'provider_payload_json', sqlType: 'TEXT' },
+          { name: 'expires_at', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'hub_profiles',
+        columns: [
+          { name: 'payment_bank_name', sqlType: 'TEXT' },
+          { name: 'payment_account_number', sqlType: 'TEXT' },
+          { name: 'payment_account_holder', sqlType: 'TEXT' },
+          { name: 'payment_qris_merchant_id', sqlType: 'TEXT' },
+          { name: 'payment_qris_payload', sqlType: 'TEXT' },
+          { name: 'payment_qris_image_url', sqlType: 'TEXT' },
+          { name: 'payment_methods_json', sqlType: 'TEXT' },
+          { name: 'payment_verification_status', sqlType: "TEXT NOT NULL DEFAULT 'UNCONFIGURED'" },
+          { name: 'payment_verified_at', sqlType: 'TEXT' },
+          { name: 'payment_verified_by_user_id', sqlType: 'TEXT' },
+          { name: 'payment_rejected_reason', sqlType: 'TEXT' },
+          { name: 'payment_is_personal_account', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'payment_personal_account_approved_by_user_id', sqlType: 'TEXT' },
+          { name: 'payment_personal_account_policy_note', sqlType: 'TEXT' },
+          { name: 'payment_profile_updated_at', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'hub_pos_transactions',
+        columns: [
+          { name: 'affiliate_code', sqlType: 'TEXT' },
+          { name: 'affiliate_user_id', sqlType: 'TEXT' },
+          { name: 'affiliate_click_id', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'hub_pos_items',
+        columns: [
+          { name: 'hub_purchase_cost_snapshot', sqlType: 'INTEGER' },
+          { name: 'hub_gross_margin_snapshot', sqlType: 'INTEGER' },
         ],
       },
     ];

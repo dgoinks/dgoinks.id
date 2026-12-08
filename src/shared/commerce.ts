@@ -56,6 +56,18 @@ export interface FulfillmentLocationOption {
   deliveryCoverageAreas?: string[];
   deliveryTariffMode?: 'unconfigured' | 'free' | 'flat';
   deliveryFlatFeeAmount?: number | null;
+  paymentProfileSummary?: {
+    verificationStatus: 'UNCONFIGURED' | 'PENDING_VERIFICATION' | 'VERIFIED' | 'REJECTED';
+    bankTransferEnabled: boolean;
+    qrisEnabled: boolean;
+    cashEnabled: boolean;
+    bankName: string | null;
+    accountNumberMasked: string | null;
+    accountHolder: string | null;
+    qrisMerchantId: string | null;
+    qrisImageUrl: string | null;
+    canAcceptTransferOrQris: boolean;
+  } | null;
   stockByProductId: Record<string, number>;
   stockByVariantKey?: Record<string, number>;
 }
@@ -89,6 +101,8 @@ export interface OrderItemRecord {
   companyBasePriceSnapshot?: number | null;
   resellerPriceSnapshot?: number | null;
   actualSellingPriceSnapshot?: number | null;
+  hubPurchaseCostSnapshot?: number | null;
+  hubGrossMarginSnapshot?: number | null;
   estimatedGrossProfit?: number | null;
   shippingCostShare?: number | null;
   fulfillmentStatus?: string | null;
@@ -105,6 +119,22 @@ export interface PaymentRecord {
   currency: string;
   paymentStatus: PaymentStatus;
   paidAt: string | null;
+  recipientType?: 'dgoinks_hub' | string;
+  recipientPartnerId?: string | null;
+  recipientLabelSnapshot?: string | null;
+  recipientBankName?: string | null;
+  recipientAccountNumber?: string | null;
+  recipientAccountHolder?: string | null;
+  recipientQrisMerchantId?: string | null;
+  recipientQrisImageUrl?: string | null;
+  proofImageUrl?: string | null;
+  proofNotes?: string | null;
+  verifiedByUserId?: string | null;
+  verifiedAt?: string | null;
+  rejectedByUserId?: string | null;
+  rejectedReason?: string | null;
+  externalTransactionId?: string | null;
+  expiresAt?: string | null;
   createdAt: string;
 }
 
@@ -157,8 +187,14 @@ export interface OrderRecord {
   deliveryTrackingNumber?: string | null;
   shippedAt?: string | null;
   deliveredAt?: string | null;
+  stockReservationExpiresAt?: string | null;
   refundStatus?: string | null;
   refundedAt?: string | null;
+  refundAmount?: number | null;
+  refundMethod?: string | null;
+  refundReference?: string | null;
+  refundProofUrl?: string | null;
+  refundReason?: string | null;
   shippingAddressId: string | null;
   shippingSnapshot: ShippingSnapshot | null;
   orderChannel: string;
@@ -203,22 +239,22 @@ export const PAYMENT_METHOD_OPTIONS: {
 }[] = [
   {
     code: 'bank_transfer',
-    title: 'Manual Bank Transfer',
-    summary: 'Transfer directly to PT AINK JAYA SEJAHTERA corporate account and submit transfer reference.',
+    title: 'Transfer Bank DGOINKS Hub',
+    summary: 'Transfer directly to the serving DGOINKS Hub verified bank account and attach transfer proof.',
     instructions:
-      'Include your Order Number in the transfer remark, then submit your bank transfer reference in Order Tracking for verification.',
+      'Include your Order Number in the transfer remark, then submit your transfer reference/proof for Hub payment verification.',
   },
   {
     code: 'qris_manual',
-    title: 'Official QRIS Merchant',
-    summary: 'Pay via standard Indonesian QRIS wallet/mobile banking and attach payment reference.',
+    title: 'QRIS Resmi DGOINKS Hub',
+    summary: 'Pay via the serving DGOINKS Hub verified QRIS merchant code and submit payment reference.',
     instructions:
-      'Scan the official PT AINK JAYA SEJAHTERA merchant QRIS issued at order confirmation and upload or enter the payment reference.',
+      'Scan the verified QRIS issued for your chosen DGOINKS Hub and submit your transfer reference or proof.',
   },
   {
     code: 'cod',
     title: 'Cash on Delivery / Pay at Hub',
-    summary: 'Pay cash directly upon local delivery handover or pickup at the selected DGOINKS Hub.',
+    summary: 'Pay cash directly to the serving DGOINKS Hub upon local delivery handover or Hub pickup.',
     instructions:
       'Have exact payment ready when your DGOINKS Hub courier arrives or during Hub pickup verification.',
   },
@@ -611,31 +647,31 @@ export function getLocalizedPaymentMethodOptions(lang: 'id' | 'en' = 'id'): Arra
     return [
       {
         code: 'bank_transfer',
-        label: 'Manual Bank Transfer',
-        description: 'Transfer to the official PT AINK JAYA SEJAHTERA account and confirm reference.',
+        label: 'DGOINKS Hub Bank Transfer',
+        description: 'Transfer directly to the serving DGOINKS Hub verified bank account and confirm reference.',
       },
       {
         code: 'qris_manual',
-        label: 'Official QRIS Merchant',
-        description: 'Scan merchant QRIS and submit transfer reference for admin verification.',
+        label: 'DGOINKS Hub QRIS Merchant',
+        description: 'Scan the serving DGOINKS Hub verified QRIS and submit proof for Hub verification.',
       },
       {
         code: 'cod',
         label: 'Cash on Delivery / Pay at Hub',
-        description: 'Settle payment directly upon local delivery or pickup at an authorized Hub.',
+        description: 'Settle payment directly upon local delivery or pickup at the serving DGOINKS Hub.',
       },
     ];
   }
   return [
     {
       code: 'bank_transfer',
-      label: 'Transfer Bank Manual',
-      description: 'Transfer ke rekening resmi PT AINK JAYA SEJAHTERA lalu kirim referensi pembayaran.',
+      label: 'Transfer Bank DGOINKS Hub',
+      description: 'Transfer langsung ke rekening terverifikasi DGOINKS Hub pelayan lalu kirim referensi pembayaran.',
     },
     {
       code: 'qris_manual',
-      label: 'QRIS Resmi Merchant',
-      description: 'Pindai QRIS merchant resmi dan kirim bukti referensi untuk verifikasi admin.',
+      label: 'QRIS Resmi DGOINKS Hub',
+      description: 'Pindai QRIS resmi DGOINKS Hub pelayan dan kirim bukti transaksi untuk verifikasi Hub.',
     },
     {
       code: 'cod',

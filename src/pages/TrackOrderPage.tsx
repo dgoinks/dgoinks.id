@@ -49,6 +49,8 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [trackedOrder, setTrackedOrder] = useState<OrderRecord | null>(null);
   const [payRefInput, setPayRefInput] = useState('');
+  const [proofUrlInput, setProofUrlInput] = useState('');
+  const [proofNotesInput, setProofNotesInput] = useState('');
   const [payRefSubmitting, setPayRefSubmitting] = useState(false);
   const [payRefFeedback, setPayRefFeedback] = useState<{
     type: 'success' | 'error';
@@ -136,6 +138,8 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
           orderNumber: trackedOrder.orderNumber,
           contact: contact.trim(),
           paymentReference: cleanRef,
+          proofImageUrl: proofUrlInput.trim() || undefined,
+          proofNotes: proofNotesInput.trim() || undefined,
         }),
       });
       const json = await res.json();
@@ -156,6 +160,9 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
               payment: {
                 ...prev.payment,
                 paymentReference: json.paymentReference || cleanRef,
+                proofImageUrl: json.proofImageUrl ?? (proofUrlInput.trim() || prev.payment.proofImageUrl),
+                proofNotes: json.proofNotes ?? (proofNotesInput.trim() || prev.payment.proofNotes),
+                rejectedReason: null,
                 paymentStatus: json.paymentStatus || 'pending_verification',
               },
             }
@@ -166,11 +173,13 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
         text:
           json.message ??
           bi(
-            'Referensi pembayaran berhasil dikirim dan menunggu verifikasi Finance.',
-            'Payment reference submitted and awaiting Finance verification.'
+            'Bukti/referensi pembayaran berhasil dikirim dan menunggu verifikasi Hub.',
+            'Payment proof submitted and awaiting Hub verification.'
           ),
       });
       setPayRefInput('');
+      setProofUrlInput('');
+      setProofNotesInput('');
     } catch {
       setPayRefFeedback({
         type: 'error',
@@ -237,6 +246,8 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
       setPayRefFeedback(null);
       setCancelFeedback(null);
       setPayRefInput(json.order.payment?.paymentReference || '');
+      setProofUrlInput(json.order.payment?.proofImageUrl || '');
+      setProofNotesInput(json.order.payment?.proofNotes || '');
     } catch {
       setErrorMsg(
         bi(
@@ -597,6 +608,47 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                   <p className="font-bold tabular-nums text-sm text-[#28643B]">
                     {formatCurrencyAmount(trackedOrder.totalAmount, trackedOrder.currency)}
                   </p>
+                  {trackedOrder.payment?.recipientType === 'dgoinks_hub' ? (
+                    <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-2.5 text-[11px] space-y-1">
+                      <p className="font-semibold text-[#28643B]">
+                        {bi('Tujuan Pembayaran Hub:', 'Hub Payment Destination:')}{' '}
+                        {trackedOrder.payment.recipientLabelSnapshot || trackedOrder.fulfillmentLocationLabel}
+                      </p>
+                      {trackedOrder.payment.recipientBankName ? (
+                        <p className="font-mono text-[#17211B]">
+                          {trackedOrder.payment.recipientBankName} · {trackedOrder.payment.recipientAccountNumber || '-'} · a.n.{' '}
+                          {trackedOrder.payment.recipientAccountHolder || '-'}
+                        </p>
+                      ) : null}
+                      {trackedOrder.payment.recipientQrisMerchantId ? (
+                        <p className="font-mono text-[#5A695E]">
+                          QRIS ID: {trackedOrder.payment.recipientQrisMerchantId}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {(trackedOrder.stockReservationExpiresAt || trackedOrder.payment?.expiresAt) &&
+                  trackedOrder.payment?.paymentStatus !== 'paid' &&
+                  trackedOrder.orderStatus !== 'cancelled' ? (
+                    <p className="text-[11px] font-medium text-[#6B4A08]">
+                      {bi('Batas Reservasi Stok / Bayar:', 'Stock Reservation Deadline:')}{' '}
+                      <span className="font-mono font-bold">
+                        {(trackedOrder.stockReservationExpiresAt || trackedOrder.payment?.expiresAt || '').slice(0, 16).replace('T', ' ')} UTC
+                      </span>
+                    </p>
+                  ) : null}
+
+                  {trackedOrder.payment?.rejectedReason ? (
+                    <div
+                      role="alert"
+                      className="rounded-[10px] border border-[#F2CDD2] bg-[#FCEEEF] p-2.5 text-[11px] text-[#9F303F]"
+                    >
+                      <strong>{bi('Bukti Pembayaran Ditolak:', 'Payment Proof Rejected:')}</strong>{' '}
+                      {trackedOrder.payment.rejectedReason}
+                    </div>
+                  ) : null}
+
                   {trackedOrder.payment?.paymentReference ? (
                     <p className="text-[11px] text-[#5A695E]">
                       {bi('Ref Pembayaran:', 'Payment Ref:')}{' '}
@@ -605,6 +657,25 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                       </span>
                     </p>
                   ) : null}
+
+                  {trackedOrder.refundStatus ? (
+                    <div className="rounded-[10px] border border-[#E7CFA2] bg-[#FDF4D9] p-2.5 text-[11px] text-[#6B4A08] space-y-0.5">
+                      <p className="font-semibold">
+                        {bi('Informasi Pengembalian Dana (Refund):', 'Refund Details:')}{' '}
+                        {trackedOrder.refundAmount != null
+                          ? formatCurrencyAmount(trackedOrder.refundAmount, trackedOrder.currency)
+                          : '-'}
+                      </p>
+                      {trackedOrder.refundMethod || trackedOrder.refundReference ? (
+                        <p>
+                          {trackedOrder.refundMethod ? `${trackedOrder.refundMethod}` : ''}
+                          {trackedOrder.refundReference ? ` · Ref: ${trackedOrder.refundReference}` : ''}
+                        </p>
+                      ) : null}
+                      {trackedOrder.refundReason ? <p>{trackedOrder.refundReason}</p> : null}
+                    </div>
+                  ) : null}
+
                   {trackedOrder.orderStatus !== 'cancelled' &&
                   trackedOrder.payment &&
                   trackedOrder.payment.paymentStatus !== 'paid' &&
@@ -619,25 +690,41 @@ export function TrackOrderPage({ authUser, onNavigate }: TrackOrderPageProps) {
                           'Submit Transfer / Payment Reference'
                         )}
                       </label>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            id="track-payment-reference"
+                            type="text"
+                            value={payRefInput}
+                            onChange={(e) => setPayRefInput(e.target.value)}
+                            placeholder={bi('Misal: TRF-BCA-998877', 'e.g. TRF-BCA-998877')}
+                            className="h-9 flex-1 min-w-[160px] rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 font-mono text-xs text-[#17211B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            disabled={payRefSubmitting}
+                          >
+                            {payRefSubmitting
+                              ? bi('Mengirim...', 'Submitting...')
+                              : bi('Kirim Bukti', 'Submit Ref')}
+                          </Button>
+                        </div>
                         <input
-                          id="track-payment-reference"
-                          type="text"
-                          value={payRefInput}
-                          onChange={(e) => setPayRefInput(e.target.value)}
-                          placeholder={bi('Misal: TRF-BCA-998877', 'e.g. TRF-BCA-998877')}
-                          className="h-9 flex-1 min-w-[160px] rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 font-mono text-xs text-[#17211B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
+                          type="url"
+                          value={proofUrlInput}
+                          onChange={(e) => setProofUrlInput(e.target.value)}
+                          placeholder={bi('Tautan URL gambar bukti transfer (opsional)', 'Payment proof image URL (optional)')}
+                          className="h-8 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 text-[11px] text-[#17211B]"
                         />
-                        <Button
-                          type="submit"
-                          size="sm"
-                          variant="primary"
-                          disabled={payRefSubmitting}
-                        >
-                          {payRefSubmitting
-                            ? bi('Mengirim...', 'Submitting...')
-                            : bi('Kirim Bukti', 'Submit Ref')}
-                        </Button>
+                        <input
+                          type="text"
+                          value={proofNotesInput}
+                          onChange={(e) => setProofNotesInput(e.target.value)}
+                          placeholder={bi('Catatan pengirim / nama bank pengirim (opsional)', 'Sender bank / transfer note (optional)')}
+                          className="h-8 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 text-[11px] text-[#17211B]"
+                        />
                       </div>
                       {payRefFeedback ? (
                         <p

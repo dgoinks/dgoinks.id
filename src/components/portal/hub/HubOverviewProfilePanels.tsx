@@ -35,7 +35,9 @@ export function HubDashboardPanel({
   const alerts: any[] = Array.isArray(dashboard?.lowStockAlerts) ? dashboard.lowStockAlerts : [];
   const recentOrders: any[] = Array.isArray(dashboard?.recentOrders) ? dashboard.recentOrders : [];
 
-  const cards = [
+  const payProfile = dashboard?.paymentProfile ?? null;
+
+  const operationalCards = [
     { label: 'Total Pesanan Hari Ini', val: String(kpis.ordersToday ?? 0), accent: 'text-[#174B3D]', tab: 'incoming_orders' },
     { label: 'Menunggu Pemrosesan', val: String(kpis.ordersAwaitingProcessing ?? 0), accent: 'text-[#8F5810]', tab: 'incoming_orders' },
     { label: 'Pesanan Siap Diambil', val: String(kpis.ordersReadyForPickup ?? 0), accent: 'text-[#174B3D]', tab: 'pickup_point' },
@@ -43,27 +45,89 @@ export function HubDashboardPanel({
     { label: 'Total Stok Hub (Unit)', val: String(kpis.totalHubStock ?? 0), accent: 'text-[#174B3D]', tab: 'inventory' },
     { label: 'Produk Stok Rendah', val: String(kpis.lowStockProductsCount ?? 0), accent: (kpis.lowStockProductsCount ?? 0) > 0 ? 'text-[#9F303F]' : 'text-[#171A18]', tab: 'inventory' },
     { label: 'Total Transaksi POS', val: String(kpis.posTransactionsCount ?? 0), accent: 'text-[#174B3D]', tab: 'pos' },
-    { label: 'Total Penjualan Hub', val: formatCurrencyAmount(kpis.totalHubSales ?? 0, 'IDR'), accent: 'text-[#174B3D]', tab: 'reports' },
-    { label: 'Pelanggan & Reseller', val: String(kpis.resellersServedCount ?? 0), accent: 'text-[#174B3D]', tab: 'customers' },
     { label: 'Pesanan Dikirim / Selesai', val: String(kpis.shippedOrdersCount ?? 0), accent: 'text-[#174B3D]', tab: 'delivery_orders' },
+    { label: 'Pelanggan & Reseller', val: String(kpis.resellersServedCount ?? 0), accent: 'text-[#174B3D]', tab: 'customers' },
+    { label: 'PO Pengadaan Aktif', val: String(kpis.activeProcurementOrdersCount ?? 0), accent: 'text-[#2D5AB8]', tab: 'stock_procurement' },
+  ];
+
+  const financeCards = [
+    { label: 'Total Penjualan Hub', val: formatCurrencyAmount(kpis.totalHubSales ?? 0, 'IDR'), sub: `Web: ${formatCurrencyAmount(kpis.websiteSalesTotal ?? 0, 'IDR')} · POS: ${formatCurrencyAmount(kpis.posSalesTotal ?? 0, 'IDR')}`, accent: 'text-[#174B3D]', tab: 'reports' },
+    { label: 'Bayar Masuk Terverifikasi', val: formatCurrencyAmount(kpis.verifiedCustomerPaymentsAmount ?? 0, 'IDR'), sub: 'Masuk langsung ke rekening/QRIS Hub', accent: 'text-[#174B3D]', tab: 'incoming_orders' },
+    { label: 'Menunggu Verifikasi Bayar', val: `${kpis.paymentsPendingVerificationCount ?? 0} order`, sub: formatCurrencyAmount(kpis.paymentsPendingVerificationAmount ?? 0, 'IDR'), accent: (kpis.paymentsPendingVerificationCount ?? 0) > 0 ? 'text-[#8F5810]' : 'text-[#171A18]', tab: 'incoming_orders' },
+    { label: 'Pembelian Stok ke Pusat', val: formatCurrencyAmount(kpis.hqProcurementPaymentsTotal ?? 0, 'IDR'), sub: 'Pembayaran pengadaan Hub → Pusat', accent: 'text-[#171A18]', tab: 'purchase_order_history' },
+    { label: 'HPP (COGS) & Margin Kotor', val: kpis.cogsBasisAvailable ? formatCurrencyAmount(kpis.verifiedGrossMarginTotal ?? 0, 'IDR') : 'Belum Ada COGS', sub: kpis.cogsBasisAvailable ? `HPP: ${formatCurrencyAmount(kpis.verifiedCogsTotal ?? 0, 'IDR')}` : 'Menunggu transaksi lunas ber-HPP', accent: 'text-[#174B3D]', tab: 'reports' },
+    { label: 'Biaya Operasional Hub', val: formatCurrencyAmount(kpis.operationalExpensesTotal ?? 0, 'IDR'), sub: 'Tercatat pada laporan Hub', accent: 'text-[#9F303F]', tab: 'reports' },
+    { label: 'Total Refund Pelanggan', val: formatCurrencyAmount(kpis.refundsTotalAmount ?? 0, 'IDR'), sub: `${kpis.refundsCount ?? 0} transaksi refund Hub`, accent: (kpis.refundsCount ?? 0) > 0 ? 'text-[#9F303F]' : 'text-[#68716B]', tab: 'incoming_orders' },
+    { label: 'Penjualan Ber-Affiliate', val: formatCurrencyAmount(kpis.affiliateAttributedSalesTotal ?? 0, 'IDR'), sub: `Komisi Pusat: ${formatCurrencyAmount(kpis.affiliateCommissionsCoveredByHqTotal ?? 0, 'IDR')} (Potong Hub: Rp 0)`, accent: 'text-[#28643B]', tab: 'reports' },
   ];
 
   return (
     <div className="space-y-6" data-testid="hub-dashboard-kpis">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        {cards.map((c) => (
-          <button
-            key={c.label}
-            type="button"
-            onClick={() => onSelectMenu(c.tab)}
-            className="text-left rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 transition-colors hover:border-[#8FD85B] cursor-pointer"
-          >
-            <p className="text-[11px] font-medium text-[#68716B]">{c.label}</p>
-            <p className={`mt-1.5 font-display text-xl font-bold tabular-nums ${c.accent}`}>
-              {c.val}
+      {payProfile ? (
+        <div
+          className={`rounded-[16px] border p-4 flex flex-wrap items-center justify-between gap-3 text-xs ${
+            payProfile.verificationStatus === 'VERIFIED'
+              ? 'border-[#B9DBA0] bg-[#EAF6E5]/70 text-[#174B3D]'
+              : 'border-[#E7CFA2] bg-[#FDF4D9] text-[#6B4A08]'
+          }`}
+        >
+          <div>
+            <p className="font-semibold">
+              Status Rekening & QRIS Penerimaan Pembayaran Hub: {payProfile.verificationStatus}
             </p>
-          </button>
-        ))}
+            <p className="mt-0.5 text-[11px]">
+              {payProfile.verificationStatus === 'VERIFIED'
+                ? `${payProfile.bankName || '-'} · ${payProfile.accountNumber || '-'} (a.n. ${payProfile.accountHolder || '-'}) siap menerima pembayaran langsung pelanggan.`
+                : 'Lengkapi rekening/QRIS di menu Profil Hub agar pembayaran transfer & QRIS pelanggan aktif.'}
+            </p>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => onSelectMenu('hub_profile')}>
+            Kelola Rekening & QRIS Hub
+          </Button>
+        </div>
+      ) : null}
+
+      <div className="space-y-3">
+        <p className="text-xs font-bold uppercase tracking-wide text-[#68716B]">
+          Ringkasan Operasional & Stok Hub (10 KPI)
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {operationalCards.map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              onClick={() => onSelectMenu(c.tab)}
+              className="text-left rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 transition-colors hover:border-[#8FD85B] cursor-pointer"
+            >
+              <p className="text-[11px] font-medium text-[#68716B]">{c.label}</p>
+              <p className={`mt-1.5 font-display text-xl font-bold tabular-nums ${c.accent}`}>
+                {c.val}
+              </p>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <p className="text-xs font-bold uppercase tracking-wide text-[#68716B]">
+          Arus Pembayaran Langsung, HPP & Komisi Pusat (8 KPI)
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {financeCards.map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              onClick={() => onSelectMenu(c.tab)}
+              className="text-left rounded-[16px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 transition-colors hover:border-[#8FD85B] cursor-pointer"
+            >
+              <p className="text-[11px] font-medium text-[#5A695E]">{c.label}</p>
+              <p className={`mt-1.5 font-display text-lg font-bold tabular-nums ${c.accent}`}>
+                {c.val}
+              </p>
+              <p className="mt-1 text-[11px] text-[#68716B]">{c.sub}</p>
+            </button>
+          ))}
+        </div>
       </div>
 
       {initialPackage ? (
@@ -225,6 +289,88 @@ export function HubProfilePanel({
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Official Hub Payment Profile state
+  const [payLoading, setPayLoading] = useState(true);
+  const [payProfile, setPayProfile] = useState<any | null>(null);
+  const [payHistory, setPayHistory] = useState<any[]>([]);
+  const [paymentBankName, setPaymentBankName] = useState('');
+  const [paymentAccountNumber, setPaymentAccountNumber] = useState('');
+  const [paymentAccountHolder, setPaymentAccountHolder] = useState('');
+  const [paymentQrisMerchantId, setPaymentQrisMerchantId] = useState('');
+  const [paymentQrisImageUrl, setPaymentQrisImageUrl] = useState('');
+  const [paymentQrisPayload, setPaymentQrisPayload] = useState('');
+  const [paymentIsPersonalAccount, setPaymentIsPersonalAccount] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState<string[]>(['bank_transfer', 'qris_manual', 'cod', 'cash']);
+  const [paySaving, setPaySaving] = useState(false);
+  const [payFeedback, setPayFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const loadPaymentProfile = async () => {
+    setPayLoading(true);
+    try {
+      const res = await apiFetch('/api/hub/payment-profile', { credentials: 'same-origin' });
+      const json = await res.json();
+      if (res.ok && json.profile) {
+        const p = json.profile;
+        setPayProfile(p);
+        setPayHistory(Array.isArray(json.history) ? json.history : []);
+        setPaymentBankName(p.bankName || '');
+        setPaymentAccountNumber(p.accountNumber || '');
+        setPaymentAccountHolder(p.accountHolder || '');
+        setPaymentQrisMerchantId(p.qrisMerchantId || '');
+        setPaymentQrisImageUrl(p.qrisImageUrl || '');
+        setPaymentQrisPayload(p.qrisPayload || '');
+        setPaymentIsPersonalAccount(Boolean(p.isPersonalAccount));
+        setPaymentMethods(Array.isArray(p.activeMethods) ? p.activeMethods : ['bank_transfer', 'qris_manual', 'cod', 'cash']);
+      }
+    } finally {
+      setPayLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPaymentProfile();
+  }, []);
+
+  const toggleMethod = (code: string) => {
+    setPaymentMethods((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  };
+
+  const handleSavePaymentProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPaySaving(true);
+    setPayFeedback(null);
+    try {
+      const res = await apiFetch('/api/hub/payment-profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          paymentBankName,
+          paymentAccountNumber,
+          paymentAccountHolder,
+          paymentQrisMerchantId,
+          paymentQrisImageUrl,
+          paymentQrisPayload,
+          paymentIsPersonalAccount,
+          paymentMethods,
+        }),
+      });
+      const json = await res.json();
+      setPayFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: json.message ?? 'Profil pembayaran Hub diperbarui.',
+      });
+      if (res.ok) {
+        await loadPaymentProfile();
+        await onSaved();
+      }
+    } finally {
+      setPaySaving(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -253,6 +399,8 @@ export function HubProfilePanel({
       setSaving(false);
     }
   };
+
+  const payStatus = payProfile?.verificationStatus ?? 'UNCONFIGURED';
 
   return (
     <div className="space-y-6">
@@ -402,6 +550,201 @@ export function HubProfilePanel({
             </Button>
           </div>
         </form>
+      </Card>
+
+      {/* Official Hub Payment Profile (Bank & QRIS) */}
+      <Card padding="lg" className="border-[#B9DBA0]" data-testid="hub-payment-profile-card">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#DCE8D0] pb-4">
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#171A18]">
+              Profil Rekening & QRIS Resmi DGOINKS Hub
+            </h3>
+            <p className="mt-0.5 text-xs text-[#68716B]">
+              Seluruh pembayaran pelanggan (Website & POS) masuk langsung ke rekening atau QRIS Hub ini setelah diverifikasi Admin.
+            </p>
+          </div>
+          <StatusBadge
+            tone={
+              payStatus === 'VERIFIED'
+                ? 'success'
+                : payStatus === 'REJECTED'
+                  ? 'error'
+                  : 'warning'
+            }
+            label={payStatus}
+          />
+        </div>
+
+        {payStatus === 'VERIFIED' ? (
+          <div className="mt-4 rounded-[10px] border border-[#E7CFA2] bg-[#FDF4D9]/70 px-3.5 py-2.5 text-xs text-[#6B4A08]">
+            <strong>Catatan Keamanan:</strong> Mengubah nama bank, nomor rekening, nama pemilik rekening, QRIS, atau status rekening pribadi akan otomatis mereset status verifikasi kembali ke <strong>PENDING_VERIFICATION</strong> hingga disetujui ulang oleh Admin.
+          </div>
+        ) : null}
+
+        {payStatus === 'REJECTED' && payProfile?.rejectedReason ? (
+          <div className="mt-4 rounded-[10px] border border-[#F4CCD1] bg-[#FCEEEF] px-3.5 py-2.5 text-xs text-[#9F303F]">
+            <strong>Profil Pembayaran Ditolak Admin:</strong> {payProfile.rejectedReason}
+          </div>
+        ) : null}
+
+        {payLoading ? (
+          <p className="mt-4 text-xs text-[#68716B]">Memuat profil rekening & QRIS Hub...</p>
+        ) : (
+          <form onSubmit={handleSavePaymentProfile} className="mt-4 grid gap-3 sm:grid-cols-2 text-xs">
+            <div>
+              <label htmlFor="hub-pay-bank" className="block font-semibold text-[#171A18]">
+                Nama Bank *
+              </label>
+              <input
+                id="hub-pay-bank"
+                type="text"
+                value={paymentBankName}
+                onChange={(e) => setPaymentBankName(e.target.value)}
+                placeholder="BCA / Mandiri / BRI / BSI"
+                className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3"
+              />
+            </div>
+            <div>
+              <label htmlFor="hub-pay-accno" className="block font-semibold text-[#171A18]">
+                Nomor Rekening Hub *
+              </label>
+              <input
+                id="hub-pay-accno"
+                type="text"
+                value={paymentAccountNumber}
+                onChange={(e) => setPaymentAccountNumber(e.target.value)}
+                placeholder="1234567890"
+                className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="hub-pay-holder" className="block font-semibold text-[#171A18]">
+                Nama Pemilik Rekening *
+              </label>
+              <input
+                id="hub-pay-holder"
+                type="text"
+                value={paymentAccountHolder}
+                onChange={(e) => setPaymentAccountHolder(e.target.value)}
+                placeholder="Nama Badan Usaha Hub atau Pemilik Terdaftar"
+                className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3"
+              />
+            </div>
+            <div>
+              <label htmlFor="hub-pay-qris-id" className="block font-semibold text-[#171A18]">
+                QRIS Merchant ID / NMID (Opsional)
+              </label>
+              <input
+                id="hub-pay-qris-id"
+                type="text"
+                value={paymentQrisMerchantId}
+                onChange={(e) => setPaymentQrisMerchantId(e.target.value)}
+                placeholder="ID1020304050"
+                className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="hub-pay-qris-url" className="block font-semibold text-[#171A18]">
+                URL Gambar QRIS Resmi (Opsional)
+              </label>
+              <input
+                id="hub-pay-qris-url"
+                type="url"
+                value={paymentQrisImageUrl}
+                onChange={(e) => setPaymentQrisImageUrl(e.target.value)}
+                placeholder="https://..."
+                className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3"
+              />
+            </div>
+            <div>
+              <label htmlFor="hub-pay-qris-payload" className="block font-semibold text-[#171A18]">
+                Payload QRIS String (Opsional)
+              </label>
+              <input
+                id="hub-pay-qris-payload"
+                type="text"
+                value={paymentQrisPayload}
+                onChange={(e) => setPaymentQrisPayload(e.target.value)}
+                placeholder="00020101..."
+                className="mt-1 h-9 w-full rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 font-mono"
+              />
+            </div>
+
+            <div className="sm:col-span-2 space-y-2 pt-1">
+              <p className="font-semibold text-[#171A18]">Metode Pembayaran Aktif di Hub:</p>
+              <div className="grid gap-2 sm:grid-cols-4">
+                {[
+                  ['bank_transfer', 'Transfer Bank'],
+                  ['qris_manual', 'QRIS Resmi Hub'],
+                  ['cod', 'COD / Bayar di Tempat'],
+                  ['cash', 'Tunai Kasir POS'],
+                ].map(([code, label]) => (
+                  <label
+                    key={code}
+                    className="flex items-center gap-2 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 py-2 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={paymentMethods.includes(code)}
+                      onChange={() => toggleMethod(code)}
+                      className="accent-[#174B3D]"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <label className="sm:col-span-2 flex items-start gap-2 rounded-[10px] border border-[#DCE8D0] bg-[#F8FAF8] p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paymentIsPersonalAccount}
+                onChange={(e) => setPaymentIsPersonalAccount(e.target.checked)}
+                className="mt-0.5 accent-[#174B3D]"
+              />
+              <span>
+                <strong>Rekening atas nama pribadi penanggung jawab Hub</strong> — Memerlukan persetujuan kebijakan eksplisit Admin Pusat saat verifikasi profil pembayaran.
+              </span>
+            </label>
+
+            {payFeedback ? (
+              <div
+                className={`sm:col-span-2 rounded-[10px] border px-3.5 py-2.5 text-xs ${
+                  payFeedback.type === 'success'
+                    ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                    : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                }`}
+              >
+                {payFeedback.message}
+              </div>
+            ) : null}
+
+            <div className="sm:col-span-2">
+              <Button type="submit" variant="primary" disabled={paySaving}>
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>{paySaving ? 'Menyimpan...' : 'Simpan & Ajukan Verifikasi Rekening / QRIS Hub'}</span>
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {payHistory.length > 0 ? (
+          <div className="mt-5 border-t border-[#DCE8D0] pt-4">
+            <p className="text-xs font-bold text-[#171A18]">Riwayat Perubahan Profil Pembayaran</p>
+            <div className="mt-2 space-y-1.5 text-[11px] text-[#5A695E]">
+              {payHistory.slice(0, 6).map((h) => (
+                <div key={h.id} className="flex flex-wrap justify-between gap-2 rounded-[8px] border border-[#E7EBE8] bg-[#FAFFF4] px-2.5 py-1.5">
+                  <span>
+                    <strong className="text-[#171A18]">{h.actionType}</strong> ({h.previousVerificationStatus || '-'} →{' '}
+                    <strong className="text-[#174B3D]">{h.nextVerificationStatus}</strong>)
+                    {h.reason ? ` — ${h.reason}` : ''}
+                  </span>
+                  <span className="font-mono tabular-nums">{String(h.createdAt).slice(0, 16).replace('T', ' ')}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </Card>
 
       <Card padding="lg" className="border-[#E7EBE8] bg-[#F8FAF8]">

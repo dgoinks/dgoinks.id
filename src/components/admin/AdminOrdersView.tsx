@@ -31,6 +31,14 @@ interface EnterpriseOrderRow {
   paymentStatus: string;
   paymentMethod: string;
   paymentReference: string | null;
+  recipientType?: string | null;
+  recipientLabelSnapshot?: string | null;
+  recipientBankName?: string | null;
+  recipientAccountNumber?: string | null;
+  proofImageUrl?: string | null;
+  stockReservationExpiresAt?: string | null;
+  refundStatus?: string | null;
+  refundAmount?: number | null;
   totalUnits: number;
   totalAmount: number;
   currency: string;
@@ -346,10 +354,18 @@ export function AdminOrdersView({
                         </p>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <StatusBadge
-                          tone={paymentStatusTone(ord.paymentStatus)}
-                          label={formatPaymentStatusLabel(ord.paymentStatus, language)}
-                        />
+                        <div className="space-y-1">
+                          <StatusBadge
+                            tone={paymentStatusTone(ord.paymentStatus)}
+                            label={formatPaymentStatusLabel(ord.paymentStatus, language)}
+                          />
+                          {ord.recipientLabelSnapshot || ord.recipientType ? (
+                            <p className="text-[11px] text-[#5A695E]">
+                              {ord.recipientType === 'hq' ? 'Pusat' : 'Direct Hub'} ·{' '}
+                              {ord.recipientLabelSnapshot || ord.fulfillmentLocationLabel || '-'}
+                            </p>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <StatusBadge
@@ -458,6 +474,75 @@ export function AdminOrdersView({
                     {bi('Pembayaran:', 'Payment:')}{' '}
                     {formatPaymentStatusLabel(detail.payment?.paymentStatus ?? 'unpaid', language)}
                   </p>
+                  {detail.payment ? (
+                    <div className="mt-2 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-2.5 text-xs space-y-1">
+                      <p className="font-semibold text-[#28643B]">
+                        {detail.payment.recipientType === 'hq'
+                          ? bi('Penerima Pembayaran: Perusahaan Pusat', 'Payment Recipient: Company HQ')
+                          : bi('Penerima Pembayaran Langsung: DGOINKS Hub', 'Direct Payment Recipient: DGOINKS Hub')}
+                        {detail.payment.recipientLabelSnapshot
+                          ? ` — ${detail.payment.recipientLabelSnapshot}`
+                          : ''}
+                      </p>
+                      {detail.payment.recipientBankName || detail.payment.recipientAccountNumber ? (
+                        <p className="text-[#17211B] font-mono">
+                          {detail.payment.recipientBankName || '-'} · {detail.payment.recipientAccountNumber || '-'}{' '}
+                          {detail.payment.recipientAccountHolder ? `(${detail.payment.recipientAccountHolder})` : ''}
+                        </p>
+                      ) : null}
+                      {detail.payment.recipientQrisMerchantId ? (
+                        <p className="text-[#17211B] font-mono">
+                          QRIS Hub: {detail.payment.recipientQrisMerchantId}
+                        </p>
+                      ) : null}
+                      {detail.stockReservationExpiresAt && detail.payment.paymentStatus !== 'paid' ? (
+                        <p className="text-[#8F5810]">
+                          {bi('Batas Reservasi Stok:', 'Stock Reservation Deadline:')}{' '}
+                          {String(detail.stockReservationExpiresAt).slice(0, 16).replace('T', ' ')}
+                        </p>
+                      ) : null}
+                      {detail.payment.paymentReference || detail.payment.proofImageUrl || detail.payment.proofNotes ? (
+                        <div className="pt-1 border-t border-[#E7EBE8] text-[#5A695E] space-y-0.5">
+                          {detail.payment.paymentReference ? (
+                            <p>Ref Pembeli: <span className="font-mono text-[#17211B]">{detail.payment.paymentReference}</span></p>
+                          ) : null}
+                          {detail.payment.proofImageUrl ? (
+                            <p>
+                              Bukti Bayar:{' '}
+                              <a
+                                href={detail.payment.proofImageUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[#28643B] underline"
+                              >
+                                {detail.payment.proofImageUrl}
+                              </a>
+                            </p>
+                          ) : null}
+                          {detail.payment.proofNotes ? <p>Catatan Pembeli: {detail.payment.proofNotes}</p> : null}
+                        </div>
+                      ) : null}
+                      {detail.payment.rejectedReason ? (
+                        <p className="text-[#9F1F1F] font-medium">
+                          {bi('Alasan Penolakan Bukti:', 'Rejected Reason:')} {detail.payment.rejectedReason}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {detail.refundStatus ? (
+                    <div className="mt-2 rounded-[10px] border border-[#F4DF9B] bg-[#FEF7E0] p-2.5 text-xs text-[#5C3A06] space-y-0.5">
+                      <p className="font-bold">
+                        {bi('Refund Pelanggan oleh Hub:', 'Hub Customer Refund:')} {String(detail.refundStatus).toUpperCase()}{' '}
+                        {detail.refundAmount != null
+                          ? `(${formatCurrencyAmount(detail.refundAmount, detail.currency)})`
+                          : ''}
+                      </p>
+                      <p>
+                        {detail.refundMethod || '-'} {detail.refundReference ? `· Ref: ${detail.refundReference}` : ''}
+                      </p>
+                      {detail.refundReason ? <p>{detail.refundReason}</p> : null}
+                    </div>
+                  ) : null}
                   <div className="pt-2">
                     <Button
                       variant="outline"

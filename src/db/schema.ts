@@ -717,6 +717,14 @@ export const orders = sqliteTable('orders', {
   deliveredAt: text('delivered_at'),
   refundStatus: text('refund_status'),
   refundedAt: text('refunded_at'),
+  stockReservationExpiresAt: text('stock_reservation_expires_at'),
+  refundAmount: integer('refund_amount'),
+  refundMethod: text('refund_method'),
+  refundReference: text('refund_reference'),
+  refundProofUrl: text('refund_proof_url'),
+  refundReason: text('refund_reason'),
+  refundInitiatedByUserId: text('refund_initiated_by_user_id'),
+  refundCompletedByUserId: text('refund_completed_by_user_id'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -755,6 +763,8 @@ export const orderItems = sqliteTable('order_items', {
   fulfillmentStatus: text('fulfillment_status'),
   courierName: text('courier_name'),
   trackingNumber: text('tracking_number'),
+  hubPurchaseCostSnapshot: integer('hub_purchase_cost_snapshot'),
+  hubGrossMarginSnapshot: integer('hub_gross_margin_snapshot'),
 });
 
 export const orderStatusHistory = sqliteTable('order_status_history', {
@@ -874,6 +884,25 @@ export const payments = sqliteTable('payments', {
   currency: text('currency').notNull().default('IDR'),
   paymentStatus: text('payment_status').notNull().default('unpaid'),
   paidAt: text('paid_at'),
+  recipientType: text('recipient_type').notNull().default('dgoinks_hub'), // dgoinks_hub | hq
+  recipientPartnerId: text('recipient_partner_id'),
+  recipientLabelSnapshot: text('recipient_label_snapshot'),
+  recipientBankName: text('recipient_bank_name'),
+  recipientAccountNumber: text('recipient_account_number'),
+  recipientAccountHolder: text('recipient_account_holder'),
+  recipientQrisMerchantId: text('recipient_qris_merchant_id'),
+  recipientQrisImageUrl: text('recipient_qris_image_url'),
+  proofImageUrl: text('proof_image_url'),
+  proofNotes: text('proof_notes'),
+  verifiedByUserId: text('verified_by_user_id'),
+  verifiedAt: text('verified_at'),
+  rejectedByUserId: text('rejected_by_user_id'),
+  rejectedReason: text('rejected_reason'),
+  externalTransactionId: text('external_transaction_id'),
+  idempotencyKey: text('idempotency_key'),
+  providerKey: text('provider_key'),
+  providerPayloadJson: text('provider_payload_json'),
+  expiresAt: text('expires_at'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -2194,6 +2223,23 @@ export const hubProfiles = sqliteTable(
     suspendedAt: text('suspended_at'),
     terminatedAt: text('terminated_at'),
     statusReason: text('status_reason'),
+    paymentBankName: text('payment_bank_name'),
+    paymentAccountNumber: text('payment_account_number'),
+    paymentAccountHolder: text('payment_account_holder'),
+    paymentQrisMerchantId: text('payment_qris_merchant_id'),
+    paymentQrisPayload: text('payment_qris_payload'),
+    paymentQrisImageUrl: text('payment_qris_image_url'),
+    paymentMethodsJson: text('payment_methods_json'),
+    paymentVerificationStatus: text('payment_verification_status').notNull().default('UNCONFIGURED'), // UNCONFIGURED | PENDING_VERIFICATION | VERIFIED | REJECTED
+    paymentVerifiedAt: text('payment_verified_at'),
+    paymentVerifiedByUserId: text('payment_verified_by_user_id'),
+    paymentRejectedReason: text('payment_rejected_reason'),
+    paymentIsPersonalAccount: integer('payment_is_personal_account', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    paymentPersonalAccountApprovedByUserId: text('payment_personal_account_approved_by_user_id'),
+    paymentPersonalAccountPolicyNote: text('payment_personal_account_policy_note'),
+    paymentProfileUpdatedAt: text('payment_profile_updated_at'),
     createdAt: text('created_at')
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -2204,6 +2250,32 @@ export const hubProfiles = sqliteTable(
   (table) => [
     index('hub_profiles_user_idx').on(table.userId),
     index('hub_profiles_op_status_idx').on(table.operationalStatus),
+  ]
+);
+
+export const hubPaymentProfileHistory = sqliteTable(
+  'hub_payment_profile_history',
+  {
+    id: text('id').primaryKey(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    changedByUserId: text('changed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    actorRole: text('actor_role'),
+    actionType: text('action_type').notNull(), // created | updated | verified | rejected | policy_override
+    previousSnapshotJson: text('previous_snapshot_json'),
+    newSnapshotJson: text('new_snapshot_json'),
+    previousVerificationStatus: text('previous_verification_status'),
+    nextVerificationStatus: text('next_verification_status'),
+    reason: text('reason'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('hub_pay_hist_partner_idx').on(table.hubPartnerId, table.createdAt),
   ]
 );
 
@@ -2537,7 +2609,10 @@ export const hubPosTransactions = sqliteTable(
     discountAmount: integer('discount_amount').notNull().default(0),
     totalAmount: integer('total_amount').notNull().default(0),
     currency: text('currency').notNull().default('IDR'),
-    status: text('status').notNull().default('completed'), // completed | pending_payment | cancelled
+    status: text('status').notNull().default('completed'), // completed | pending_payment | cancelled | refunded
+    affiliateCode: text('affiliate_code'),
+    affiliateUserId: text('affiliate_user_id'),
+    affiliateClickId: text('affiliate_click_id'),
     notes: text('notes'),
     createdAt: text('created_at')
       .notNull()
@@ -2567,6 +2642,8 @@ export const hubPosItems = sqliteTable(
     unitPriceSnapshot: integer('unit_price_snapshot').notNull(),
     quantity: integer('quantity').notNull(),
     lineTotalAmount: integer('line_total_amount').notNull(),
+    hubPurchaseCostSnapshot: integer('hub_purchase_cost_snapshot'),
+    hubGrossMarginSnapshot: integer('hub_gross_margin_snapshot'),
   },
   (table) => [index('hub_pos_items_tx_idx').on(table.posTransactionId)]
 );

@@ -4,11 +4,15 @@ import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
+  affiliateLinks,
+  affiliateProfiles,
   commissionRecords,
+  financialAuditLogs,
   fulfillments,
   hubGoodsReceiptItems,
   hubGoodsReceipts,
   hubOperationalCosts,
+  hubPaymentProfileHistory,
   hubPickupRecords,
   hubPosItems,
   hubPosTransactions,
@@ -38,6 +42,8 @@ import {
   resellerPricingRules,
   resellerStockOrderItems,
   resellerStockOrders,
+  returnItems,
+  returns,
   stockTransfers,
   suppliers,
   users,
@@ -88,6 +94,7 @@ import { createAndQueueBusinessNotification } from './notificationEngine';
 import {
   autoApproveCommissionOnOrderDelivered,
   cancelOrReverseOrderCommissions,
+  evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
 import {
   type AuthedRequest,
@@ -95,6 +102,22 @@ import {
   resolveSessionUser,
   writeAuditLog,
 } from './stage2Routes';
+import {
+  computeOrderLineMargin,
+  detectCriticalPaymentProfileChange,
+  evaluateWebhookSignature,
+  normalizeHubPaymentVerificationStatus,
+  validateCustomerPaymentRouting,
+  validateHubPaymentProfileInput,
+} from '../shared/hubHybridPayment';
+import { validateAffiliateAttribution } from '../shared/unifiedPartnership';
+import {
+  buildHubPaymentProfileView,
+  extractHubPaymentSnapshot,
+  recordHubPaymentProfileHistoryTx,
+  releaseExpiredUnpaidOrderReservations,
+  resolveHubWholesaleUnitCostMap,
+} from './hubHybridPaymentHelpers';
 
 export interface HubRequestContext {
   userId: string;
@@ -364,6 +387,7 @@ export function registerDgoinksHubRoutes(app: Express) {
         initialPackage,
         partnerProfile: isHubPartner ? user.partnerProfile : null,
         hubProfile: hp,
+        paymentProfile: hp ? buildHubPaymentProfileView(hp, { maskAccountNumber: false }) : null,
         warehouse: whRows[0] ?? null,
         permissions,
       });
@@ -682,6 +706,8 @@ export function registerDgoinksHubRoutes(app: Express) {
       const todayPrefix = new Date().toISOString().slice(0, 10);
 
       try {
+        await releaseExpiredUnpaidOrderReservations(db).catch(() => undefined);
+
         const [
           balRows,
           extRows,
@@ -690,6 +716,8 @@ export function registerDgoinksHubRoutes(app: Express) {
           pickupRows,
           posRows,
           resellerPoRows,
+          procRows,
+          opCostRows,
         ] = await Promise.all([
           db
             .select({
@@ -743,6 +771,14 @@ export function registerDgoinksHubRoutes(app: Express) {
                 eq(resellerStockOrders.sourceWarehouseId, ctx.hubWarehouseId)
               )
             ),
+          db
+            .select()
+            .from(hubProcurementOrders)
+            .where(eq(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)),
+          db
+            .select()
+            .from(hubOperationalCosts)
+            .where(eq(hubOperationalCosts.hubPartnerId, ctx.hubPartnerId)),
         ]);
 
         const dropshipOrderIds = new Set(
@@ -760,6 +796,36 @@ export function registerDgoinksHubRoutes(app: Express) {
           extraHubOrders = await db.select().from(orders).where(inArray(orders.id, missingIds));
         }
         const combinedOrders = [...allOrders, ...extraHubOrders];
+        const combinedOrderIds = combinedOrders.map((o) => o.id);
+
+        const [orderPayRows, orderItemCostRows, hubAffCommRows] = await Promise.all([
+          combinedOrderIds.length > 0
+            ? db.select().from(payments).where(inArray(payments.orderId, combinedOrderIds))
+            : Promise.resolve([]),
+          combinedOrderIds.length > 0
+            ? db
+                .select({
+                  orderId: orderItems.orderId,
+                  lineTotalAmount: orderItems.lineTotalAmount,
+                  hubPurchaseCostSnapshot: orderItems.hubPurchaseCostSnapshot,
+                  hubGrossMarginSnapshot: orderItems.hubGrossMarginSnapshot,
+                })
+                .from(orderItems)
+                .where(inArray(orderItems.orderId, combinedOrderIds))
+            : Promise.resolve([]),
+          combinedOrderIds.length > 0
+            ? db
+                .select({
+                  sourceOrderId: commissionRecords.sourceOrderId,
+                  commissionAmount: commissionRecords.commissionAmount,
+                  status: commissionRecords.status,
+                })
+                .from(commissionRecords)
+                .where(inArray(commissionRecords.sourceOrderId, combinedOrderIds))
+            : Promise.resolve([]),
+        ]);
+
+        const payByOrderId = new Map(orderPayRows.map((p) => [p.orderId, p]));
 
         const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
 
@@ -775,7 +841,7 @@ export function registerDgoinksHubRoutes(app: Express) {
         ).length;
 
         const ordersAwaitingProcessing = combinedOrders.filter((o) =>
-          ['pending_payment', 'confirmed', 'processing'].includes(o.orderStatus)
+          ['pending_payment', 'confirmed', 'processing', 'paid'].includes(o.orderStatus)
         ).length;
 
         const ordersReadyForPickup = pickupRows.filter(
@@ -817,6 +883,73 @@ export function registerDgoinksHubRoutes(app: Express) {
         const shippedOrdersCount = combinedOrders.filter((o) =>
           ['shipped', 'completed'].includes(o.orderStatus)
         ).length;
+
+        // 18 Section K Financial & Operational KPIs
+        const paymentsPendingVerificationCount = orderPayRows.filter(
+          (p) => p.paymentStatus === 'pending_verification' || p.paymentStatus === 'unpaid'
+        ).length;
+        const paymentsPendingVerificationAmount = combinedOrders
+          .filter((o) => {
+            const p = payByOrderId.get(o.id);
+            return (
+              o.orderStatus !== 'cancelled' &&
+              p &&
+              (p.paymentStatus === 'pending_verification' || p.paymentStatus === 'unpaid')
+            );
+          })
+          .reduce((s, o) => s + Number(o.totalAmount ?? 0), 0);
+
+        const verifiedCustomerPaymentsAmount = orderPayRows
+          .filter((p) => p.paymentStatus === 'paid')
+          .reduce((s, p) => s + Number(p.amountPaid || 0), 0);
+
+        const activeProcurementOrdersCount = procRows.filter(
+          (pr) => !['CANCELLED', 'REJECTED', 'COMPLETED', 'RECEIVED'].includes(normalizeHubProcurementStatus(pr.status))
+        ).length;
+        const hqProcurementPaymentsTotal = procRows
+          .filter((pr) => pr.paymentStatus === 'PAID' || pr.paymentStatus === 'PAYMENT_VERIFIED')
+          .reduce((s, pr) => s + Number(pr.totalAmount ?? 0), 0);
+
+        const refundedOrdersList = combinedOrders.filter(
+          (o) => o.refundStatus === 'completed' || payByOrderId.get(o.id)?.paymentStatus === 'refunded'
+        );
+        const refundsCount = refundedOrdersList.length;
+        const refundsTotalAmount = refundedOrdersList.reduce(
+          (s, o) => s + Number(o.refundAmount ?? o.totalAmount ?? 0),
+          0
+        );
+
+        const activePaidOrderIds = new Set(
+          combinedOrders
+            .filter(
+              (o) =>
+                o.orderStatus !== 'cancelled' &&
+                o.orderStatus !== 'returned' &&
+                o.refundStatus !== 'completed' &&
+                payByOrderId.get(o.id)?.paymentStatus === 'paid'
+            )
+            .map((o) => o.id)
+        );
+        let verifiedCogsTotal = 0;
+        let verifiedGrossMarginTotal = 0;
+        let hasVerifiedCogs = false;
+        for (const it of orderItemCostRows) {
+          if (!activePaidOrderIds.has(it.orderId)) continue;
+          if (it.hubPurchaseCostSnapshot != null) {
+            hasVerifiedCogs = true;
+            verifiedCogsTotal += Number(it.hubPurchaseCostSnapshot);
+            verifiedGrossMarginTotal += Number(
+              it.hubGrossMarginSnapshot ?? Number(it.lineTotalAmount) - Number(it.hubPurchaseCostSnapshot)
+            );
+          }
+        }
+        const operationalExpensesTotal = opCostRows.reduce((s, c) => s + Number(c.amount ?? 0), 0);
+        const affiliateAttributedSalesTotal = combinedOrders
+          .filter((o) => Boolean(o.affiliateCode) && o.orderStatus !== 'cancelled' && o.refundStatus !== 'completed')
+          .reduce((s, o) => s + Number(o.totalAmount ?? 0), 0);
+        const affiliateCommissionsCoveredByHqTotal = hubAffCommRows
+          .filter((c) => !['cancelled', 'rejected', 'reversed'].includes(c.status))
+          .reduce((s, c) => s + Number(c.commissionAmount ?? 0), 0);
 
         const initialPkgRows = await db
           .select()
@@ -868,6 +1001,7 @@ export function registerDgoinksHubRoutes(app: Express) {
               trainingCenterEnabled: Boolean(ctx.hubProfile.trainingCenterEnabled),
             },
           },
+          paymentProfile: buildHubPaymentProfileView(ctx.hubProfile, { maskAccountNumber: false }),
           initialPackage: rawInitPkg
             ? {
                 orderId: rawInitPkg.id,
@@ -898,6 +1032,22 @@ export function registerDgoinksHubRoutes(app: Express) {
             totalHubSales,
             resellersServedCount: servedResellerIds.size,
             shippedOrdersCount,
+            posSalesTotal: posSales,
+            websiteSalesTotal: nonPosHubSales,
+            paymentsPendingVerificationCount,
+            paymentsPendingVerificationAmount,
+            verifiedCustomerPaymentsAmount,
+            activeProcurementOrdersCount,
+            hqProcurementPaymentsTotal,
+            refundsCount,
+            refundsTotalAmount,
+            cogsBasisAvailable: hasVerifiedCogs,
+            verifiedCogsTotal: hasVerifiedCogs ? verifiedCogsTotal : null,
+            verifiedGrossMarginTotal: hasVerifiedCogs ? verifiedGrossMarginTotal : null,
+            operationalExpensesTotal,
+            affiliateAttributedSalesTotal,
+            affiliateCommissionsCoveredByHqTotal,
+            affiliateCommissionDeductedFromHubTotal: 0,
           },
           lowStockAlerts: lowStockItems.slice(0, 8),
           recentOrders: combinedOrders
@@ -921,6 +1071,7 @@ export function registerDgoinksHubRoutes(app: Express) {
       return res.json({
         ok: true,
         hubProfile: ctx.hubProfile,
+        paymentProfile: buildHubPaymentProfileView(ctx.hubProfile, { maskAccountNumber: false }),
         partnerProfile: ctx.partnerProfile,
         warehouse: {
           id: ctx.hubWarehouseId,
@@ -2569,7 +2720,23 @@ export function registerDgoinksHubRoutes(app: Express) {
             paymentMethod: pay.paymentMethod,
             paymentStatus: pay.paymentStatus,
             paymentReference: pay.paymentReference,
+            amountPaid: pay.amountPaid,
             paidAt: pay.paidAt,
+            recipientType: pay.recipientType,
+            recipientPartnerId: pay.recipientPartnerId,
+            recipientLabelSnapshot: pay.recipientLabelSnapshot,
+            recipientBankName: pay.recipientBankName,
+            recipientAccountNumber: pay.recipientAccountNumber,
+            recipientAccountHolder: pay.recipientAccountHolder,
+            recipientQrisMerchantId: pay.recipientQrisMerchantId,
+            recipientQrisImageUrl: pay.recipientQrisImageUrl,
+            proofImageUrl: pay.proofImageUrl,
+            proofNotes: pay.proofNotes,
+            verifiedByUserId: pay.verifiedByUserId,
+            verifiedAt: pay.verifiedAt,
+            rejectedByUserId: pay.rejectedByUserId,
+            rejectedReason: pay.rejectedReason,
+            expiresAt: pay.expiresAt,
           }
         : null,
       fulfillments: ful.filter((f) => f.warehouseId === hubWarehouseId || !isDropshipOrder),
@@ -3599,6 +3766,14 @@ export function registerDgoinksHubRoutes(app: Express) {
       const buyerPhone = req.body?.buyerPhone ? String(req.body.buyerPhone).trim() : null;
       const rawPaymentMethod = String(req.body?.paymentMethod ?? 'qris_manual').trim();
       const paymentMethod = rawPaymentMethod === 'qris' ? 'qris_manual' : rawPaymentMethod;
+      const requestedRecipientType =
+        typeof req.body?.paymentRecipientType === 'string'
+          ? req.body.paymentRecipientType.trim()
+          : null;
+      const rawAffiliateCode =
+        typeof req.body?.affiliateCode === 'string' && req.body.affiliateCode.trim()
+          ? req.body.affiliateCode.trim().toUpperCase()
+          : null;
       const rawCash = req.body?.cashAmountReceived ?? req.body?.cashReceivedAmount;
       const cashAmountReceived = rawCash != null ? Number(rawCash) : null;
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
@@ -3608,6 +3783,28 @@ export function registerDgoinksHubRoutes(app: Express) {
         return res.status(403).json({
           ok: false,
           message: 'Penjualan stok ke Reseller dinonaktifkan oleh Administrator untuk Hub ini.',
+        });
+      }
+
+      const posPaymentMethodForRouting =
+        paymentMethod === 'cash'
+          ? 'cash'
+          : paymentMethod === 'bank_transfer'
+            ? 'bank_transfer'
+            : 'qris_manual';
+      const routingCheck = validateCustomerPaymentRouting({
+        requestedRecipientType,
+        fulfillmentPartnerId: ctx.hubPartnerId,
+        activeHubCountInSystem: 1,
+        paymentMethod: posPaymentMethodForRouting,
+        hubOperationalStatus: ctx.hubProfile.operationalStatus,
+        hubPaymentProfile: ctx.hubProfile,
+      });
+      if (!routingCheck.allowed) {
+        return res.status(400).json({
+          ok: false,
+          code: routingCheck.code,
+          message: routingCheck.message,
         });
       }
 
@@ -3670,6 +3867,56 @@ export function registerDgoinksHubRoutes(app: Express) {
           }
         }
 
+        // Optional Affiliate Attribution on POS
+        let resolvedPosAffiliateCode: string | null = null;
+        let resolvedPosAffiliateUserId: string | null = null;
+        let resolvedPosAffiliateProfileId: string | null = null;
+        let resolvedPosAffiliateLinkId: string | null = null;
+        if (rawAffiliateCode && fulfillmentKind !== 'reseller_stock_purchase') {
+          const affRows = await db
+            .select()
+            .from(affiliateProfiles)
+            .where(eq(affiliateProfiles.affiliateCode, rawAffiliateCode))
+            .limit(1);
+          let matchedAff = affRows[0] ?? null;
+          if (!matchedAff) {
+            const linkRows = await db
+              .select()
+              .from(affiliateLinks)
+              .where(eq(affiliateLinks.linkCode, rawAffiliateCode))
+              .limit(1);
+            if (linkRows[0]?.isActive) {
+              const linkedAffRows = await db
+                .select()
+                .from(affiliateProfiles)
+                .where(eq(affiliateProfiles.id, linkRows[0].affiliateProfileId))
+                .limit(1);
+              matchedAff = linkedAffRows[0] ?? null;
+              if (matchedAff) resolvedPosAffiliateLinkId = linkRows[0].id;
+            }
+          }
+          if (!matchedAff) {
+            return res.status(400).json({
+              ok: false,
+              message: `Kode affiliate "${rawAffiliateCode}" tidak ditemukan.`,
+            });
+          }
+          const affCheck = validateAffiliateAttribution({
+            affiliateUserId: matchedAff.userId,
+            affiliateActivationStatus: String(matchedAff.activationStatus ?? '').toUpperCase(),
+            buyerUserId,
+          });
+          if (!affCheck.eligible) {
+            return res.status(400).json({
+              ok: false,
+              message: affCheck.reason ?? 'Kode affiliate tidak memenuhi syarat komisi.',
+            });
+          }
+          resolvedPosAffiliateCode = matchedAff.affiliateCode;
+          resolvedPosAffiliateUserId = matchedAff.userId;
+          resolvedPosAffiliateProfileId = matchedAff.id;
+        }
+
         const prodIds = [...new Set<string>(rawItems.map((i: { productId?: unknown }) => String(i.productId ?? '')))];
         if (prodIds.length === 0) {
           return res.status(400).json({ ok: false, message: 'Keranjang POS masih kosong.' });
@@ -3696,6 +3943,9 @@ export function registerDgoinksHubRoutes(app: Express) {
           unitPriceSnapshot: number;
           quantity: number;
           lineTotalAmount: number;
+          affiliateEligibleSnapshot: boolean;
+          commissionRateBpsSnapshot: number | null;
+          eligibleLineAmountSnapshot: number;
         }> = [];
 
         for (const it of rawItems) {
@@ -3744,6 +3994,8 @@ export function registerDgoinksHubRoutes(app: Express) {
           const lineTotal = priceCheck.resolvedUnitPrice * quantity;
           subtotalAmount += lineTotal;
           const variant = variantId ? varMap.get(variantId) : null;
+          const lineEligible =
+            Boolean(prod.affiliateEligible) && prod.commissionEligibilityStatus === 'eligible';
           preparedLines.push({
             productId,
             variantId,
@@ -3754,6 +4006,9 @@ export function registerDgoinksHubRoutes(app: Express) {
             unitPriceSnapshot: priceCheck.resolvedUnitPrice,
             quantity,
             lineTotalAmount: lineTotal,
+            affiliateEligibleSnapshot: lineEligible,
+            commissionRateBpsSnapshot: lineEligible ? (prod.commissionRateBps ?? 500) : null,
+            eligibleLineAmountSnapshot: lineEligible ? lineTotal : 0,
           });
         }
 
@@ -3771,6 +4026,7 @@ export function registerDgoinksHubRoutes(app: Express) {
           return res.status(400).json({ ok: false, message: posCheck.message });
         }
 
+        const wholesaleCostMap = await resolveHubWholesaleUnitCostMap(db, ctx.hubPartnerId, preparedLines);
         const orderId = crypto.randomUUID();
         const posId = crypto.randomUUID();
         const orderNumber = generateOrderNumber();
@@ -3809,10 +4065,27 @@ export function registerDgoinksHubRoutes(app: Express) {
             resellerPartnerId: buyerResellerPartner?.id ?? null,
             fulfillmentMode:
               fulfillmentKind === 'reseller_stock_purchase' ? 'own_stock' : 'hub_pos_direct',
+            affiliateCode: resolvedPosAffiliateCode,
+            affiliateUserId: resolvedPosAffiliateUserId,
+            affiliateLinkId: resolvedPosAffiliateLinkId,
+            affiliateAttributionSource: resolvedPosAffiliateCode ? 'pos_manual_code' : null,
+            customerType: buyerUserId ? 'member' : 'guest',
+            affiliateAttributedAt: resolvedPosAffiliateUserId ? nowIso : null,
             notes,
             createdAt: nowIso,
             updatedAt: nowIso,
           });
+
+          if (resolvedPosAffiliateProfileId) {
+            await tx
+              .update(affiliateProfiles)
+              .set({
+                totalOrders: sql`${affiliateProfiles.totalOrders} + 1`,
+                totalAttributedSales: sql`${affiliateProfiles.totalAttributedSales} + ${subtotalAmount}`,
+                updatedAt: nowIso,
+              })
+              .where(eq(affiliateProfiles.id, resolvedPosAffiliateProfileId));
+          }
 
           await tx.insert(hubPosTransactions).values({
             id: posId,
@@ -3828,6 +4101,8 @@ export function registerDgoinksHubRoutes(app: Express) {
             buyerName: resolvedBuyerName,
             buyerPhone: resolvedBuyerPhone,
             buyerPartnerId,
+            affiliateCode: resolvedPosAffiliateCode,
+            affiliateUserId: resolvedPosAffiliateUserId,
             paymentMethod,
             paymentStatus: 'PAID',
             cashReceivedByUserId: paymentMethod === 'cash' ? ctx.userId : null,
@@ -3843,6 +4118,13 @@ export function registerDgoinksHubRoutes(app: Express) {
           });
 
           for (const line of preparedLines) {
+            const costInfo = wholesaleCostMap.get(`${line.productId}::${line.variantId || '__BASE__'}`);
+            const marginCalc = computeOrderLineMargin({
+              lineTotalAmount: line.lineTotalAmount,
+              quantity: line.quantity,
+              hubUnitPurchaseCost: costInfo?.unitCost ?? null,
+            });
+
             await tx.insert(orderItems).values({
               id: crypto.randomUUID(),
               orderId,
@@ -3858,6 +4140,11 @@ export function registerDgoinksHubRoutes(app: Express) {
               fulfillmentWarehouseId: ctx.hubWarehouseId,
               fulfillmentPartnerId: ctx.hubPartnerId,
               fulfillmentSourceLabel: ctx.hubName,
+              hubPurchaseCostSnapshot: marginCalc.hubPurchaseCostTotal,
+              hubGrossMarginSnapshot: marginCalc.hubGrossMarginTotal,
+              affiliateEligibleSnapshot: line.affiliateEligibleSnapshot,
+              commissionRateBpsSnapshot: line.commissionRateBpsSnapshot,
+              eligibleLineAmountSnapshot: line.eligibleLineAmountSnapshot,
               fulfillmentStatus: 'completed',
             });
 
@@ -3873,6 +4160,8 @@ export function registerDgoinksHubRoutes(app: Express) {
               unitPriceSnapshot: line.unitPriceSnapshot,
               quantity: line.quantity,
               lineTotalAmount: line.lineTotalAmount,
+              hubPurchaseCostSnapshot: marginCalc.hubPurchaseCostTotal,
+              hubGrossMarginSnapshot: marginCalc.hubGrossMarginTotal,
             });
 
             const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
@@ -3944,8 +4233,31 @@ export function registerDgoinksHubRoutes(app: Express) {
             currency: 'IDR',
             paymentStatus: 'paid',
             paidAt: nowIso,
+            recipientType: 'dgoinks_hub',
+            recipientPartnerId: ctx.hubPartnerId,
+            recipientLabelSnapshot: `${ctx.hubName} (${ctx.hubCode})`,
+            recipientBankName:
+              paymentMethod === 'bank_transfer' ? ctx.hubProfile.paymentBankName ?? null : null,
+            recipientAccountNumber:
+              paymentMethod === 'bank_transfer' ? ctx.hubProfile.paymentAccountNumber ?? null : null,
+            recipientAccountHolder:
+              paymentMethod === 'bank_transfer' ? ctx.hubProfile.paymentAccountHolder ?? null : null,
+            recipientQrisMerchantId:
+              paymentMethod === 'qris_manual' ? ctx.hubProfile.paymentQrisMerchantId ?? null : null,
+            recipientQrisImageUrl:
+              paymentMethod === 'qris_manual' ? ctx.hubProfile.paymentQrisImageUrl ?? null : null,
+            verifiedByUserId: ctx.userId,
+            verifiedAt: nowIso,
           });
         });
+
+        let commissionCreatedCount = 0;
+        if (resolvedPosAffiliateUserId) {
+          const commEval = await evaluateAndRecordOrderCommissions(db, orderId, ctx.userId).catch(() => ({
+            createdCount: 0,
+          }));
+          commissionCreatedCount = commEval.createdCount;
+        }
 
         await writeAuditLog(db, ctx.userId, 'hub_pos_sale_completed', 'hub_pos_transactions', posId, {
           receiptNumber,
@@ -3954,6 +4266,7 @@ export function registerDgoinksHubRoutes(app: Express) {
           fulfillmentKind,
           paymentMethod,
           totalAmount: subtotalAmount,
+          affiliateCode: resolvedPosAffiliateCode,
         });
 
         return res.status(201).json({
@@ -3970,6 +4283,10 @@ export function registerDgoinksHubRoutes(app: Express) {
             paymentMethod,
             totalAmount: subtotalAmount,
             changeAmount: posCheck.changeAmount,
+            affiliateCode: resolvedPosAffiliateCode,
+            commissionCreatedCount,
+            recipientType: 'dgoinks_hub',
+            recipientPartnerId: ctx.hubPartnerId,
             items: preparedLines,
             hubName: ctx.hubName,
             hubCode: ctx.hubCode,
@@ -4043,6 +4360,7 @@ export function registerDgoinksHubRoutes(app: Express) {
             buyerType: p.buyerType,
             paymentMethod: p.paymentMethod,
             paymentStatus: p.paymentStatus,
+            affiliateCode: p.affiliateCode ?? null,
             totalAmount: p.totalAmount,
             status: p.status,
             createdAt: p.createdAt,
@@ -4297,40 +4615,43 @@ export function registerDgoinksHubRoutes(app: Express) {
       const db = getDb()!;
       const ctx = req.hubCtx!;
       try {
-        const [posRows, { orderRows }, rPos, procRows, costRows, commRows] = await Promise.all([
-          db
-            .select()
-            .from(hubPosTransactions)
-            .where(eq(hubPosTransactions.hubPartnerId, ctx.hubPartnerId)),
-          loadHubScopedOrderIds(db, ctx),
-          db
-            .select()
-            .from(resellerStockOrders)
-            .where(
-              or(
-                eq(resellerStockOrders.sourcePartnerId, ctx.hubPartnerId),
-                eq(resellerStockOrders.sourceWarehouseId, ctx.hubWarehouseId)
-              )
-            ),
-          db
-            .select()
-            .from(hubProcurementOrders)
-            .where(eq(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)),
-          db
-            .select()
-            .from(hubOperationalCosts)
-            .where(eq(hubOperationalCosts.hubPartnerId, ctx.hubPartnerId))
-            .orderBy(desc(hubOperationalCosts.incurredDate)),
-          db
-            .select()
-            .from(commissionRecords)
-            .where(
-              and(
-                eq(commissionRecords.partnerId, ctx.hubPartnerId),
-                inArray(commissionRecords.status, ['approved', 'credited', 'paid'])
-              )
-            ),
-        ]);
+        await releaseExpiredUnpaidOrderReservations(db).catch(() => undefined);
+
+        const [posRows, { orderRows, itemsByOrder, payByOrder }, rPos, procRows, costRows, commRows] =
+          await Promise.all([
+            db
+              .select()
+              .from(hubPosTransactions)
+              .where(eq(hubPosTransactions.hubPartnerId, ctx.hubPartnerId)),
+            loadHubScopedOrderIds(db, ctx),
+            db
+              .select()
+              .from(resellerStockOrders)
+              .where(
+                or(
+                  eq(resellerStockOrders.sourcePartnerId, ctx.hubPartnerId),
+                  eq(resellerStockOrders.sourceWarehouseId, ctx.hubWarehouseId)
+                )
+              ),
+            db
+              .select()
+              .from(hubProcurementOrders)
+              .where(eq(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)),
+            db
+              .select()
+              .from(hubOperationalCosts)
+              .where(eq(hubOperationalCosts.hubPartnerId, ctx.hubPartnerId))
+              .orderBy(desc(hubOperationalCosts.incurredDate)),
+            db
+              .select()
+              .from(commissionRecords)
+              .where(
+                and(
+                  eq(commissionRecords.partnerId, ctx.hubPartnerId),
+                  inArray(commissionRecords.status, ['approved', 'credited', 'paid'])
+                )
+              ),
+          ]);
 
         const posOrderIds = new Set(posRows.map((p) => p.orderId));
         const posSalesTotal = posRows
@@ -4355,20 +4676,101 @@ export function registerDgoinksHubRoutes(app: Express) {
         const operationalCostTotal = costRows.reduce((s, c) => s + c.amount, 0);
         const approvedCommissionTotal = commRows.reduce((s, c) => s + c.commissionAmount, 0);
 
-        const summary = computeHubOperationalReport({
+        let verifiedCogsTotal = 0;
+        let hasVerifiedCogs = false;
+        let paidHubSalesForCogs = 0;
+        for (const o of orderRows) {
+          const pay = payByOrder.get(o.id);
+          if (o.orderStatus === 'cancelled' || o.orderStatus === 'returned' || o.refundStatus === 'completed') {
+            continue;
+          }
+          if (pay?.paymentStatus !== 'paid') continue;
+          const its = itemsByOrder.get(o.id) ?? [];
+          let orderHasAllCosts = its.length > 0;
+          let orderCostSum = 0;
+          for (const it of its) {
+            if (it.hubPurchaseCostSnapshot == null) {
+              orderHasAllCosts = false;
+              break;
+            }
+            orderCostSum += Number(it.hubPurchaseCostSnapshot);
+          }
+          if (orderHasAllCosts) {
+            hasVerifiedCogs = true;
+            verifiedCogsTotal += orderCostSum;
+            paidHubSalesForCogs += Number(o.subtotalAmount || o.totalAmount || 0);
+          }
+        }
+
+        const pendingVerificationPaymentsTotal = orderRows
+          .filter((o) => {
+            const p = payByOrder.get(o.id);
+            return (
+              o.orderStatus !== 'cancelled' &&
+              p &&
+              (p.paymentStatus === 'pending_verification' || p.paymentStatus === 'unpaid')
+            );
+          })
+          .reduce((s, o) => s + o.totalAmount, 0);
+        const verifiedCustomerPaymentsTotal = orderRows
+          .filter((o) => payByOrder.get(o.id)?.paymentStatus === 'paid')
+          .reduce((s, o) => s + Number(payByOrder.get(o.id)?.amountPaid || o.totalAmount || 0), 0);
+        const refundedTotal = orderRows
+          .filter((o) => o.refundStatus === 'completed' || payByOrder.get(o.id)?.paymentStatus === 'refunded')
+          .reduce((s, o) => s + Number(o.refundAmount ?? o.totalAmount ?? 0), 0);
+
+        const orderIds = orderRows.map((o) => o.id);
+        const affCommRows =
+          orderIds.length > 0
+            ? await db
+                .select({
+                  commissionAmount: commissionRecords.commissionAmount,
+                  status: commissionRecords.status,
+                })
+                .from(commissionRecords)
+                .where(inArray(commissionRecords.sourceOrderId, orderIds))
+            : [];
+        const affiliateCommissionsCoveredByHqTotal = affCommRows
+          .filter((c) => !['cancelled', 'rejected', 'reversed'].includes(c.status))
+          .reduce((s, c) => s + Number(c.commissionAmount ?? 0), 0);
+
+        const baseSummary = computeHubOperationalReport({
           posSalesTotal,
           resellerStockSalesTotal: posResellerStockSales + poResellerStockSales,
           onlineAndPickupSalesTotal,
           stockPurchaseTotal,
           operationalCostTotal,
           shippingCostTotal,
-          verifiedCogsTotal: null, // Never fabricate HPP when exact FIFO COGS ledger is not recorded
+          verifiedCogsTotal: hasVerifiedCogs ? verifiedCogsTotal : null,
           approvedCommissionTotal,
         });
 
+        const realGrossMarginAmount = hasVerifiedCogs
+          ? paidHubSalesForCogs - verifiedCogsTotal
+          : null;
+        const grossMarginPercent =
+          hasVerifiedCogs && paidHubSalesForCogs > 0 && realGrossMarginAmount !== null
+            ? Math.round((realGrossMarginAmount / paidHubSalesForCogs) * 10000) / 100
+            : null;
+
         return res.json({
           ok: true,
-          summary,
+          summary: {
+            ...baseSummary,
+            grossProfitAmount: realGrossMarginAmount ?? 0,
+            verifiedCogsTotal: hasVerifiedCogs ? verifiedCogsTotal : null,
+            paidHubSalesWithCogsTotal: hasVerifiedCogs ? paidHubSalesForCogs : null,
+            grossMarginAmount: realGrossMarginAmount,
+            grossMarginPercent,
+            pendingVerificationPaymentsTotal,
+            verifiedCustomerPaymentsTotal,
+            refundedTotal,
+            hqProcurementPaidTotal: procRows
+              .filter((pr) => pr.paymentStatus === 'PAID' || pr.paymentStatus === 'PAYMENT_VERIFIED')
+              .reduce((s, pr) => s + Number(pr.totalAmount ?? 0), 0),
+            affiliateCommissionsCoveredByHqTotal,
+            affiliateCommissionDeductedFromHubTotal: 0,
+          },
           operationalCosts: costRows,
         });
       } catch (err) {
@@ -4673,4 +5075,1104 @@ export function registerDgoinksHubRoutes(app: Express) {
       return res.json({ ok: true, message: 'Status kehadiran peserta diperbarui.' });
     }
   );
+
+  // ===========================================================================
+  // 8. Hub Payment Profile, Order Payment Verification, Refunds, Returns & Webhook
+  // ===========================================================================
+  app.get('/api/hub/payment-profile', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const pp = user.partnerProfile;
+    if (!pp || pp.partnerTier !== 'dgoinks_hub') {
+      return res.status(403).json({
+        ok: false,
+        message: 'Hanya mitra DGOINKS Hub yang dapat mengakses profil rekening dan QRIS Hub.',
+      });
+    }
+
+    try {
+      const hp = await ensureHubProfileRecord(db, pp, user.id);
+      const historyRows = await db
+        .select()
+        .from(hubPaymentProfileHistory)
+        .where(eq(hubPaymentProfileHistory.hubPartnerId, pp.id))
+        .orderBy(desc(hubPaymentProfileHistory.createdAt))
+        .limit(30);
+
+      return res.json({
+        ok: true,
+        profile: buildHubPaymentProfileView(hp, { maskAccountNumber: false }),
+        history: historyRows,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memuat profil pembayaran Hub.',
+      });
+    }
+  });
+
+  app.put('/api/hub/payment-profile', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const user = req.authUser!;
+    const pp = user.partnerProfile;
+    if (!pp || pp.partnerTier !== 'dgoinks_hub') {
+      return res.status(403).json({
+        ok: false,
+        message: 'Hanya mitra DGOINKS Hub yang dapat mengatur rekening dan QRIS Hub.',
+      });
+    }
+
+    try {
+      const hp = await ensureHubProfileRecord(db, pp, user.id);
+      if (!['APPROVED', 'ACTIVE'].includes(hp.operationalStatus)) {
+        return res.status(403).json({
+          ok: false,
+          message: `Profil pembayaran tidak dapat diubah pada status Hub "${hp.operationalStatus}".`,
+        });
+      }
+
+      const validation = validateHubPaymentProfileInput({
+        paymentBankName: req.body?.paymentBankName ?? req.body?.bankName,
+        paymentAccountNumber: req.body?.paymentAccountNumber ?? req.body?.accountNumber,
+        paymentAccountHolder: req.body?.paymentAccountHolder ?? req.body?.accountHolder,
+        paymentQrisMerchantId: req.body?.paymentQrisMerchantId ?? req.body?.qrisMerchantId,
+        paymentQrisPayload: req.body?.paymentQrisPayload ?? req.body?.qrisPayload,
+        paymentQrisImageUrl: req.body?.paymentQrisImageUrl ?? req.body?.qrisImageUrl,
+        paymentMethods: req.body?.paymentMethods ?? req.body?.methods,
+        paymentIsPersonalAccount: req.body?.paymentIsPersonalAccount ?? req.body?.isPersonalAccount,
+      });
+
+      if (!validation.valid) {
+        return res.status(400).json({ ok: false, message: validation.message });
+      }
+
+      const prevSnap = extractHubPaymentSnapshot(hp);
+      const prevStatus = normalizeHubPaymentVerificationStatus(hp.paymentVerificationStatus);
+      const criticalChanged = detectCriticalPaymentProfileChange(hp, validation.normalized);
+      const nextStatus =
+        prevStatus === 'VERIFIED' && !criticalChanged
+          ? 'VERIFIED'
+          : 'PENDING_VERIFICATION';
+      const verificationReset = prevStatus === 'VERIFIED' && nextStatus === 'PENDING_VERIFICATION';
+      const nowIso = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(hubProfiles)
+          .set({
+            paymentBankName: validation.normalized.paymentBankName,
+            paymentAccountNumber: validation.normalized.paymentAccountNumber,
+            paymentAccountHolder: validation.normalized.paymentAccountHolder,
+            paymentQrisMerchantId: validation.normalized.paymentQrisMerchantId,
+            paymentQrisPayload: validation.normalized.paymentQrisPayload,
+            paymentQrisImageUrl: validation.normalized.paymentQrisImageUrl,
+            paymentMethodsJson: JSON.stringify(validation.normalized.paymentMethods),
+            paymentIsPersonalAccount: validation.normalized.paymentIsPersonalAccount,
+            paymentVerificationStatus: nextStatus,
+            paymentRejectedReason: nextStatus === 'PENDING_VERIFICATION' ? null : hp.paymentRejectedReason,
+            ...(verificationReset
+              ? {
+                  paymentVerifiedAt: null,
+                  paymentVerifiedByUserId: null,
+                  paymentPersonalAccountApprovedByUserId: null,
+                }
+              : {}),
+            paymentProfileUpdatedAt: nowIso,
+            updatedAt: nowIso,
+          })
+          .where(eq(hubProfiles.id, hp.id));
+
+        await recordHubPaymentProfileHistoryTx(tx, {
+          hubPartnerId: pp.id,
+          changedByUserId: user.id,
+          actorRole: user.roleCode,
+          actionType: prevStatus === 'UNCONFIGURED' ? 'created' : 'updated',
+          previousSnapshot: prevSnap,
+          newSnapshot: {
+            bankName: validation.normalized.paymentBankName,
+            accountNumber: validation.normalized.paymentAccountNumber,
+            accountHolder: validation.normalized.paymentAccountHolder,
+            qrisMerchantId: validation.normalized.paymentQrisMerchantId,
+            qrisPayload: validation.normalized.paymentQrisPayload,
+            qrisImageUrl: validation.normalized.paymentQrisImageUrl,
+            isPersonalAccount: validation.normalized.paymentIsPersonalAccount,
+            methods: validation.normalized.paymentMethods,
+          },
+          previousVerificationStatus: prevStatus,
+          nextVerificationStatus: nextStatus,
+          reason: verificationReset
+            ? 'Perubahan data rekening/QRIS mereset status verifikasi menjadi PENDING_VERIFICATION.'
+            : 'Pembaruan profil pembayaran Hub.',
+        });
+      });
+
+      const updatedRows = await db
+        .select()
+        .from(hubProfiles)
+        .where(eq(hubProfiles.id, hp.id))
+        .limit(1);
+
+      await writeAuditLog(db, user.id, 'hub_payment_profile_updated', 'hub_profiles', hp.id, {
+        hubPartnerId: pp.id,
+        previousStatus: prevStatus,
+        nextStatus,
+        verificationReset,
+      });
+
+      if (nextStatus === 'PENDING_VERIFICATION') {
+        await emitAdminNotification(db, {
+          category: 'partner',
+          title: `Verifikasi Rekening / QRIS Hub (${pp.partnerCode})`,
+          message: `${pp.businessName} mengajukan verifikasi rekening/QRIS penerima pembayaran pelanggan.`,
+          severity: 'info',
+          targetEntity: 'hub_profiles',
+          targetId: pp.id,
+          createdByUserId: user.id,
+        });
+      }
+
+      return res.json({
+        ok: true,
+        verificationReset,
+        profile: buildHubPaymentProfileView(updatedRows[0], { maskAccountNumber: false }),
+        message: verificationReset
+          ? 'Perubahan data rekening/QRIS tersimpan. Status verifikasi direset ke Menunggu Verifikasi Admin.'
+          : nextStatus === 'PENDING_VERIFICATION'
+            ? 'Profil rekening & QRIS Hub tersimpan dan menunggu verifikasi Administrator.'
+            : 'Pengaturan metode pembayaran Hub diperbarui.',
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal menyimpan profil pembayaran Hub.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/hub/orders/:id/verify-payment',
+    requireApprovedActiveHub(['incoming_orders', 'delivery_orders']),
+    async (req: HubAuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const ctx = req.hubCtx!;
+      const orderId = String(req.params.id ?? '').trim();
+      const decision = String(req.body?.decision ?? 'verify').trim().toLowerCase();
+      const reasonInput = String(req.body?.reason ?? req.body?.notes ?? '').trim();
+
+      if (decision !== 'verify' && decision !== 'reject') {
+        return res.status(400).json({ ok: false, message: 'Keputusan verifikasi harus "verify" atau "reject".' });
+      }
+      if (decision === 'reject' && reasonInput.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Alasan penolakan bukti pembayaran minimal 3 karakter wajib diisi.',
+        });
+      }
+
+      try {
+        const [orderRows, payRows] = await Promise.all([
+          db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+          db.select().from(payments).where(eq(payments.orderId, orderId)).limit(1),
+        ]);
+
+        if (orderRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Pesanan tidak ditemukan.' });
+        }
+        const order = orderRows[0];
+        if (order.fulfillmentPartnerId !== ctx.hubPartnerId && order.warehouseId !== ctx.hubWarehouseId) {
+          return res.status(403).json({
+            ok: false,
+            message: 'Anda tidak berwenang memverifikasi pembayaran pesanan milik DGOINKS Hub lain.',
+          });
+        }
+        if (order.orderStatus === 'cancelled' || order.orderStatus === 'returned') {
+          return res.status(400).json({
+            ok: false,
+            message: 'Pesanan yang sudah dibatalkan/diretur tidak dapat diverifikasi pembayarannya.',
+          });
+        }
+
+        const pay = payRows[0];
+        if (!pay) {
+          return res.status(404).json({ ok: false, message: 'Catatan pembayaran pesanan tidak ditemukan.' });
+        }
+
+        const nowIso = new Date().toISOString();
+
+        if (decision === 'verify') {
+          await db.transaction(async (tx) => {
+            await tx
+              .update(payments)
+              .set({
+                paymentStatus: 'paid',
+                amountPaid: order.totalAmount,
+                paidAt: pay.paidAt || nowIso,
+                recipientType: 'dgoinks_hub',
+                recipientPartnerId: ctx.hubPartnerId,
+                verifiedByUserId: ctx.userId,
+                verifiedAt: nowIso,
+                rejectedByUserId: null,
+                rejectedReason: null,
+              })
+              .where(eq(payments.id, pay.id));
+
+            if (['pending', 'awaiting_payment', 'pending_payment', 'payment_pending_verification'].includes(order.orderStatus)) {
+              await tx
+                .update(orders)
+                .set({
+                  orderStatus: 'paid',
+                  updatedAt: nowIso,
+                })
+                .where(eq(orders.id, order.id));
+
+              await tx.insert(orderStatusHistory).values({
+                id: crypto.randomUUID(),
+                orderId: order.id,
+                fromStatus: order.orderStatus,
+                toStatus: 'paid',
+                changedByUserId: ctx.userId,
+                reason: reasonInput || `Pembayaran ke rekening/QRIS ${ctx.hubName} diverifikasi Lunas.`,
+              });
+            }
+
+            await tx.insert(financialAuditLogs).values({
+              id: crypto.randomUUID(),
+              actorUserId: ctx.userId,
+              actorRole: 'hub_operator',
+              eventType: 'hub_customer_payment_verified',
+              action: 'verify_paid',
+              targetTable: 'payments',
+              targetId: pay.id,
+              amount: order.totalAmount,
+              currency: order.currency,
+              detailsJson: JSON.stringify({
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                hubPartnerId: ctx.hubPartnerId,
+                paymentReference: pay.paymentReference,
+              }),
+            });
+          });
+
+          const commRes = await evaluateAndRecordOrderCommissions(db, order.id, ctx.userId).catch(() => ({
+            createdCount: 0,
+          }));
+
+          if (order.buyerUserId) {
+            await createAndQueueBusinessNotification(db, {
+              recipientUserId: order.buyerUserId,
+              category: 'payment',
+              messageGroup: 'transactional',
+              notificationType: 'payment_verified',
+              title: `Pembayaran Pesanan ${order.orderNumber} Diterima Hub`,
+              message: `${ctx.hubName} telah memverifikasi pembayaran Anda senilai Rp ${order.totalAmount.toLocaleString('id-ID')}. Pesanan segera diproses.`,
+              relatedEntityType: 'orders',
+              relatedRecordId: order.id,
+              priority: 'high',
+              idempotencyKey: `hub_pay_verified:${order.id}`,
+            });
+          }
+
+          await writeAuditLog(db, ctx.userId, 'hub_order_payment_verified', 'orders', order.id, {
+            orderNumber: order.orderNumber,
+            amountPaid: order.totalAmount,
+            commissionsCreated: commRes.createdCount,
+          });
+
+          return res.json({
+            ok: true,
+            paymentStatus: 'paid',
+            commissionsCreated: commRes.createdCount,
+            message: `Pembayaran pesanan ${order.orderNumber} berhasil diverifikasi LUNAS oleh ${ctx.hubName}.`,
+          });
+        }
+
+        // Reject decision
+        await db.transaction(async (tx) => {
+          await tx
+            .update(payments)
+            .set({
+              paymentStatus: 'failed',
+              rejectedByUserId: ctx.userId,
+              rejectedReason: reasonInput,
+              verifiedByUserId: null,
+              verifiedAt: null,
+            })
+            .where(eq(payments.id, pay.id));
+
+          await tx
+            .update(orders)
+            .set({
+              orderStatus: 'pending_payment',
+              updatedAt: nowIso,
+            })
+            .where(eq(orders.id, order.id));
+
+          await tx.insert(orderStatusHistory).values({
+            id: crypto.randomUUID(),
+            orderId: order.id,
+            fromStatus: order.orderStatus,
+            toStatus: 'pending_payment',
+            changedByUserId: ctx.userId,
+            reason: `Bukti pembayaran ditolak oleh ${ctx.hubName}: ${reasonInput}`,
+          });
+
+          await tx.insert(financialAuditLogs).values({
+            id: crypto.randomUUID(),
+            actorUserId: ctx.userId,
+            actorRole: 'hub_operator',
+            eventType: 'hub_customer_payment_rejected',
+            action: 'reject_payment_proof',
+            targetTable: 'payments',
+            targetId: pay.id,
+            amount: order.totalAmount,
+            currency: order.currency,
+            detailsJson: JSON.stringify({
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              hubPartnerId: ctx.hubPartnerId,
+              reason: reasonInput,
+            }),
+          });
+        });
+
+        await cancelOrReverseOrderCommissions(
+          db,
+          order.id,
+          ctx.userId,
+          `Bukti pembayaran ditolak Hub: ${reasonInput}`
+        ).catch(() => undefined);
+
+        if (order.buyerUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'payment_rejected',
+            title: `Bukti Pembayaran ${order.orderNumber} Perlu Diunggah Ulang`,
+            message: `${ctx.hubName} menolak verifikasi bukti pembayaran Anda: ${reasonInput}. Silakan unggah ulang bukti transfer yang valid.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: order.id,
+            priority: 'high',
+            idempotencyKey: `hub_pay_rejected:${order.id}:${Date.now()}`,
+          });
+        }
+
+        await writeAuditLog(db, ctx.userId, 'hub_order_payment_rejected', 'orders', order.id, {
+          orderNumber: order.orderNumber,
+          reason: reasonInput,
+        });
+
+        return res.json({
+          ok: true,
+          paymentStatus: 'failed',
+          orderStatus: 'pending_payment',
+          message: `Bukti pembayaran ${order.orderNumber} ditolak dan pembeli diminta mengunggah ulang.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memverifikasi pembayaran pesanan.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hub/orders/:id/refund',
+    requireApprovedActiveHub(['incoming_orders', 'delivery_orders']),
+    async (req: HubAuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const ctx = req.hubCtx!;
+      const orderId = String(req.params.id ?? '').trim();
+      const refundReason = String(req.body?.refundReason ?? req.body?.reason ?? '').trim();
+      const refundMethod = String(req.body?.refundMethod ?? 'bank_transfer').trim();
+      const refundReference = String(req.body?.refundReference ?? '').trim();
+      const refundProofUrl =
+        typeof req.body?.refundProofUrl === 'string' && req.body.refundProofUrl.trim()
+          ? req.body.refundProofUrl.trim()
+          : null;
+
+      if (refundReason.length < 3) {
+        return res.status(400).json({ ok: false, message: 'Alasan refund minimal 3 karakter wajib diisi.' });
+      }
+      if (!refundReference && !refundProofUrl) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Nomor referensi atau tautan bukti transfer pengembalian dana wajib dilampirkan.',
+        });
+      }
+
+      try {
+        const [orderRows, payRows, itemRows] = await Promise.all([
+          db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+          db.select().from(payments).where(eq(payments.orderId, orderId)).limit(1),
+          db.select().from(orderItems).where(eq(orderItems.orderId, orderId)),
+        ]);
+        if (orderRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Pesanan tidak ditemukan.' });
+        }
+        const order = orderRows[0];
+        if (order.fulfillmentPartnerId !== ctx.hubPartnerId && order.warehouseId !== ctx.hubWarehouseId) {
+          return res.status(403).json({ ok: false, message: 'Anda tidak berwenang memproses refund Hub lain.' });
+        }
+        const pay = payRows[0];
+        if (!pay || (pay.paymentStatus !== 'paid' && pay.paymentStatus !== 'refunded')) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Refund hanya berlaku untuk pesanan yang pembayarannya sudah diterima Hub (PAID).',
+          });
+        }
+        if (order.refundStatus === 'completed' || pay.paymentStatus === 'refunded') {
+          return res.status(400).json({ ok: false, message: 'Refund pesanan ini sudah diselesaikan sebelumnya.' });
+        }
+
+        const requestedAmount =
+          req.body?.refundAmount != null ? Math.round(Number(req.body.refundAmount)) : order.totalAmount;
+        if (!Number.isFinite(requestedAmount) || requestedAmount <= 0 || requestedAmount > order.totalAmount) {
+          return res.status(400).json({
+            ok: false,
+            message: `Nominal refund harus berada di antara Rp 1 s.d. Rp ${order.totalAmount.toLocaleString('id-ID')}.`,
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        const nextOrderStatus = order.orderStatus === 'returned' ? 'returned' : 'cancelled';
+        const wasReserved = isStockReservedStatus(order.orderStatus as OrderStatus);
+
+        await db.transaction(async (tx) => {
+          await tx
+            .update(orders)
+            .set({
+              orderStatus: nextOrderStatus,
+              fulfillmentStatus: nextOrderStatus,
+              refundStatus: 'completed',
+              refundedAt: nowIso,
+              refundAmount: requestedAmount,
+              refundMethod,
+              refundReference: refundReference || null,
+              refundProofUrl,
+              refundReason,
+              refundInitiatedByUserId: order.refundInitiatedByUserId ?? ctx.userId,
+              refundCompletedByUserId: ctx.userId,
+              updatedAt: nowIso,
+            })
+            .where(eq(orders.id, order.id));
+
+          await tx
+            .update(payments)
+            .set({
+              paymentStatus: 'refunded',
+            })
+            .where(eq(payments.id, pay.id));
+
+          await tx
+            .update(hubPosTransactions)
+            .set({
+              status: 'refunded',
+            })
+            .where(eq(hubPosTransactions.orderId, order.id));
+
+          await tx
+            .update(hubPickupRecords)
+            .set({ status: 'CANCELLED', updatedAt: nowIso })
+            .where(eq(hubPickupRecords.orderId, order.id));
+
+          if (wasReserved) {
+            await releaseOrderStockReservationsTx(tx, {
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              fallbackWarehouseId: ctx.hubWarehouseId,
+              items: itemRows,
+              actorUserId: ctx.userId,
+              reason: `Refund pesanan ${order.orderNumber}: ${refundReason}`,
+            });
+          }
+
+          await tx.insert(orderStatusHistory).values({
+            id: crypto.randomUUID(),
+            orderId: order.id,
+            fromStatus: order.orderStatus,
+            toStatus: nextOrderStatus,
+            changedByUserId: ctx.userId,
+            reason: `Refund langsung dari Hub (${refundMethod} · ${refundReference || 'bukti terlampir'}): ${refundReason}`,
+          });
+
+          await tx.insert(financialAuditLogs).values({
+            id: crypto.randomUUID(),
+            actorUserId: ctx.userId,
+            actorRole: 'hub_operator',
+            eventType: 'hub_customer_refund_completed',
+            action: 'refund_completed',
+            targetTable: 'orders',
+            targetId: order.id,
+            amount: requestedAmount,
+            currency: order.currency,
+            detailsJson: JSON.stringify({
+              orderNumber: order.orderNumber,
+              hubPartnerId: ctx.hubPartnerId,
+              refundMethod,
+              refundReference,
+              refundReason,
+            }),
+          });
+        });
+
+        await cancelOrReverseOrderCommissions(
+          db,
+          order.id,
+          ctx.userId,
+          `Pesanan ${order.orderNumber} di-refund oleh Hub: ${refundReason}`
+        ).catch(() => undefined);
+
+        if (order.buyerUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'payment',
+            messageGroup: 'transactional',
+            notificationType: 'refund_completed',
+            title: `Pengembalian Dana ${order.orderNumber} Selesai`,
+            message: `${ctx.hubName} telah mengirimkan pengembalian dana sebesar Rp ${requestedAmount.toLocaleString('id-ID')} (${refundReference || refundMethod}).`,
+            relatedEntityType: 'orders',
+            relatedRecordId: order.id,
+            priority: 'high',
+            idempotencyKey: `hub_refund_done:${order.id}`,
+          });
+        }
+
+        await writeAuditLog(db, ctx.userId, 'hub_order_refund_completed', 'orders', order.id, {
+          orderNumber: order.orderNumber,
+          refundAmount: requestedAmount,
+          refundMethod,
+          refundReference,
+        });
+
+        return res.json({
+          ok: true,
+          refundStatus: 'completed',
+          paymentStatus: 'refunded',
+          refundAmount: requestedAmount,
+          message: `Refund Rp ${requestedAmount.toLocaleString('id-ID')} untuk pesanan ${order.orderNumber} dicatat selesai & komisi affiliate dibatalkan.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memproses pengembalian dana Hub.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/hub/returns',
+    requireApprovedActiveHub(['incoming_orders', 'delivery_orders']),
+    async (req: HubAuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const ctx = req.hubCtx!;
+      try {
+        const retRows = await db
+          .select({
+            id: returns.id,
+            returnNumber: returns.returnNumber,
+            orderId: returns.orderId,
+            warehouseId: returns.warehouseId,
+            status: returns.status,
+            reason: returns.reason,
+            inspectionNotes: returns.inspectionNotes,
+            refundPrepStatus: returns.refundPrepStatus,
+            createdAt: returns.createdAt,
+            updatedAt: returns.updatedAt,
+            orderNumber: orders.orderNumber,
+            orderTotalAmount: orders.totalAmount,
+            fulfillmentPartnerId: orders.fulfillmentPartnerId,
+            refundStatus: orders.refundStatus,
+            refundAmount: orders.refundAmount,
+          })
+          .from(returns)
+          .innerJoin(orders, eq(returns.orderId, orders.id))
+          .where(
+            or(
+              eq(returns.warehouseId, ctx.hubWarehouseId),
+              eq(orders.fulfillmentPartnerId, ctx.hubPartnerId)
+            )
+          )
+          .orderBy(desc(returns.createdAt));
+
+        const retIds = retRows.map((r) => r.id);
+        const itemRows =
+          retIds.length > 0
+            ? await db.select().from(returnItems).where(inArray(returnItems.returnId, retIds))
+            : [];
+
+        const itemsByRet = new Map<string, typeof itemRows>();
+        for (const it of itemRows) {
+          const list = itemsByRet.get(it.returnId) ?? [];
+          list.push(it);
+          itemsByRet.set(it.returnId, list);
+        }
+
+        return res.json({
+          ok: true,
+          items: retRows.map((r) => ({
+            ...r,
+            items: itemsByRet.get(r.id) ?? [],
+          })),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          items: [],
+          message: err instanceof Error ? err.message : 'Gagal memuat daftar retur Hub.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hub/returns/:id/process',
+    requireApprovedActiveHub(['incoming_orders', 'delivery_orders']),
+    async (req: HubAuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const ctx = req.hubCtx!;
+      const returnId = String(req.params.id ?? '').trim();
+      const decision = String(req.body?.decision ?? 'approve_restock').trim();
+      const inspectionNotes = req.body?.inspectionNotes
+        ? String(req.body.inspectionNotes).trim()
+        : null;
+      const itemAdjustments = Array.isArray(req.body?.items) ? req.body.items : [];
+
+      if (!['approve_restock', 'approve_damaged', 'reject', 'complete_refund'].includes(decision)) {
+        return res.status(400).json({ ok: false, message: 'Keputusan pemrosesan retur Hub tidak valid.' });
+      }
+
+      try {
+        const retRows = await db.select().from(returns).where(eq(returns.id, returnId)).limit(1);
+        if (retRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Permintaan retur tidak ditemukan.' });
+        }
+        const ret = retRows[0];
+
+        const [orderRows, retItemRows] = await Promise.all([
+          db.select().from(orders).where(eq(orders.id, ret.orderId)).limit(1),
+          db.select().from(returnItems).where(eq(returnItems.returnId, ret.id)),
+        ]);
+        const order = orderRows[0];
+        if (
+          !order ||
+          (ret.warehouseId !== ctx.hubWarehouseId && order.fulfillmentPartnerId !== ctx.hubPartnerId)
+        ) {
+          return res.status(403).json({
+            ok: false,
+            message: 'Anda tidak berwenang memproses retur milik Hub lain.',
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+
+        if (decision === 'reject') {
+          await db
+            .update(returns)
+            .set({
+              status: 'rejected',
+              inspectionNotes,
+              inspectedByUserId: ctx.userId,
+              updatedAt: nowIso,
+            })
+            .where(eq(returns.id, ret.id));
+          await writeAuditLog(db, ctx.userId, 'hub_return_rejected', 'returns', ret.id, {
+            returnNumber: ret.returnNumber,
+            inspectionNotes,
+          });
+          return res.json({ ok: true, status: 'rejected', message: `Retur ${ret.returnNumber} ditolak.` });
+        }
+
+        const adjMap = new Map<string, { restock: number; damaged: number }>();
+        for (const row of itemAdjustments) {
+          const itemId = String(row?.itemId ?? '').trim();
+          if (itemId) {
+            adjMap.set(itemId, {
+              restock: Math.max(0, Math.floor(Number(row?.quantityApprovedRestock ?? 0))),
+              damaged: Math.max(0, Math.floor(Number(row?.quantityDamaged ?? 0))),
+            });
+          }
+        }
+
+        await db.transaction(async (tx) => {
+          for (const item of retItemRows) {
+            const explicit = adjMap.get(item.id);
+            const restockQty = explicit
+              ? explicit.restock
+              : decision === 'approve_damaged'
+                ? 0
+                : item.quantityRequested;
+            const damagedQty = explicit
+              ? explicit.damaged
+              : decision === 'approve_damaged'
+                ? item.quantityRequested
+                : 0;
+
+            await tx
+              .update(returnItems)
+              .set({
+                quantityApprovedRestock: restockQty,
+                quantityDamaged: damagedQty,
+                conditionStatus: damagedQty > 0 && restockQty === 0 ? 'damaged' : 'inspected',
+              })
+              .where(eq(returnItems.id, item.id));
+
+            if (restockQty > 0) {
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ctx.hubWarehouseId,
+                availableDelta: restockQty,
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ctx.hubWarehouseId,
+                movementType: 'return_restock',
+                quantityDelta: restockQty,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'return',
+                referenceId: ret.id,
+                stockOwnerType: 'hub',
+                stockOwnerPartnerId: ctx.hubPartnerId,
+                reason: `Restock barang retur baik (${ret.returnNumber})`,
+                actorUserId: ctx.userId,
+              });
+            }
+
+            if (damagedQty > 0) {
+              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ctx.hubWarehouseId,
+                damagedDelta: damagedQty,
+              });
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: ctx.hubWarehouseId,
+                movementType: 'damage_writeoff',
+                quantityDelta: 0,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'return',
+                referenceId: ret.id,
+                stockOwnerType: 'hub',
+                stockOwnerPartnerId: ctx.hubPartnerId,
+                reason: `Karantina barang retur rusak (${ret.returnNumber}): ${damagedQty} unit`,
+                actorUserId: ctx.userId,
+              });
+            }
+          }
+
+          const finalRetStatus =
+            decision === 'complete_refund'
+              ? 'completed'
+              : decision === 'approve_damaged'
+                ? 'approved_damaged'
+                : 'approved_restock';
+
+          await tx
+            .update(returns)
+            .set({
+              status: finalRetStatus,
+              inspectionNotes,
+              inspectedByUserId: ctx.userId,
+              refundPrepStatus: decision === 'complete_refund' ? 'completed' : 'ready_for_manual_settlement',
+              updatedAt: nowIso,
+            })
+            .where(eq(returns.id, ret.id));
+
+          if (decision === 'complete_refund') {
+            const refundAmt =
+              req.body?.refundAmount != null
+                ? Math.min(order.totalAmount, Math.max(1, Math.round(Number(req.body.refundAmount))))
+                : order.totalAmount;
+            const refundRef = req.body?.refundReference
+              ? String(req.body.refundReference).trim()
+              : ret.returnNumber;
+            const refundMeth = req.body?.refundMethod
+              ? String(req.body.refundMethod).trim()
+              : 'bank_transfer';
+
+            await tx
+              .update(orders)
+              .set({
+                orderStatus: 'returned',
+                fulfillmentStatus: 'returned',
+                refundStatus: 'completed',
+                refundedAt: nowIso,
+                refundAmount: refundAmt,
+                refundMethod: refundMeth,
+                refundReference: refundRef,
+                refundReason: inspectionNotes || ret.reason,
+                refundCompletedByUserId: ctx.userId,
+                updatedAt: nowIso,
+              })
+              .where(eq(orders.id, order.id));
+
+            await tx
+              .update(payments)
+              .set({ paymentStatus: 'refunded' })
+              .where(eq(payments.orderId, order.id));
+
+            await tx.insert(financialAuditLogs).values({
+              id: crypto.randomUUID(),
+              actorUserId: ctx.userId,
+              actorRole: 'hub_operator',
+              eventType: 'hub_return_refund_completed',
+              action: 'return_refund_completed',
+              targetTable: 'returns',
+              targetId: ret.id,
+              amount: refundAmt,
+              currency: order.currency,
+              detailsJson: JSON.stringify({
+                returnNumber: ret.returnNumber,
+                orderNumber: order.orderNumber,
+                refundRef,
+                refundMeth,
+              }),
+            });
+          } else {
+            await tx
+              .update(orders)
+              .set({
+                orderStatus: 'returned',
+                fulfillmentStatus: 'returned',
+                updatedAt: nowIso,
+              })
+              .where(eq(orders.id, order.id));
+          }
+        });
+
+        await cancelOrReverseOrderCommissions(
+          db,
+          order.id,
+          ctx.userId,
+          `Retur ${ret.returnNumber} disetujui oleh Hub ${ctx.hubName}`
+        ).catch(() => undefined);
+
+        await writeAuditLog(db, ctx.userId, 'hub_return_processed', 'returns', ret.id, {
+          returnNumber: ret.returnNumber,
+          decision,
+        });
+
+        return res.json({
+          ok: true,
+          message: `Retur ${ret.returnNumber} berhasil diproses (${decision}).`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memproses retur Hub.',
+        });
+      }
+    }
+  );
+
+  // Payment Gateway Webhook for Direct Hub Payments (HMAC-SHA256 verified against PAYMENT_WEBHOOK_SECRET)
+  app.post('/api/payments/hub-webhook', async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) {
+      return res.status(503).json({ ok: false, configured: false, message: 'Database unavailable.' });
+    }
+
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET?.trim() ?? '';
+    if (!secret) {
+      return res.status(503).json({
+        ok: false,
+        configured: false,
+        message: 'PAYMENT_WEBHOOK_SECRET belum dikonfigurasi di server.',
+      });
+    }
+
+    const rawBodyBuf = (req as AuthedRequest & { rawBody?: Buffer }).rawBody;
+    const rawBodyText = rawBodyBuf ? rawBodyBuf.toString('utf8') : JSON.stringify(req.body ?? {});
+    const signatureHeader = String(
+      req.headers['x-dgoinks-signature'] ?? req.headers['x-hub-webhook-signature'] ?? ''
+    ).trim();
+
+    const sigEval = evaluateWebhookSignature({
+      secret,
+      rawBody: rawBodyText,
+      signatureHeader,
+    });
+    if (!sigEval.configured) {
+      return res.status(503).json({ ok: false, configured: false, message: sigEval.reason });
+    }
+    if (!sigEval.valid) {
+      return res.status(401).json({ ok: false, message: sigEval.reason ?? 'Invalid webhook signature.' });
+    }
+
+    const payload = req.body ?? {};
+    const orderNumber = payload.orderNumber ? String(payload.orderNumber).trim().toUpperCase() : null;
+    const orderId = payload.orderId ? String(payload.orderId).trim() : null;
+    const externalTransactionId = payload.externalTransactionId
+      ? String(payload.externalTransactionId).trim()
+      : null;
+    const idempotencyKey = payload.idempotencyKey
+      ? String(payload.idempotencyKey).trim()
+      : externalTransactionId;
+    const providerKey = payload.providerKey ? String(payload.providerKey).trim() : 'hub_gateway';
+    const webhookStatus = String(payload.status ?? 'PAID').trim().toUpperCase();
+    const webhookAmount = Math.round(Number(payload.amount ?? payload.amountPaid ?? 0));
+    const hubPartnerId = payload.hubPartnerId ? String(payload.hubPartnerId).trim() : null;
+    const merchantId = payload.merchantId ? String(payload.merchantId).trim() : null;
+
+    if (!orderNumber && !orderId) {
+      return res.status(400).json({ ok: false, message: 'orderNumber or orderId is required.' });
+    }
+
+    try {
+      const orderRows = orderId
+        ? await db.select().from(orders).where(eq(orders.id, orderId)).limit(1)
+        : await db.select().from(orders).where(sql`upper(${orders.orderNumber}) = ${orderNumber}`).limit(1);
+
+      if (orderRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Order not found.' });
+      }
+      const order = orderRows[0];
+
+      const [payRows, hubRows] = await Promise.all([
+        db.select().from(payments).where(eq(payments.orderId, order.id)).limit(1),
+        order.fulfillmentPartnerId
+          ? db
+              .select()
+              .from(hubProfiles)
+              .where(eq(hubProfiles.partnerProfileId, order.fulfillmentPartnerId))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
+
+      const pay = payRows[0];
+      const hp = hubRows[0];
+      if (!pay) {
+        return res.status(404).json({ ok: false, message: 'Payment record not found.' });
+      }
+
+      if (
+        (idempotencyKey && pay.idempotencyKey === idempotencyKey) ||
+        (externalTransactionId && pay.externalTransactionId === externalTransactionId)
+      ) {
+        return res.json({
+          ok: true,
+          idempotentReplay: true,
+          paymentStatus: pay.paymentStatus,
+          message: 'Webhook event already processed.',
+        });
+      }
+
+      if (hubPartnerId && order.fulfillmentPartnerId !== hubPartnerId) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Webhook hubPartnerId does not match the serving Hub for this order.',
+        });
+      }
+      if (merchantId && hp?.paymentQrisMerchantId && hp.paymentQrisMerchantId !== merchantId) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Webhook merchantId does not match the verified QRIS merchant ID of the serving Hub.',
+        });
+      }
+
+      if (['PAID', 'SETTLED', 'SUCCESS'].includes(webhookStatus)) {
+        if (!Number.isFinite(webhookAmount) || webhookAmount !== order.totalAmount) {
+          return res.status(400).json({
+            ok: false,
+            message: `Nominal webhook (${webhookAmount}) tidak sesuai dengan total tagihan (${order.totalAmount}).`,
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        await db.transaction(async (tx) => {
+          await tx
+            .update(payments)
+            .set({
+              paymentStatus: 'paid',
+              amountPaid: webhookAmount,
+              paidAt: nowIso,
+              paymentReference: externalTransactionId || pay.paymentReference,
+              externalTransactionId,
+              idempotencyKey,
+              providerKey,
+              providerPayloadJson: rawBodyText.slice(0, 2000),
+              verifiedAt: nowIso,
+            })
+            .where(eq(payments.id, pay.id));
+
+          if (['pending', 'awaiting_payment', 'pending_payment', 'payment_pending_verification'].includes(order.orderStatus)) {
+            await tx
+              .update(orders)
+              .set({ orderStatus: 'paid', updatedAt: nowIso })
+              .where(eq(orders.id, order.id));
+            await tx.insert(orderStatusHistory).values({
+              id: crypto.randomUUID(),
+              orderId: order.id,
+              fromStatus: order.orderStatus,
+              toStatus: 'paid',
+              changedByUserId: null,
+              reason: `Webhook pembayaran ${providerKey} terverifikasi (${externalTransactionId || 'auto'}).`,
+            });
+          }
+
+          await tx.insert(financialAuditLogs).values({
+            id: crypto.randomUUID(),
+            actorUserId: null,
+            actorRole: 'payment_webhook',
+            eventType: 'hub_webhook_payment_paid',
+            action: 'webhook_paid',
+            targetTable: 'payments',
+            targetId: pay.id,
+            amount: webhookAmount,
+            currency: order.currency,
+            detailsJson: JSON.stringify({
+              orderNumber: order.orderNumber,
+              hubPartnerId: order.fulfillmentPartnerId,
+              externalTransactionId,
+              providerKey,
+            }),
+          });
+        });
+
+        const commRes = await evaluateAndRecordOrderCommissions(db, order.id, null).catch(() => ({
+          createdCount: 0,
+        }));
+
+        return res.json({
+          ok: true,
+          paymentStatus: 'paid',
+          commissionsCreated: commRes.createdCount,
+          message: `Pembayaran pesanan ${order.orderNumber} ke Hub terverifikasi otomatis via webhook.`,
+        });
+      }
+
+      if (['FAILED', 'EXPIRED'].includes(webhookStatus)) {
+        await db
+          .update(payments)
+          .set({
+            paymentStatus: 'failed',
+            externalTransactionId,
+            idempotencyKey,
+            providerKey,
+            rejectedReason: `Gateway webhook status: ${webhookStatus}`,
+          })
+          .where(eq(payments.id, pay.id));
+        return res.json({ ok: true, paymentStatus: 'failed', message: `Webhook recorded status ${webhookStatus}.` });
+      }
+
+      return res.json({ ok: true, ignoredStatus: webhookStatus, message: 'Webhook received.' });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to process Hub payment webhook.',
+      });
+    }
+  });
 }

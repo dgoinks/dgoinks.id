@@ -19,18 +19,35 @@ import { StatusBadge } from '../../ui/StatusBadge';
 export function HubIncomingOrdersPanel({ onRefreshDashboard }: { onRefreshDashboard: () => Promise<void> }) {
   const [orders, setOrders] = useState<any[]>([]);
   const [resellerPos, setResellerPos] = useState<any[]>([]);
+  const [hubReturns, setHubReturns] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [courierDraft, setCourierDraft] = useState<Record<string, string>>({});
   const [resiDraft, setResiDraft] = useState<Record<string, string>>({});
+  const [rejectOrderId, setRejectOrderId] = useState<string | null>(null);
+  const [rejectReasonInput, setRejectReasonInput] = useState('');
+  const [refundOrderId, setRefundOrderId] = useState<string | null>(null);
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [refundMethodInput, setRefundMethodInput] = useState('bank_transfer');
+  const [refundRefInput, setRefundRefInput] = useState('');
+  const [refundReasonInput, setRefundReasonInput] = useState('');
+  const [returnNoteDraft, setReturnNoteDraft] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch('/api/hub/orders', { credentials: 'same-origin' });
-      const json = await res.json();
+      const [ordRes, retRes] = await Promise.all([
+        apiFetch('/api/hub/orders', { credentials: 'same-origin' }),
+        apiFetch('/api/hub/returns', { credentials: 'same-origin' }).catch(() => null),
+      ]);
+      const json = await ordRes.json();
       setOrders(Array.isArray(json.items) ? json.items : []);
       setResellerPos(Array.isArray(json.resellerStockOrders) ? json.resellerStockOrders : []);
+      if (retRes && retRes.ok) {
+        const retJson = await retRes.json();
+        setHubReturns(Array.isArray(retJson.items) ? retJson.items : []);
+      }
     } finally {
       setLoading(false);
     }
@@ -39,6 +56,89 @@ export function HubIncomingOrdersPanel({ onRefreshDashboard }: { onRefreshDashbo
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handleVerifyPayment = async (orderId: string, decision: 'verify' | 'reject') => {
+    setFeedback(null);
+    setBusyId(`pay-${orderId}`);
+    try {
+      const res = await apiFetch(`/api/hub/orders/${encodeURIComponent(orderId)}/verify-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          decision,
+          reason: decision === 'reject' ? rejectReasonInput.trim() : undefined,
+        }),
+      });
+      const json = await res.json();
+      setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Verifikasi pembayaran diproses.' });
+      if (res.ok) {
+        setRejectOrderId(null);
+        setRejectReasonInput('');
+        await loadData();
+        await onRefreshDashboard();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleProcessRefund = async (orderId: string) => {
+    setFeedback(null);
+    setBusyId(`refund-${orderId}`);
+    try {
+      const res = await apiFetch(`/api/hub/orders/${encodeURIComponent(orderId)}/refund`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          refundAmount: Number(refundAmountInput),
+          refundMethod: refundMethodInput,
+          refundReference: refundRefInput.trim(),
+          refundReason: refundReasonInput.trim(),
+        }),
+      });
+      const json = await res.json();
+      setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Refund diproses.' });
+      if (res.ok) {
+        setRefundOrderId(null);
+        setRefundAmountInput('');
+        setRefundRefInput('');
+        setRefundReasonInput('');
+        await loadData();
+        await onRefreshDashboard();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleProcessReturn = async (
+    retId: string,
+    decision: 'approve_restock' | 'approve_damaged' | 'reject' | 'complete_refund'
+  ) => {
+    setFeedback(null);
+    setBusyId(`ret-${retId}`);
+    try {
+      const res = await apiFetch(`/api/hub/returns/${encodeURIComponent(retId)}/process`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          decision,
+          inspectionNotes: (returnNoteDraft[retId] ?? '').trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Retur diproses.' });
+      if (res.ok) {
+        await loadData();
+        await onRefreshDashboard();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleOrderStatus = async (orderId: string, status: string) => {
     setFeedback(null);
@@ -96,52 +196,299 @@ export function HubIncomingOrdersPanel({ onRefreshDashboard }: { onRefreshDashbo
 
       <Card padding="lg">
         <h3 className="font-display text-lg font-bold text-[#171A18]">
-          Pesanan Masuk Pelanggan & Reseller (Hub Scoped)
+          Pesanan Masuk, Verifikasi Pembayaran & Refund Hub
         </h3>
+        <p className="mt-0.5 text-xs text-[#68716B]">
+          Pembayaran pelanggan langsung masuk ke rekening/QRIS Hub ini. Periksa bukti bayar, tandai lunas untuk memicu pemrosesan & komisi affiliate Pusat, atau proses refund bila diperlukan.
+        </p>
         {loading ? (
           <p className="mt-4 text-xs text-[#68716B]">Memuat pesanan masuk Hub...</p>
         ) : orders.length === 0 ? (
           <p className="mt-4 text-xs text-[#68716B]">Belum ada pesanan masuk pada Hub ini.</p>
         ) : (
           <div className="mt-4 space-y-3 text-xs">
-            {orders.map((o) => (
-              <div key={o.id} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-2">
+            {orders.map((o) => {
+              const pay = o.payment;
+              const isPaid = pay?.paymentStatus === 'paid';
+              const isRefunded = o.refundStatus === 'completed' || pay?.paymentStatus === 'refunded';
+              const isCancelledOrReturned = o.orderStatus === 'cancelled' || o.orderStatus === 'returned';
+              const canVerifyPay = pay && !isPaid && !isRefunded && !isCancelledOrReturned;
+              const canRefund = isPaid && !isRefunded;
+
+              return (
+                <div key={o.id} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-[#171A18]">{o.orderNumber}</span> ·{' '}
+                      <span className="text-[#68716B]">{o.buyerName || o.guestName || 'Member DGOINKS'}</span>
+                      {o.affiliateCode ? (
+                        <span className="ml-2 rounded-[6px] border border-[#B9DBA0] bg-[#EAF6E5] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#174B3D]">
+                          AFF: {o.affiliateCode}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge
+                        tone={o.orderStatus === 'completed' ? 'success' : o.orderStatus === 'cancelled' ? 'error' : 'warning'}
+                        label={`${o.orderStatus} · Bayar: ${pay?.paymentStatus ?? 'unpaid'}`}
+                      />
+                      {isRefunded ? (
+                        <StatusBadge tone="error" label={`REFUND ${formatCurrencyAmount(o.refundAmount ?? o.totalAmount ?? 0, o.currency ?? 'IDR')}`} />
+                      ) : null}
+                      <span className="font-bold tabular-nums text-[#174B3D]">
+                        {formatCurrencyAmount(o.totalAmount ?? 0, o.currency ?? 'IDR')}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Buyer Payment Proof & Recipient Metadata */}
+                  {pay ? (
+                    <div className="rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5 text-[11px] space-y-1">
+                      <p className="text-[#5A695E]">
+                        Metode: <strong className="text-[#171A18]">{pay.paymentMethod}</strong>
+                        {pay.recipientBankName ? ` · Tujuan Hub: ${pay.recipientBankName} (${pay.recipientAccountNumber || '-'})` : ''}
+                        {pay.paymentReference ? ` · Ref Bukti: ${pay.paymentReference}` : ''}
+                      </p>
+                      {pay.proofNotes ? <p className="text-[#171A18]">Catatan Pembeli: {pay.proofNotes}</p> : null}
+                      {pay.proofImageUrl ? (
+                        <p>
+                          Foto Bukti:{' '}
+                          <a href={pay.proofImageUrl} target="_blank" rel="noreferrer" className="font-mono text-[#174B3D] underline break-all">
+                            {pay.proofImageUrl}
+                          </a>
+                        </p>
+                      ) : null}
+                      {pay.rejectedReason ? (
+                        <p className="font-medium text-[#9F303F]">Ditolak Sebelumnya: {pay.rejectedReason}</p>
+                      ) : null}
+                      {o.stockReservationExpiresAt && !isPaid && !isCancelledOrReturned ? (
+                        <p className="text-[#6B4A08]">
+                          Batas Reservasi Stok: <span className="font-mono">{o.stockReservationExpiresAt.slice(0, 16).replace('T', ' ')} UTC</span>
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* Verify / Reject Payment Proof Actions */}
+                  {canVerifyPay ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={busyId === `pay-${o.id}`}
+                        onClick={() => handleVerifyPayment(o.id, 'verify')}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Verifikasi Lunas (Hub)</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setRejectOrderId(rejectOrderId === o.id ? null : o.id);
+                          setRejectReasonInput('');
+                        }}
+                      >
+                        Tolak Bukti
+                      </Button>
+                      {rejectOrderId === o.id ? (
+                        <div className="flex w-full flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={rejectReasonInput}
+                            onChange={(e) => setRejectReasonInput(e.target.value)}
+                            placeholder="Alasan penolakan (min. 3 karakter)..."
+                            className="h-8 flex-1 min-w-[200px] rounded-[8px] border border-[#F4CCD1] bg-[#FFFFFF] px-2.5"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busyId === `pay-${o.id}` || rejectReasonInput.trim().length < 3}
+                            onClick={() => handleVerifyPayment(o.id, 'reject')}
+                          >
+                            Kirim Penolakan
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* Fulfillment Controls */}
+                  {o.orderStatus !== 'completed' && o.orderStatus !== 'cancelled' && o.orderStatus !== 'returned' ? (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Kurir (opsional)"
+                        value={courierDraft[o.id] ?? ''}
+                        onChange={(e) => setCourierDraft((p) => ({ ...p, [o.id]: e.target.value }))}
+                        className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                      <input
+                        type="text"
+                        placeholder="No. Resi (opsional)"
+                        value={resiDraft[o.id] ?? ''}
+                        onChange={(e) => setResiDraft((p) => ({ ...p, [o.id]: e.target.value }))}
+                        className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      />
+                      <Button type="button" variant="outline" size="sm" onClick={() => handleOrderStatus(o.id, 'packed')}>
+                        Dikemas
+                      </Button>
+                      <Button type="button" variant="primary" size="sm" onClick={() => handleOrderStatus(o.id, 'shipped')}>
+                        Kirim
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {/* Direct Hub Refund Trigger */}
+                  {canRefund ? (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (refundOrderId === o.id) {
+                            setRefundOrderId(null);
+                          } else {
+                            setRefundOrderId(o.id);
+                            setRefundAmountInput(String(o.totalAmount ?? 0));
+                            setRefundRefInput('');
+                            setRefundReasonInput('');
+                          }
+                        }}
+                        className="text-[11px] font-semibold text-[#9F303F] hover:underline cursor-pointer"
+                      >
+                        {refundOrderId === o.id ? 'Tutup Form Refund Hub' : 'Proses Pengembalian Dana (Refund Hub)'}
+                      </button>
+
+                      {refundOrderId === o.id ? (
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2 rounded-[10px] border border-[#F4CCD1] bg-[#FFFFFF] p-3">
+                          <input
+                            type="number"
+                            min={1}
+                            max={o.totalAmount}
+                            value={refundAmountInput}
+                            onChange={(e) => setRefundAmountInput(e.target.value)}
+                            placeholder="Nominal Refund (IDR)"
+                            className="h-8 rounded-[8px] border border-[#E7EBE8] px-2.5 tabular-nums"
+                          />
+                          <select
+                            value={refundMethodInput}
+                            onChange={(e) => setRefundMethodInput(e.target.value)}
+                            className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                          >
+                            <option value="bank_transfer">Transfer Bank Hub</option>
+                            <option value="cash">Tunai di Hub</option>
+                            <option value="qris">QRIS / E-Wallet</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={refundRefInput}
+                            onChange={(e) => setRefundRefInput(e.target.value)}
+                            placeholder="No. Referensi Transfer Refund *"
+                            className="h-8 rounded-[8px] border border-[#E7EBE8] px-2.5"
+                          />
+                          <input
+                            type="text"
+                            value={refundReasonInput}
+                            onChange={(e) => setRefundReasonInput(e.target.value)}
+                            placeholder="Alasan Refund *"
+                            className="h-8 rounded-[8px] border border-[#E7EBE8] px-2.5"
+                          />
+                          <div className="sm:col-span-2 flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setRefundOrderId(null)}
+                            >
+                              Batal
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              disabled={busyId === `refund-${o.id}`}
+                              onClick={() => handleProcessRefund(o.id)}
+                            >
+                              Konfirmasi Refund Selesai
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      {/* Hub Returns & Quarantine Card */}
+      <Card padding="lg">
+        <h4 className="font-display text-base font-bold text-[#171A18]">
+          Retur Pelanggan & Karantina Barang Rusak (Hub Scoped)
+        </h4>
+        <p className="mt-0.5 text-xs text-[#68716B]">
+          Barang retur kondisi baik dikembalikan ke stok jual tersedia, sedangkan barang rusak masuk ke stok karantina (unsellable).
+        </p>
+        {hubReturns.length === 0 ? (
+          <p className="mt-3 text-xs text-[#68716B]">Belum ada pengajuan retur pelanggan pada DGOINKS Hub ini.</p>
+        ) : (
+          <div className="mt-3 space-y-3 text-xs">
+            {hubReturns.map((r) => (
+              <div key={r.id} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <span className="font-mono font-bold text-[#171A18]">{o.orderNumber}</span> ·{' '}
-                    <span className="text-[#68716B]">{o.guestName || 'Member DGOINKS'}</span>
+                    <span className="font-mono font-bold text-[#171A18]">{r.returnNumber}</span> ·{' '}
+                    <span className="font-mono text-[#174B3D]">{r.orderNumber}</span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <StatusBadge
-                      tone={o.orderStatus === 'completed' ? 'success' : o.orderStatus === 'cancelled' ? 'error' : 'warning'}
-                      label={`${o.orderStatus} · Bayar: ${o.payment?.paymentStatus ?? 'unpaid'}`}
-                    />
-                    <span className="font-bold tabular-nums text-[#174B3D]">
-                      {formatCurrencyAmount(o.totalAmount ?? 0, o.currency ?? 'IDR')}
-                    </span>
-                  </div>
+                  <StatusBadge
+                    tone={r.status === 'restocked' ? 'success' : r.status === 'rejected' ? 'error' : 'warning'}
+                    label={String(r.status).toUpperCase()}
+                  />
                 </div>
-                {o.orderStatus !== 'completed' && o.orderStatus !== 'cancelled' ? (
+                <p className="text-[#5A695E]">Alasan Pelanggan: {r.reason}</p>
+                {r.inspectionNotes ? (
+                  <p className="text-[#174B3D]">Catatan Inspeksi: {r.inspectionNotes}</p>
+                ) : null}
+                {r.status === 'requested' || r.status === 'approved' ? (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <input
                       type="text"
-                      placeholder="Kurir (opsional)"
-                      value={courierDraft[o.id] ?? ''}
-                      onChange={(e) => setCourierDraft((p) => ({ ...p, [o.id]: e.target.value }))}
-                      className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                      value={returnNoteDraft[r.id] ?? ''}
+                      onChange={(e) => setReturnNoteDraft((p) => ({ ...p, [r.id]: e.target.value }))}
+                      placeholder="Catatan inspeksi barang retur..."
+                      className="h-8 flex-1 min-w-[180px] rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
                     />
-                    <input
-                      type="text"
-                      placeholder="No. Resi (opsional)"
-                      value={resiDraft[o.id] ?? ''}
-                      onChange={(e) => setResiDraft((p) => ({ ...p, [o.id]: e.target.value }))}
-                      className="h-8 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
-                    />
-                    <Button type="button" variant="outline" size="sm" onClick={() => handleOrderStatus(o.id, 'packed')}>
-                      Dikemas
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={busyId === `ret-${r.id}`}
+                      onClick={() => handleProcessReturn(r.id, 'approve_restock')}
+                    >
+                      Lolos (Restock Baik)
                     </Button>
-                    <Button type="button" variant="primary" size="sm" onClick={() => handleOrderStatus(o.id, 'shipped')}>
-                      Kirim
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busyId === `ret-${r.id}`}
+                      onClick={() => handleProcessReturn(r.id, 'approve_damaged')}
+                    >
+                      Rusak (Karantina)
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busyId === `ret-${r.id}`}
+                      onClick={() => handleProcessReturn(r.id, 'reject')}
+                    >
+                      Tolak Retur
                     </Button>
                   </div>
                 ) : null}
@@ -567,10 +914,14 @@ export function HubPosPanel({
   const [cart, setCart] = useState<Array<{ productId: string; variantId: string | null; name: string; sku: string; qty: number; unitPrice: number }>>([]);
   const [paymentMethod, setPaymentMethod] = useState(cashPaymentEnabled ? 'cash' : 'qris_manual');
   const [cashReceived, setCashReceived] = useState('');
+  const [affiliateCode, setAffiliateCode] = useState('');
   const [notes, setNotes] = useState('');
+  const [hubPayProfile, setHubPayProfile] = useState<any | null>(null);
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const nonCashVerified = hubPayProfile?.verificationStatus === 'VERIFIED';
 
   useEffect(() => {
     if (!cashPaymentEnabled && paymentMethod === 'cash') {
@@ -579,9 +930,16 @@ export function HubPosPanel({
   }, [cashPaymentEnabled, paymentMethod]);
 
   const loadCatalog = useCallback(async () => {
-    const res = await apiFetch('/api/hub/catalog', { credentials: 'same-origin' });
-    const json = await res.json();
+    const [catRes, payRes] = await Promise.all([
+      apiFetch('/api/hub/catalog', { credentials: 'same-origin' }),
+      apiFetch('/api/hub/payment-profile', { credentials: 'same-origin' }).catch(() => null),
+    ]);
+    const json = await catRes.json();
     setCatalog(Array.isArray(json.items) ? json.items : []);
+    if (payRes && payRes.ok) {
+      const pJson = await payRes.json();
+      setHubPayProfile(pJson.profile ?? null);
+    }
   }, []);
 
   useEffect(() => {
@@ -673,6 +1031,7 @@ export function HubPosPanel({
           paymentMethod,
           cashAmountReceived: cashVal,
           cashReceivedAmount: cashVal,
+          affiliateCode: affiliateCode.trim() ? affiliateCode.trim().toUpperCase() : undefined,
           notes: notes.trim() || null,
           items: cart.map((c) => ({ productId: c.productId, variantId: c.variantId, quantity: c.qty, unitPrice: c.unitPrice })),
         }),
@@ -683,6 +1042,7 @@ export function HubPosPanel({
         setLastReceipt(json.transaction);
         setCart([]);
         setCashReceived('');
+        setAffiliateCode('');
         await loadCatalog();
         await onRefreshDashboard();
       }
@@ -866,8 +1226,12 @@ export function HubPosPanel({
                 className="mt-1 h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2"
               >
                 {cashPaymentEnabled ? <option value="cash">Tunai (Cash di Hub)</option> : null}
-                <option value="qris_manual">QRIS Resmi</option>
-                <option value="bank_transfer">Transfer Bank</option>
+                <option value="qris_manual" disabled={!nonCashVerified}>
+                  QRIS Resmi Hub {!nonCashVerified ? '(Belum Verifikasi)' : ''}
+                </option>
+                <option value="bank_transfer" disabled={!nonCashVerified}>
+                  Transfer Bank Hub {!nonCashVerified ? '(Belum Verifikasi)' : ''}
+                </option>
               </select>
             </div>
             {paymentMethod === 'cash' && cashPaymentEnabled ? (
@@ -886,13 +1250,28 @@ export function HubPosPanel({
             ) : null}
           </div>
 
-          <input
-            type="text"
-            placeholder="Catatan struk (opsional)..."
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            className="h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
-          />
+          {!nonCashVerified && paymentMethod !== 'cash' ? (
+            <div className="rounded-[8px] border border-[#E7CFA2] bg-[#FDF4D9] p-2 text-[11px] text-[#6B4A08]">
+              QRIS & Transfer Bank Hub memerlukan verifikasi rekening pada menu Profil Hub sebelum transaksi POS non-tunai diproses.
+            </div>
+          ) : null}
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input
+              type="text"
+              placeholder="Kode Affiliate Reseller (opsional)"
+              value={affiliateCode}
+              onChange={(e) => setAffiliateCode(e.target.value.toUpperCase())}
+              className="h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5 font-mono"
+            />
+            <input
+              type="text"
+              placeholder="Catatan struk (opsional)..."
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+            />
+          </div>
 
           <div className="flex items-center justify-between border-t border-[#E7EBE8] pt-3 text-sm font-bold tabular-nums">
             <span>Total Tagihan</span>
@@ -903,7 +1282,7 @@ export function HubPosPanel({
             type="button"
             variant="primary"
             className="w-full"
-            disabled={submitting || cart.length === 0}
+            disabled={submitting || cart.length === 0 || (paymentMethod !== 'cash' && !nonCashVerified)}
             onClick={handleCheckoutPos}
           >
             <Receipt className="h-4 w-4" aria-hidden="true" />
@@ -927,6 +1306,11 @@ export function HubPosPanel({
           <div className="mt-3 text-xs space-y-1 tabular-nums">
             <p>Hub: {lastReceipt.hubName} ({lastReceipt.hubCode})</p>
             <p>Pembeli: {lastReceipt.buyerName} {lastReceipt.buyerMemberId ? `(${lastReceipt.buyerMemberId})` : ''}</p>
+            {lastReceipt.affiliateCode ? (
+              <p className="text-[#28643B] font-semibold">
+                Atribusi Affiliate: <span className="font-mono">{lastReceipt.affiliateCode}</span> (Komisi Reseller ditanggung Pusat)
+              </p>
+            ) : null}
             <p>Total: <strong>{formatCurrencyAmount(lastReceipt.totalAmount, 'IDR')}</strong> · Bayar: {lastReceipt.paymentMethod}</p>
             {lastReceipt.changeAmount > 0 ? (
               <p>Kembalian: {formatCurrencyAmount(lastReceipt.changeAmount, 'IDR')}</p>
@@ -980,7 +1364,14 @@ export function HubTransactionsPanel() {
             <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
               {items.map((t) => (
                 <tr key={t.id}>
-                  <td className="px-3 py-2 font-mono font-bold text-[#171A18]">{t.referenceNumber}</td>
+                  <td className="px-3 py-2 font-mono font-bold text-[#171A18]">
+                    {t.referenceNumber}
+                    {t.affiliateCode ? (
+                      <span className="ml-1.5 rounded bg-[#EAF6E5] px-1.5 py-0.5 text-[10px] font-semibold text-[#174B3D]">
+                        {t.affiliateCode}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="px-3 py-2 text-[#68716B]">{t.category}</td>
                   <td className="px-3 py-2">{t.buyerName}</td>
                   <td className="px-3 py-2">{t.paymentMethod}</td>

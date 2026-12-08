@@ -7,6 +7,7 @@ import {
   hubGoodsReceiptItems,
   hubGoodsReceipts,
   hubOperationalCosts,
+  hubPaymentProfileHistory,
   hubPickupRecords,
   hubPosTransactions,
   hubProcurementItems,
@@ -21,6 +22,7 @@ import {
   partnerApplications,
   partnerApprovalHistory,
   partnerProfiles,
+  payments,
   products,
   productVariants,
   users,
@@ -39,11 +41,18 @@ import {
 } from '../shared/dgoinksHub';
 import { requireEnterprisePermission } from './enterpriseAdminRoutes';
 import {
+  buildHubPaymentProfileView,
+  extractHubPaymentSnapshot,
+  recordHubPaymentProfileHistoryTx,
+} from './hubHybridPaymentHelpers';
+import { normalizeHubPaymentVerificationStatus } from '../shared/hubHybridPayment';
+import {
   ensureHubWarehouse,
   getWarehouseOwnerMeta,
   upsertBalanceAndSyncLegacyStock,
 } from './inventoryHelpers';
 import { createAndQueueBusinessNotification } from './notificationEngine';
+import { writeFinancialAuditLog } from './prompt6FinanceRoutes';
 import { writeAuditLog, type AuthedRequest } from './stage2Routes';
 
 export function registerDgoinksHubAdminRoutes(app: Express) {
@@ -117,6 +126,22 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
       const partnerId = String(req.params.partnerId ?? '').trim();
 
       try {
+        const forbiddenPaymentFields = [
+          'paymentBankName',
+          'paymentAccountNumber',
+          'paymentAccountHolder',
+          'paymentQrisMerchantId',
+          'paymentQrisPayload',
+          'paymentQrisImageUrl',
+        ].filter((k) => req.body?.[k] !== undefined);
+        if (forbiddenPaymentFields.length > 0) {
+          return res.status(403).json({
+            ok: false,
+            message:
+              'Admin Pusat tidak diizinkan mengubah atau menimpa data rekening bank maupun QRIS milik DGOINKS Hub secara sepihak.',
+          });
+        }
+
         const bundle = await loadHubByPartnerId(db, partnerId);
         if (!bundle) {
           return res.status(404).json({ ok: false, message: 'DGOINKS Hub tidak ditemukan.' });
@@ -137,6 +162,7 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           costRows,
           hubOrderRows,
           auditRows,
+          payHistRows,
         ] = await Promise.all([
           db
             .select({
@@ -254,6 +280,7 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             .where(
               inArray(auditLogs.targetTable, [
                 'hub_profiles',
+                'hub_payment_profile_history',
                 'hub_procurement_orders',
                 'hub_goods_receipts',
                 'hub_stock_corrections',
@@ -262,6 +289,12 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             )
             .orderBy(desc(auditLogs.createdAt))
             .limit(40),
+          db
+            .select()
+            .from(hubPaymentProfileHistory)
+            .where(eq(hubPaymentProfileHistory.hubPartnerId, partner.id))
+            .orderBy(desc(hubPaymentProfileHistory.createdAt))
+            .limit(30),
         ]);
 
         const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
@@ -315,6 +348,8 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
             ...hubProfile,
             deliveryCoverageAreas,
           },
+          paymentProfile: buildHubPaymentProfileView(hubProfile, { maskAccountNumber: false }),
+          paymentProfileHistory: payHistRows,
           permissions: parseHubPermissions(hubProfile.permissionsJson),
           warehouse,
           inventory,
@@ -337,6 +372,224 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Gagal memuat detail operasional DGOINKS Hub.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 1b. Hub Payment Profile Verification (Admin Review Only - Never Overwrites Account)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/hubs/:partnerId/payment-profile',
+    requireEnterprisePermission('hubs', 'view'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const partnerId = String(req.params.partnerId ?? '').trim();
+      try {
+        const bundle = await loadHubByPartnerId(db, partnerId);
+        if (!bundle) {
+          return res.status(404).json({ ok: false, message: 'DGOINKS Hub tidak ditemukan.' });
+        }
+        const history = await db
+          .select()
+          .from(hubPaymentProfileHistory)
+          .where(eq(hubPaymentProfileHistory.hubPartnerId, bundle.partner.id))
+          .orderBy(desc(hubPaymentProfileHistory.createdAt))
+          .limit(30);
+
+        return res.json({
+          ok: true,
+          partner: {
+            id: bundle.partner.id,
+            partnerCode: bundle.partner.partnerCode,
+            businessName: bundle.partner.businessName,
+            verificationStatus: bundle.partner.verificationStatus,
+          },
+          paymentProfile: buildHubPaymentProfileView(bundle.hubProfile, { maskAccountNumber: false }),
+          history,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat profil pembayaran Hub.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/hubs/:partnerId/payment-profile/verify',
+    requireEnterprisePermission('hubs', 'manage'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const partnerId = String(req.params.partnerId ?? '').trim();
+      const rawDecision = String(req.body?.decision ?? '').trim().toUpperCase();
+      const decision = rawDecision === 'VERIFIED' ? 'VERIFIED' : rawDecision === 'REJECTED' ? 'REJECTED' : null;
+      const rejectedReason = String(req.body?.rejectedReason ?? req.body?.reason ?? '').trim();
+      const approvePersonalAccount = Boolean(req.body?.approvePersonalAccount);
+      const personalAccountPolicyNote =
+        String(req.body?.personalAccountPolicyNote ?? '').trim() || null;
+
+      if (!decision) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Keputusan verifikasi profil pembayaran Hub harus VERIFIED atau REJECTED.',
+        });
+      }
+      if (decision === 'REJECTED' && rejectedReason.length < 5) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Alasan penolakan minimal 5 karakter wajib diisi saat menolak profil pembayaran Hub.',
+        });
+      }
+
+      try {
+        const bundle = await loadHubByPartnerId(db, partnerId);
+        if (!bundle) {
+          return res.status(404).json({ ok: false, message: 'DGOINKS Hub tidak ditemukan.' });
+        }
+        const { partner, hubProfile } = bundle;
+
+        const hasBank = Boolean(
+          hubProfile.paymentBankName &&
+            hubProfile.paymentAccountNumber &&
+            hubProfile.paymentAccountHolder
+        );
+        const hasQris = Boolean(
+          hubProfile.paymentQrisMerchantId &&
+            (hubProfile.paymentQrisPayload || hubProfile.paymentQrisImageUrl)
+        );
+
+        if (decision === 'VERIFIED') {
+          if (!hasBank && !hasQris) {
+            return res.status(400).json({
+              ok: false,
+              message:
+                'DGOINKS Hub belum melengkapi data Rekening Bank atau QRIS sebelum diverifikasi.',
+            });
+          }
+          if (
+            hubProfile.paymentIsPersonalAccount &&
+            !approvePersonalAccount &&
+            !hubProfile.paymentPersonalAccountApprovedByUserId
+          ) {
+            return res.status(400).json({
+              ok: false,
+              message:
+                'Rekening ditandai sebagai rekening pribadi. Centang persetujuan pengecualian kebijakan rekening pribadi untuk menyetujui.',
+            });
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        const prevStatus = normalizeHubPaymentVerificationStatus(hubProfile.paymentVerificationStatus);
+        const prevSnapshot = extractHubPaymentSnapshot(hubProfile);
+        const nextPersonalApprovedBy =
+          decision === 'VERIFIED'
+            ? hubProfile.paymentIsPersonalAccount
+              ? actor.id
+              : null
+            : hubProfile.paymentPersonalAccountApprovedByUserId;
+
+        await db.transaction(async (tx) => {
+          await tx
+            .update(hubProfiles)
+            .set({
+              paymentVerificationStatus: decision,
+              paymentVerifiedByUserId: decision === 'VERIFIED' ? actor.id : null,
+              paymentVerifiedAt: decision === 'VERIFIED' ? nowIso : null,
+              paymentRejectedReason: decision === 'REJECTED' ? rejectedReason : null,
+              paymentPersonalAccountApprovedByUserId: nextPersonalApprovedBy,
+              paymentPersonalAccountPolicyNote:
+                personalAccountPolicyNote ?? hubProfile.paymentPersonalAccountPolicyNote,
+              updatedAt: nowIso,
+            })
+            .where(eq(hubProfiles.id, hubProfile.id));
+
+          await recordHubPaymentProfileHistoryTx(tx, {
+            hubPartnerId: partner.id,
+            changedByUserId: actor.id,
+            actorRole: actor.roleCode,
+            actionType: decision === 'VERIFIED' ? 'verified' : 'rejected',
+            previousSnapshot: prevSnapshot,
+            newSnapshot: prevSnapshot,
+            previousVerificationStatus: prevStatus,
+            nextVerificationStatus: decision,
+            reason:
+              decision === 'REJECTED'
+                ? rejectedReason
+                : personalAccountPolicyNote ?? 'Profil rekening & QRIS Hub diverifikasi sah',
+          });
+        });
+
+        await Promise.all([
+          writeAuditLog(
+            db,
+            actor.id,
+            decision === 'VERIFIED' ? 'hub_payment_profile_verified' : 'hub_payment_profile_rejected',
+            'hub_profiles',
+            hubProfile.id,
+            { partnerId: partner.id, decision, rejectedReason: rejectedReason || null },
+            { actorRole: actor.roleCode, eventType: 'finance' }
+          ),
+          writeFinancialAuditLog(db, {
+            actorUserId: actor.id,
+            actorRole: actor.roleCode,
+            eventType: 'hub_payment_profile',
+            action:
+              decision === 'VERIFIED'
+                ? 'hub_payment_profile_verified'
+                : 'hub_payment_profile_rejected',
+            targetTable: 'hub_profiles',
+            targetId: hubProfile.id,
+            details: { partnerId: partner.id, decision, rejectedReason: rejectedReason || null },
+          }),
+          createAndQueueBusinessNotification(db, {
+            recipientUserId: partner.userId,
+            category: 'finance',
+            messageGroup: 'operational',
+            notificationType:
+              decision === 'VERIFIED'
+                ? 'hub_payment_profile_verified'
+                : 'hub_payment_profile_rejected',
+            title:
+              decision === 'VERIFIED'
+                ? `Profil Pembayaran ${partner.businessName} Terverifikasi`
+                : `Profil Pembayaran ${partner.businessName} Ditolak`,
+            message:
+              decision === 'VERIFIED'
+                ? `Rekening/QRIS resmi DGOINKS Hub Anda telah diverifikasi dan siap menerima pembayaran langsung dari pelanggan.`
+                : `Profil rekening/QRIS Anda perlu diperbaiki: ${rejectedReason}`,
+            relatedEntityType: 'hub_profiles',
+            relatedRecordId: hubProfile.id,
+            priority: 'high',
+            idempotencyKey: `hub_pay_verify:${hubProfile.id}:${nowIso}`,
+          }),
+        ]);
+
+        const updatedProfileRows = await db
+          .select()
+          .from(hubProfiles)
+          .where(eq(hubProfiles.id, hubProfile.id))
+          .limit(1);
+
+        return res.json({
+          ok: true,
+          paymentProfile: buildHubPaymentProfileView(updatedProfileRows[0] ?? hubProfile, {
+            maskAccountNumber: false,
+          }),
+          message:
+            decision === 'VERIFIED'
+              ? `Rekening & QRIS ${partner.businessName} resmi terverifikasi.`
+              : `Profil pembayaran ${partner.businessName} ditolak dan dikembalikan ke Hub.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Gagal memverifikasi profil pembayaran Hub.',
         });
       }
     }
