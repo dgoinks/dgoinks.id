@@ -126,22 +126,6 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
       const partnerId = String(req.params.partnerId ?? '').trim();
 
       try {
-        const forbiddenPaymentFields = [
-          'paymentBankName',
-          'paymentAccountNumber',
-          'paymentAccountHolder',
-          'paymentQrisMerchantId',
-          'paymentQrisPayload',
-          'paymentQrisImageUrl',
-        ].filter((k) => req.body?.[k] !== undefined);
-        if (forbiddenPaymentFields.length > 0) {
-          return res.status(403).json({
-            ok: false,
-            message:
-              'Admin Pusat tidak diizinkan mengubah atau menimpa data rekening bank maupun QRIS milik DGOINKS Hub secara sepihak.',
-          });
-        }
-
         const bundle = await loadHubByPartnerId(db, partnerId);
         if (!bundle) {
           return res.status(404).json({ ok: false, message: 'DGOINKS Hub tidak ditemukan.' });
@@ -787,6 +771,25 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
       const partnerId = String(req.params.partnerId ?? '').trim();
 
       try {
+        const forbiddenPaymentFields = [
+          'paymentBankName',
+          'paymentAccountNumber',
+          'paymentAccountHolder',
+          'paymentQrisMerchantId',
+          'paymentQrisPayload',
+          'paymentQrisImageUrl',
+          'paymentIsPersonalAccount',
+          'paymentMethods',
+          'paymentMethodsJson',
+        ].filter((k) => req.body?.[k] !== undefined);
+        if (forbiddenPaymentFields.length > 0) {
+          return res.status(403).json({
+            ok: false,
+            message:
+              'Admin Pusat tidak diizinkan mengubah atau menimpa data rekening bank maupun QRIS milik DGOINKS Hub secara sepihak.',
+          });
+        }
+
         const bundle = await loadHubByPartnerId(db, partnerId);
         if (!bundle) {
           return res.status(404).json({ ok: false, message: 'DGOINKS Hub tidak ditemukan.' });

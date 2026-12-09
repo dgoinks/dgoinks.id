@@ -223,16 +223,22 @@ export function CheckoutPage({
 
   const hubPaySummary = selectedLocation?.partnerTier === 'dgoinks_hub' ? selectedLocation.paymentProfileSummary ?? null : null;
 
+  const hubVerifiedOnline = hubPaySummary?.verificationStatus === 'VERIFIED';
+
   const isPaymentMethodAvailable = (code: PaymentMethod): boolean => {
     if (!selectedLocation || selectedLocation.partnerTier !== 'dgoinks_hub' || !hubPaySummary) {
       return true;
     }
-    const methods = hubPaySummary.activeMethods ?? [];
     if (code === 'cod') {
-      return methods.includes('cod');
+      return Boolean(hubPaySummary.codEnabled ?? hubPaySummary.cashEnabled);
     }
-    // Online transfer & QRIS require verified Hub payment profile + method toggled active
-    return Boolean(hubPaySummary.verifiedForOnlinePayment) && methods.includes(code);
+    if (code === 'bank_transfer') {
+      return hubVerifiedOnline && Boolean(hubPaySummary.bankTransferEnabled);
+    }
+    if (code === 'qris_manual') {
+      return hubVerifiedOnline && Boolean(hubPaySummary.qrisEnabled);
+    }
+    return false;
   };
 
   const anyPaymentMethodAvailable = paymentOptions.some((o) => isPaymentMethodAvailable(o.code));
@@ -240,15 +246,16 @@ export function CheckoutPage({
   useEffect(() => {
     if (!selectedLocation || selectedLocation.partnerTier !== 'dgoinks_hub' || !hubPaySummary) return;
     const isAvail = (code: PaymentMethod) => {
-      const methods = hubPaySummary.activeMethods ?? [];
-      if (code === 'cod') return methods.includes('cod');
-      return Boolean(hubPaySummary.verifiedForOnlinePayment) && methods.includes(code);
+      if (code === 'cod') return Boolean(hubPaySummary.codEnabled ?? hubPaySummary.cashEnabled);
+      if (code === 'bank_transfer') return hubVerifiedOnline && Boolean(hubPaySummary.bankTransferEnabled);
+      if (code === 'qris_manual') return hubVerifiedOnline && Boolean(hubPaySummary.qrisEnabled);
+      return false;
     };
     if (!isAvail(paymentMethod)) {
       const next = paymentOptions.find((o) => isAvail(o.code));
       if (next) setPaymentMethod(next.code);
     }
-  }, [selectedLocation, hubPaySummary, paymentMethod, paymentOptions]);
+  }, [selectedLocation, hubPaySummary, hubVerifiedOnline, paymentMethod, paymentOptions]);
 
   const deliveryTariffEvaluation = useMemo(() => {
     if (deliveryMode !== 'delivery' || !selectedLocation) {
@@ -730,7 +737,7 @@ export function CheckoutPage({
         ) : (
           <form onSubmit={handlePlaceOrder} className="mt-6 grid gap-6 lg:grid-cols-12">
             {/* Left Checkout Steps */}
-            <div className="lg:col-span-7 space-y-6">
+            <div className="min-w-0 lg:col-span-7 space-y-6">
               {/* Step 1: Fulfillment Source */}
               <Card padding="lg">
                 <div className="flex items-start gap-3">
@@ -1211,8 +1218,8 @@ export function CheckoutPage({
 
               {/* Step 3: Payment Method */}
               <Card padding="lg">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex items-start gap-3 min-w-0">
                     <CreditCard className="mt-0.5 h-5 w-5 text-[#28643B] shrink-0" aria-hidden="true" />
                     <div>
                       <h2 className="font-display text-base font-bold text-[#17211B]">
@@ -1233,9 +1240,9 @@ export function CheckoutPage({
                   </div>
                   {hubPaySummary ? (
                     <StatusBadge
-                      tone={hubPaySummary.verifiedForOnlinePayment ? 'success' : 'warning'}
+                      tone={hubVerifiedOnline ? 'success' : 'warning'}
                       label={
-                        hubPaySummary.verifiedForOnlinePayment
+                        hubVerifiedOnline
                           ? bi('Rekening & QRIS Hub Terverifikasi', 'Verified Hub Account')
                           : bi('Menunggu Verifikasi Pembayaran Hub', 'Hub Verification Pending')
                       }
@@ -1247,31 +1254,31 @@ export function CheckoutPage({
                   <div
                     data-testid="checkout-hub-payment-summary"
                     className={`mt-3 rounded-[12px] border p-3 text-xs space-y-1 ${
-                      hubPaySummary.verifiedForOnlinePayment
+                      hubVerifiedOnline
                         ? 'border-[#B9DBA0] bg-[#EAF6E5]/65 text-[#174B3D]'
                         : 'border-[#E7CFA2] bg-[#FDF4D9] text-[#6B4A08]'
                     }`}
                   >
-                    {hubPaySummary.verifiedForOnlinePayment ? (
+                    {hubVerifiedOnline ? (
                       <>
                         <p className="font-semibold">
                           {bi('Penerima Pembayaran:', 'Payment Recipient:')} {selectedLocation?.locationLabel}
                         </p>
                         {hubPaySummary.bankName ? (
                           <p className="font-mono text-[11px]">
-                            {hubPaySummary.bankName} · {hubPaySummary.maskedAccountNumber || '-'} · a.n.{' '}
+                            {hubPaySummary.bankName} · {hubPaySummary.accountNumberMasked || '-'} · a.n.{' '}
                             {hubPaySummary.accountHolder || '-'}
                           </p>
                         ) : null}
                         <p className="text-[11px]">
-                          {hubPaySummary.qrisAvailable
+                          {hubPaySummary.qrisEnabled && (hubPaySummary.qrisMerchantId || hubPaySummary.qrisImageUrl)
                             ? bi('QRIS Resmi Hub siap digunakan (nomor rekening lengkap tampil setelah pesanan dibuat).', 'Official Hub QRIS ready (full bank number appears after order placement).')
                             : bi('Nomor rekening penuh ditampilkan setelah pesanan dikonfirmasi.', 'Full bank number appears right after order confirmation.')}
                         </p>
                       </>
                     ) : (
                       <p>
-                        {hubPaySummary.activeMethods.includes('cod')
+                        {(hubPaySummary.codEnabled ?? hubPaySummary.cashEnabled)
                           ? bi(
                               'Profil rekening & QRIS Hub ini belum diverifikasi Admin pusat. Saat ini hanya COD yang tersedia untuk Hub ini.',
                               'This Hub payment profile is awaiting Admin verification. Only COD is currently available.'
@@ -1344,7 +1351,7 @@ export function CheckoutPage({
             </div>
 
             {/* Right Sticky Order Summary */}
-            <div className="lg:col-span-5">
+            <div className="min-w-0 lg:col-span-5">
               <Card padding="lg" className="lg:sticky lg:top-24">
                 <h2 className="font-display text-lg font-bold text-[#17211B]">
                   {bi('Ringkasan Pesanan', 'Order Summary')}

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, lt, ne } from 'drizzle-orm';
-import type { DbInstance } from '../db/client';
+import type { LibSQLDatabase } from 'drizzle-orm/libsql';
+import type * as schema from '../db/schema';
 import {
   hubPaymentProfileHistory,
   hubPickupRecords,
@@ -14,6 +15,8 @@ import {
   productPrices,
   systemSettings,
 } from '../db/schema';
+
+type DbInstance = LibSQLDatabase<typeof schema>;
 import {
   isOrderReservationExpired,
   maskBankAccountNumber,

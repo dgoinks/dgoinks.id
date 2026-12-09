@@ -335,7 +335,7 @@ async function loadHubCentricFinanceLedger(db: DbInstance) {
     .reduce((sum, po) => sum + Math.max(0, Number(po.totalAmount || 0)), 0);
   const hqPackagePaidRevenue = pkgOrderRows
     .filter((pkg) => pkg.paymentStatus === 'paid')
-    .reduce((sum, pkg) => sum + Math.max(0, Number(pkg.totalAmount || 0)), 0);
+    .reduce((sum, pkg) => sum + Math.max(0, Number(pkg.totalAmountSnapshot || 0)), 0);
 
   // Group 2: DGOINKS Hub Direct Sales (Non-Corporate Cashflow)
   let hubPosPaidSales = 0;
@@ -414,7 +414,7 @@ async function loadHubCentricFinanceLedger(db: DbInstance) {
         totalPaidHubItemsCount += 1;
         if (it.hubPurchaseCostSnapshot != null) {
           cogsItemCount += 1;
-          const lineCogs = Math.max(0, Number(it.hubPurchaseCostSnapshot)) * Math.max(0, Number(it.quantity || 0));
+          const lineCogs = Math.max(0, Number(it.hubPurchaseCostSnapshot));
           hubRecordedCogs += lineCogs;
           bucket.recordedCogsTotal += lineCogs;
         }

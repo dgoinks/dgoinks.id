@@ -4120,9 +4120,9 @@ export function registerDgoinksHubRoutes(app: Express) {
           for (const line of preparedLines) {
             const costInfo = wholesaleCostMap.get(`${line.productId}::${line.variantId || '__BASE__'}`);
             const marginCalc = computeOrderLineMargin({
-              lineTotalAmount: line.lineTotalAmount,
+              unitSellingPrice: line.unitPriceSnapshot,
+              hubUnitCost: costInfo?.unitCost ?? null,
               quantity: line.quantity,
-              hubUnitPurchaseCost: costInfo?.unitCost ?? null,
             });
 
             await tx.insert(orderItems).values({
@@ -4140,8 +4140,8 @@ export function registerDgoinksHubRoutes(app: Express) {
               fulfillmentWarehouseId: ctx.hubWarehouseId,
               fulfillmentPartnerId: ctx.hubPartnerId,
               fulfillmentSourceLabel: ctx.hubName,
-              hubPurchaseCostSnapshot: marginCalc.hubPurchaseCostTotal,
-              hubGrossMarginSnapshot: marginCalc.hubGrossMarginTotal,
+              hubPurchaseCostSnapshot: marginCalc.costTotal,
+              hubGrossMarginSnapshot: marginCalc.grossMargin,
               affiliateEligibleSnapshot: line.affiliateEligibleSnapshot,
               commissionRateBpsSnapshot: line.commissionRateBpsSnapshot,
               eligibleLineAmountSnapshot: line.eligibleLineAmountSnapshot,
@@ -4160,8 +4160,8 @@ export function registerDgoinksHubRoutes(app: Express) {
               unitPriceSnapshot: line.unitPriceSnapshot,
               quantity: line.quantity,
               lineTotalAmount: line.lineTotalAmount,
-              hubPurchaseCostSnapshot: marginCalc.hubPurchaseCostTotal,
-              hubGrossMarginSnapshot: marginCalc.hubGrossMarginTotal,
+              hubPurchaseCostSnapshot: marginCalc.costTotal,
+              hubGrossMarginSnapshot: marginCalc.grossMargin,
             });
 
             const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
@@ -5222,7 +5222,7 @@ export function registerDgoinksHubRoutes(app: Express) {
 
       if (nextStatus === 'PENDING_VERIFICATION') {
         await emitAdminNotification(db, {
-          category: 'partner',
+          category: 'partner_application',
           title: `Verifikasi Rekening / QRIS Hub (${pp.partnerCode})`,
           message: `${pp.businessName} mengajukan verifikasi rekening/QRIS penerima pembayaran pelanggan.`,
           severity: 'info',
@@ -5847,12 +5847,54 @@ export function registerDgoinksHubRoutes(app: Express) {
             }
 
             if (damagedQty > 0) {
-              const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: item.productId,
-                variantId: item.variantId,
-                warehouseId: ctx.hubWarehouseId,
-                damagedDelta: damagedQty,
-              });
+              const variantKey = item.variantId || '__BASE__';
+              const [existingBal] = await tx
+                .select()
+                .from(inventoryBalances)
+                .where(
+                  and(
+                    eq(inventoryBalances.warehouseId, ctx.hubWarehouseId),
+                    eq(inventoryBalances.productId, item.productId),
+                    eq(inventoryBalances.variantKey, variantKey)
+                  )
+                )
+                .limit(1);
+              const existingExt = await tx
+                .select()
+                .from(hubStockExtensions)
+                .where(
+                  and(
+                    eq(hubStockExtensions.warehouseId, ctx.hubWarehouseId),
+                    eq(hubStockExtensions.productId, item.productId),
+                    eq(hubStockExtensions.variantKey, variantKey)
+                  )
+                )
+                .limit(1);
+
+              if (existingExt.length > 0) {
+                await tx
+                  .update(hubStockExtensions)
+                  .set({
+                    quantityUnsellable: existingExt[0].quantityUnsellable + damagedQty,
+                    updatedByUserId: ctx.userId,
+                    updatedAt: nowIso,
+                  })
+                  .where(eq(hubStockExtensions.id, existingExt[0].id));
+              } else {
+                await tx.insert(hubStockExtensions).values({
+                  id: crypto.randomUUID(),
+                  warehouseId: ctx.hubWarehouseId,
+                  productId: item.productId,
+                  variantId: item.variantId,
+                  variantKey,
+                  quantityUnsellable: damagedQty,
+                  minStockThreshold: existingBal?.reorderThreshold ?? 5,
+                  updatedByUserId: ctx.userId,
+                  updatedAt: nowIso,
+                });
+              }
+
+              const currentAvail = existingBal?.quantityAvailable ?? 0;
               await tx.insert(inventoryMovements).values({
                 id: crypto.randomUUID(),
                 productId: item.productId,
@@ -5860,8 +5902,8 @@ export function registerDgoinksHubRoutes(app: Express) {
                 warehouseId: ctx.hubWarehouseId,
                 movementType: 'damage_writeoff',
                 quantityDelta: 0,
-                quantityBefore: beforeAvailable,
-                quantityAfter: afterAvailable,
+                quantityBefore: currentAvail,
+                quantityAfter: currentAvail,
                 referenceType: 'return',
                 referenceId: ret.id,
                 stockOwnerType: 'hub',
@@ -6004,9 +6046,6 @@ export function registerDgoinksHubRoutes(app: Express) {
       rawBody: rawBodyText,
       signatureHeader,
     });
-    if (!sigEval.configured) {
-      return res.status(503).json({ ok: false, configured: false, message: sigEval.reason });
-    }
     if (!sigEval.valid) {
       return res.status(401).json({ ok: false, message: sigEval.reason ?? 'Invalid webhook signature.' });
     }

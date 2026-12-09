@@ -202,6 +202,27 @@ describe('DGOINKS Final Business Architecture & Direct Hub Procurement (TEST 1â€
         body: { reason: 'Aktivasi Hub resmi' },
       });
       assert.equal(actRes.status, 200, JSON.stringify(actRes.data));
+
+      const payProf = await apiJson('/api/hub/payment-profile', {
+        method: 'PUT',
+        cookie,
+        body: {
+          paymentBankName: 'BRI',
+          paymentAccountNumber: '887766554433',
+          paymentAccountHolder: opts.hubName,
+          paymentQrisMerchantId: `QR-${partnerId.slice(0, 8)}`,
+          paymentQrisPayload: `00020101${partnerId.slice(0, 8)}`,
+          paymentMethods: { bank_transfer: true, qris_manual: true, cod: true, cash: true },
+        },
+      });
+      assert.equal(payProf.status, 200, JSON.stringify(payProf.data));
+
+      const payVer = await apiJson(`/api/enterprise/hubs/${partnerId}/payment-profile/verify`, {
+        method: 'POST',
+        cookie: superAdminCookie,
+        body: { decision: 'VERIFIED', reason: 'Profil pembayaran Hub resmi terverifikasi' },
+      });
+      assert.equal(payVer.status, 200, JSON.stringify(payVer.data));
     }
 
     return { cookie, partnerId, warehouseId };

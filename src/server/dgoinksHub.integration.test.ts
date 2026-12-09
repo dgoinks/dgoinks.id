@@ -460,6 +460,26 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     hubAWarehouseId = statusActive.data.warehouse.id;
     assert.ok(hubAWarehouseId);
 
+    const payProfileA = await apiJson('/api/hub/payment-profile', {
+      method: 'PUT',
+      cookie: hubACookie,
+      body: {
+        paymentBankName: 'BCA',
+        paymentAccountNumber: '1122334455',
+        paymentAccountHolder: 'DGOINKS Hub Bandung Selatan',
+        paymentQrisMerchantId: 'ID-HUB-BDG-01',
+        paymentQrisPayload: '00020101021126HUBBDG01',
+        paymentMethods: { bank_transfer: true, qris_manual: true, cod: true, cash: false },
+      },
+    });
+    assert.equal(payProfileA.status, 200, JSON.stringify(payProfileA.data));
+    const verifyPayA = await apiJson(`/api/enterprise/hubs/${hubAPartnerId}/payment-profile/verify`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { decision: 'VERIFIED', reason: 'Rekening Hub A terverifikasi sah' },
+    });
+    assert.equal(verifyPayA.status, 200, JSON.stringify(verifyPayA.data));
+
     // Register & activate Hub B for cross-Hub isolation tests
     const applyB = await apiJson('/api/hub/apply', {
       method: 'POST',

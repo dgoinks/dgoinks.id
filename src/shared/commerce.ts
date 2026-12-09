@@ -61,6 +61,7 @@ export interface FulfillmentLocationOption {
     bankTransferEnabled: boolean;
     qrisEnabled: boolean;
     cashEnabled: boolean;
+    codEnabled?: boolean;
     bankName: string | null;
     accountNumberMasked: string | null;
     accountHolder: string | null;

@@ -437,6 +437,7 @@ export function registerStage3Routes(app: Express) {
               bankTransferEnabled: redactedPayment.activeMethods.bank_transfer,
               qrisEnabled: redactedPayment.activeMethods.qris_manual,
               cashEnabled: redactedPayment.activeMethods.cod || redactedPayment.activeMethods.cash,
+              codEnabled: redactedPayment.activeMethods.cod,
               bankName: redactedPayment.bankName,
               accountNumberMasked: redactedPayment.maskedAccountNumber,
               accountHolder: redactedPayment.accountHolder,
@@ -1151,9 +1152,9 @@ export function registerStage3Routes(app: Express) {
           const costKey = `${line.productId}::${line.variantId || '__BASE__'}`;
           const unitCostInfo = wholesaleCostMap.get(costKey);
           const marginCalc = computeOrderLineMargin({
-            lineTotalAmount: line.lineTotalAmount,
+            unitSellingPrice: line.unitPriceAmount,
+            hubUnitCost: unitCostInfo?.unitCost ?? null,
             quantity: line.quantity,
-            hubUnitPurchaseCost: unitCostInfo?.unitCost ?? null,
           });
           await tx.insert(orderItems).values({
             id: crypto.randomUUID(),
@@ -1170,8 +1171,8 @@ export function registerStage3Routes(app: Express) {
             fulfillmentWarehouseId: resolvedWarehouseId,
             fulfillmentPartnerId,
             fulfillmentSourceLabel: fulfillmentLocationLabel,
-            hubPurchaseCostSnapshot: marginCalc.hubPurchaseCostTotal,
-            hubGrossMarginSnapshot: marginCalc.hubGrossMarginTotal,
+            hubPurchaseCostSnapshot: marginCalc.costTotal,
+            hubGrossMarginSnapshot: marginCalc.grossMargin,
             affiliateEligibleSnapshot: line.affiliateEligibleSnapshot,
             commissionRateBpsSnapshot: line.commissionRateBpsSnapshot,
             eligibleLineAmountSnapshot: line.eligibleLineAmountSnapshot,
