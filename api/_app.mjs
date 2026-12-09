@@ -37674,6 +37674,132 @@ function registerResellerPackageRoutes(app) {
 import crypto26 from "node:crypto";
 import { and as and17, asc as asc12, desc as desc18, eq as eq20, inArray as inArray17, or as or6, sql as sql14 } from "drizzle-orm";
 import QRCode3 from "qrcode";
+
+// src/shared/hubMobileDashboard.ts
+function buildHubAnalyticsBuckets(params) {
+  const now = new Date(params.nowMs ?? Date.now());
+  const todayKey = now.toISOString().slice(0, 10);
+  const dayNames = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+  const series = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now);
+    d.setUTCHours(0, 0, 0, 0);
+    d.setUTCDate(d.getUTCDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    series.push({
+      dateKey: key,
+      label: i === 0 ? "Hari ini" : `${dayNames[d.getUTCDay()]} ${d.getUTCDate()}`,
+      salesAmount: 0,
+      ordersCount: 0
+    });
+  }
+  const bucketByDate = new Map(series.map((s) => [s.dateKey, s]));
+  const posOrderIds = new Set(
+    params.posTransactions.map((p) => p.orderId).filter((v) => Boolean(v))
+  );
+  let salesTodayAmount = 0;
+  let ordersTodayCount = 0;
+  for (const p of params.posTransactions) {
+    if (p.status !== "completed") continue;
+    const key = String(p.createdAt ?? "").slice(0, 10);
+    const amt = Math.max(0, Number(p.totalAmount ?? 0));
+    if (key === todayKey) {
+      salesTodayAmount += amt;
+      ordersTodayCount += 1;
+    }
+    const b = bucketByDate.get(key);
+    if (b) {
+      b.salesAmount += amt;
+      b.ordersCount += 1;
+    }
+  }
+  for (const o of params.orders) {
+    if (posOrderIds.has(o.id)) continue;
+    if (o.orderStatus === "cancelled" || o.orderStatus === "returned" || o.refundStatus === "completed") {
+      continue;
+    }
+    const key = String(o.createdAt ?? "").slice(0, 10);
+    const amt = Math.max(0, Number(o.totalAmount ?? 0));
+    if (key === todayKey) {
+      salesTodayAmount += amt;
+      ordersTodayCount += 1;
+    }
+    const b = bucketByDate.get(key);
+    if (b) {
+      b.salesAmount += amt;
+      b.ordersCount += 1;
+    }
+  }
+  for (const po of params.resellerStockOrders) {
+    if (po.status === "cancelled") continue;
+    const key = String(po.createdAt ?? "").slice(0, 10);
+    const amt = Math.max(0, Number(po.totalAmount ?? 0));
+    if (key === todayKey) {
+      salesTodayAmount += amt;
+      ordersTodayCount += 1;
+    }
+    const b = bucketByDate.get(key);
+    if (b) {
+      b.salesAmount += amt;
+      b.ordersCount += 1;
+    }
+  }
+  return {
+    salesTodayAmount,
+    ordersTodayCount,
+    dailySalesSeries: series
+  };
+}
+function buildHubRecentActivities(params) {
+  const items = [];
+  for (const p of params.posTransactions.slice(0, 6)) {
+    items.push({
+      id: `pos-${p.id}`,
+      kind: "pos",
+      title: `Transaksi POS ${p.receiptNumber}`,
+      subtitle: `${p.buyerName || "Pelanggan Walk-In"} \xB7 ${p.status}`,
+      amount: Number(p.totalAmount ?? 0),
+      createdAt: p.createdAt,
+      targetMenu: "transactions"
+    });
+  }
+  for (const o of params.orders.slice(0, 6)) {
+    items.push({
+      id: `ord-${o.id}`,
+      kind: "order",
+      title: `Pesanan ${o.orderNumber}`,
+      subtitle: `${o.guestName || "Pelanggan"} \xB7 ${o.orderStatus}`,
+      amount: Number(o.totalAmount ?? 0),
+      createdAt: o.createdAt,
+      targetMenu: o.orderChannel === "hub_pickup" ? "pickup_point" : "incoming_orders"
+    });
+  }
+  for (const po of params.procurementOrders.slice(0, 4)) {
+    items.push({
+      id: `po-${po.id}`,
+      kind: "procurement",
+      title: `Pengadaan Pusat ${po.poNumber}`,
+      subtitle: `Status: ${po.status}`,
+      amount: Number(po.totalAmount ?? 0),
+      createdAt: po.createdAt,
+      targetMenu: "purchase_order_history"
+    });
+  }
+  for (const g of params.goodsReceipts.slice(0, 4)) {
+    items.push({
+      id: `grn-${g.id}`,
+      kind: "grn",
+      title: `Penerimaan Barang ${g.receiptNumber}`,
+      subtitle: g.status === "confirmed_with_discrepancy" ? "Diterima dengan catatan selisih" : "Masuk stok gudang Hub",
+      amount: null,
+      createdAt: g.receivedAt || g.createdAt || "",
+      targetMenu: "goods_receiving"
+    });
+  }
+  return items.filter((i) => Boolean(i.createdAt)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, params.limit ?? 8);
+}
+
+// src/server/dgoinksHubRoutes.ts
 async function ensureHubProfileRecord(db, partner, userId) {
   const existing = await db.select().from(hubProfiles).where(eq20(hubProfiles.partnerProfileId, partner.id)).limit(1);
   if (existing.length > 0) return existing[0];
@@ -38116,12 +38242,16 @@ function registerDgoinksHubRoutes(app) {
           posRows,
           resellerPoRows,
           procRows,
-          opCostRows
+          opCostRows,
+          grnRows,
+          unreadNotifRows
         ] = await Promise.all([
           db.select({
             id: inventoryBalances.id,
             productId: inventoryBalances.productId,
             productName: products.name,
+            productSku: products.sku,
+            imageUrl: products.imageUrl,
             variantId: inventoryBalances.variantId,
             variantKey: inventoryBalances.variantKey,
             quantityAvailable: inventoryBalances.quantityAvailable,
@@ -38140,15 +38270,22 @@ function registerDgoinksHubRoutes(app) {
             fulfillmentSourceType: orderItems.fulfillmentSourceType
           }).from(orderItems).where(eq20(orderItems.fulfillmentWarehouseId, ctx.hubWarehouseId)),
           db.select().from(hubPickupRecords).where(eq20(hubPickupRecords.hubPartnerId, ctx.hubPartnerId)),
-          db.select().from(hubPosTransactions).where(eq20(hubPosTransactions.hubPartnerId, ctx.hubPartnerId)),
+          db.select().from(hubPosTransactions).where(eq20(hubPosTransactions.hubPartnerId, ctx.hubPartnerId)).orderBy(desc18(hubPosTransactions.createdAt)),
           db.select().from(resellerStockOrders).where(
             or6(
               eq20(resellerStockOrders.sourcePartnerId, ctx.hubPartnerId),
               eq20(resellerStockOrders.sourceWarehouseId, ctx.hubWarehouseId)
             )
           ),
-          db.select().from(hubProcurementOrders).where(eq20(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)),
-          db.select().from(hubOperationalCosts).where(eq20(hubOperationalCosts.hubPartnerId, ctx.hubPartnerId))
+          db.select().from(hubProcurementOrders).where(eq20(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)).orderBy(desc18(hubProcurementOrders.createdAt)),
+          db.select().from(hubOperationalCosts).where(eq20(hubOperationalCosts.hubPartnerId, ctx.hubPartnerId)),
+          db.select({
+            id: hubGoodsReceipts.id,
+            receiptNumber: hubGoodsReceipts.receiptNumber,
+            status: hubGoodsReceipts.status,
+            receivedAt: hubGoodsReceipts.receivedAt
+          }).from(hubGoodsReceipts).where(eq20(hubGoodsReceipts.hubPartnerId, ctx.hubPartnerId)).orderBy(desc18(hubGoodsReceipts.receivedAt)).limit(8),
+          db.select({ id: notifications.id }).from(notifications).where(and17(eq20(notifications.recipientUserId, ctx.userId), eq20(notifications.isRead, false)))
         ]);
         const dropshipOrderIds = new Set(
           dropshipItemRows.filter((i) => i.fulfillmentSourceType === "dropship_hub").map((i) => i.orderId)
@@ -38275,8 +38412,21 @@ function registerDgoinksHubRoutes(app) {
             parsedInitItems = [];
           }
         }
+        const analyticsBuckets = buildHubAnalyticsBuckets({
+          orders: combinedOrders,
+          posTransactions: posRows,
+          resellerStockOrders: resellerPoRows
+        });
+        const recentActivities = buildHubRecentActivities({
+          orders: combinedOrders,
+          posTransactions: posRows,
+          procurementOrders: procRows,
+          goodsReceipts: grnRows,
+          limit: 8
+        });
         return res.json({
           ok: true,
+          unreadNotificationsCount: unreadNotifRows.length,
           identity: {
             hubPartnerId: ctx.hubPartnerId,
             hubCode: ctx.hubCode,
@@ -38293,6 +38443,7 @@ function registerDgoinksHubRoutes(app) {
             warehouseName: ctx.hubWarehouseName,
             serviceFlags: {
               pickupEnabled: Boolean(ctx.hubProfile.pickupEnabled),
+              deliveryEnabled: Boolean(ctx.hubProfile.deliveryEnabled),
               dropshipEnabled: Boolean(ctx.hubProfile.dropshipEnabled),
               posEnabled: Boolean(ctx.hubProfile.posEnabled),
               resellerStockSaleEnabled: Boolean(ctx.hubProfile.resellerStockSaleEnabled),
@@ -38320,6 +38471,7 @@ function registerDgoinksHubRoutes(app) {
           permissions: ctx.permissions,
           kpis: {
             ordersToday,
+            salesTodayAmount: analyticsBuckets.salesTodayAmount,
             ordersAwaitingProcessing,
             ordersReadyForPickup,
             dropshipOrdersToProcess,
@@ -38346,8 +38498,19 @@ function registerDgoinksHubRoutes(app) {
             affiliateCommissionsCoveredByHqTotal,
             affiliateCommissionDeductedFromHubTotal: 0
           },
-          lowStockAlerts: lowStockItems.slice(0, 8),
-          recentOrders: combinedOrders.slice(0, 8).map((o) => redactResellerPrivateFinancials(o))
+          dailySalesSeries: analyticsBuckets.dailySalesSeries,
+          recentActivities,
+          lowStockAlerts: lowStockItems.slice(0, 8).map((item) => {
+            const ext = extMap.get(`${item.productId}::${item.variantKey}`);
+            return {
+              ...item,
+              reorderThreshold: ext ? ext.minStockThreshold : item.reorderThreshold
+            };
+          }),
+          recentOrders: combinedOrders.slice(0, 8).map((o) => ({
+            ...redactResellerPrivateFinancials(o),
+            paymentStatus: payByOrderId.get(o.id)?.paymentStatus ?? "unpaid"
+          }))
         });
       } catch (err) {
         return res.status(500).json({
@@ -38494,6 +38657,7 @@ function registerDgoinksHubRoutes(app) {
             productId: inventoryBalances.productId,
             productName: products.name,
             productSku: products.sku,
+            imageUrl: products.imageUrl,
             variantId: inventoryBalances.variantId,
             variantKey: inventoryBalances.variantKey,
             variantName: productVariants.variantName,
@@ -39601,20 +39765,25 @@ function registerDgoinksHubRoutes(app) {
         itemsByOrder: /* @__PURE__ */ new Map(),
         payByOrder: /* @__PURE__ */ new Map(),
         fulByOrder: /* @__PURE__ */ new Map(),
-        pickupByOrder: /* @__PURE__ */ new Map()
+        pickupByOrder: /* @__PURE__ */ new Map(),
+        historyByOrder: /* @__PURE__ */ new Map()
       };
     }
     const orderIds = orderRows.map((o) => o.id);
-    const [allItems, payRows, fulRows, pickupRows] = await Promise.all([
+    const [allItems, payRows, fulRows, pickupRows, historyRows] = await Promise.all([
       db.select().from(orderItems).where(inArray17(orderItems.orderId, orderIds)),
       db.select().from(payments).where(inArray17(payments.orderId, orderIds)),
       db.select().from(fulfillments).where(inArray17(fulfillments.orderId, orderIds)),
-      db.select().from(hubPickupRecords).where(inArray17(hubPickupRecords.orderId, orderIds))
+      db.select().from(hubPickupRecords).where(inArray17(hubPickupRecords.orderId, orderIds)),
+      db.select().from(orderStatusHistory).where(inArray17(orderStatusHistory.orderId, orderIds)).orderBy(asc12(orderStatusHistory.createdAt))
     ]);
+    const itemProductIds = Array.from(new Set(allItems.map((it) => it.productId).filter(Boolean)));
+    const prodImages = itemProductIds.length > 0 ? await db.select({ id: products.id, imageUrl: products.imageUrl }).from(products).where(inArray17(products.id, itemProductIds)) : [];
+    const prodImgMap = new Map(prodImages.map((p) => [p.id, p.imageUrl]));
     const itemsByOrder = /* @__PURE__ */ new Map();
     for (const it of allItems) {
       const list = itemsByOrder.get(it.orderId) ?? [];
-      list.push(it);
+      list.push({ ...it, productImageUrl: prodImgMap.get(it.productId) ?? null });
       itemsByOrder.set(it.orderId, list);
     }
     const payByOrder = new Map(payRows.map((p) => [p.orderId, p]));
@@ -39625,16 +39794,23 @@ function registerDgoinksHubRoutes(app) {
       fulByOrder.set(f.orderId, list);
     }
     const pickupByOrder = new Map(pickupRows.map((p) => [p.orderId, p]));
+    const historyByOrder = /* @__PURE__ */ new Map();
+    for (const h of historyRows) {
+      const list = historyByOrder.get(h.orderId) ?? [];
+      list.push(h);
+      historyByOrder.set(h.orderId, list);
+    }
     return {
       orderRows,
       dropshipOrderIds,
       itemsByOrder,
       payByOrder,
       fulByOrder,
-      pickupByOrder
+      pickupByOrder,
+      historyByOrder
     };
   }
-  function sanitizeOrderForHub(order, items, pay, ful, pickup, hubWarehouseId, isDropshipOrder) {
+  function sanitizeOrderForHub(order, items, pay, ful, pickup, hubWarehouseId, isDropshipOrder, statusHistory = []) {
     let shippingSnapshot = null;
     try {
       shippingSnapshot = order.shippingSnapshotJson ? JSON.parse(order.shippingSnapshotJson) : null;
@@ -39680,7 +39856,8 @@ function registerDgoinksHubRoutes(app) {
         expiresAt: pay.expiresAt
       } : null,
       fulfillments: ful.filter((f) => f.warehouseId === hubWarehouseId || !isDropshipOrder),
-      pickupRecord: pickup
+      pickupRecord: pickup,
+      statusHistory
     };
   }
   app.get(
@@ -39690,7 +39867,7 @@ function registerDgoinksHubRoutes(app) {
       const db = getDb();
       const ctx = req.hubCtx;
       try {
-        const [{ orderRows, dropshipOrderIds, itemsByOrder, payByOrder, fulByOrder, pickupByOrder }, resellerPos] = await Promise.all([
+        const [{ orderRows, dropshipOrderIds, itemsByOrder, payByOrder, fulByOrder, pickupByOrder, historyByOrder }, resellerPos] = await Promise.all([
           loadHubScopedOrderIds(db, ctx),
           db.select().from(resellerStockOrders).where(
             or6(
@@ -39707,7 +39884,8 @@ function registerDgoinksHubRoutes(app) {
             fulByOrder.get(o.id) ?? [],
             pickupByOrder.get(o.id) ?? null,
             ctx.hubWarehouseId,
-            dropshipOrderIds.has(o.id) || o.fulfillmentMode === "dropship_hub"
+            dropshipOrderIds.has(o.id) || o.fulfillmentMode === "dropship_hub",
+            historyByOrder.get(o.id) ?? []
           )
         );
         let resellerPoItemsMap = /* @__PURE__ */ new Map();

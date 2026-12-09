@@ -1,4 +1,13 @@
-import { AlertTriangle, Boxes, CheckCircle2, ClipboardCheck, PackagePlus, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Boxes,
+  CheckCircle2,
+  ClipboardCheck,
+  PackagePlus,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { normalizeHubProcurementStatus } from '../../../shared/dgoinksHub';
 import { formatCurrencyAmount } from '../../../shared/ecosystem';
@@ -6,11 +15,23 @@ import { apiFetch } from '../../../utils/sessionClient';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
 import { StatusBadge } from '../../ui/StatusBadge';
+import { HubProductThumb } from './HubUiPrimitives';
 
-export function HubInventoryPanel({ onRefreshDashboard }: { onRefreshDashboard: () => Promise<void> }) {
+export function HubInventoryPanel({
+  onRefreshDashboard,
+  onSelectMenu,
+}: {
+  onRefreshDashboard: () => Promise<void>;
+  onSelectMenu?: (menu: string) => void;
+}) {
   const [items, setItems] = useState<any[]>([]);
+  const [search, setSearch] = useState('');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [thresholdDrafts, setThresholdDrafts] = useState<Record<string, string>>({});
 
   const loadAll = useCallback(async () => {
@@ -25,7 +46,7 @@ export function HubInventoryPanel({ onRefreshDashboard }: { onRefreshDashboard: 
   }, []);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
   const handleSaveThreshold = async (item: any) => {
@@ -48,8 +69,21 @@ export function HubInventoryPanel({ onRefreshDashboard }: { onRefreshDashboard: 
     }
   };
 
+  const filtered = items.filter((it) => {
+    if (lowStockOnly && !it.isLowStock) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(it.productName ?? '').toLowerCase().includes(q) ||
+      String(it.variantSku || it.productSku || '').toLowerCase().includes(q)
+    );
+  });
+
+  const totalAvailable = items.reduce((s, it) => s + Number(it.quantityAvailable ?? 0), 0);
+  const lowCount = items.filter((it) => Boolean(it.isLowStock)).length;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {feedback ? (
         <div
           className={`rounded-[12px] border px-4 py-3 text-xs ${
@@ -62,107 +96,310 @@ export function HubInventoryPanel({ onRefreshDashboard }: { onRefreshDashboard: 
         </div>
       ) : null}
 
-      <Card padding="lg">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7EBE8] pb-4">
+      {/* Summary Strip */}
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-3 text-xs tabular-nums">
+        <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-3.5">
+          <p className="text-[11px] text-[#68716B]">Total SKU</p>
+          <p className="mt-1 font-display text-lg font-bold text-[#171A18]">{items.length}</p>
+        </div>
+        <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-3.5">
+          <p className="text-[11px] text-[#68716B]">Stok Tersedia</p>
+          <p className="mt-1 font-display text-lg font-bold text-[#174B3D]">{totalAvailable}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setLowStockOnly((v) => !v)}
+          className={`rounded-[16px] border p-3.5 text-left transition-colors cursor-pointer ${
+            lowStockOnly
+              ? 'border-[#9F303F] bg-[#FCEEEF]'
+              : 'border-[#E7EBE8] bg-[#FFFFFF] hover:border-[#E7CB97]'
+          }`}
+        >
+          <p className="text-[11px] text-[#68716B]">Stok Rendah</p>
+          <p className={`mt-1 font-display text-lg font-bold ${lowCount > 0 ? 'text-[#9F303F]' : 'text-[#171A18]'}`}>
+            {lowCount}
+          </p>
+        </button>
+      </div>
+
+      <Card padding="lg" className="min-w-0 w-full border-[#E7EBE8]">
+        <div className="flex flex-col gap-3 border-b border-[#E7EBE8] pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="font-display text-lg font-bold text-[#171A18] flex items-center gap-2">
               <Boxes className="h-5 w-5 text-[#174B3D]" aria-hidden="true" />
-              <span>Inventaris Mini Warehouse Hub</span>
+              <span>Inventori Mini Warehouse Hub</span>
             </h3>
             <p className="mt-0.5 text-xs text-[#68716B]">
-              Saldo stok tersedia, dicadangkan (reserved), rusak/karantina, batch/kedaluwarsa, dan batas minimum.
+              Saldo tersedia, dicadangkan (reserved), rusak/karantina, dan batas minimum per SKU.
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={loadAll}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Muat Ulang</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onSelectMenu ? (
+              <Button variant="primary" size="sm" onClick={() => onSelectMenu('stock_procurement')}>
+                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Pengadaan</span>
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={() => void loadAll()}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Muat Ulang</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Search & Filter Strip */}
+        <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari nama produk atau SKU..."
+              className="min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] pl-9 pr-3 text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setLowStockOnly((v) => !v)}
+            className={`inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[12px] border px-3.5 text-xs font-semibold cursor-pointer ${
+              lowStockOnly
+                ? 'border-[#9F303F] bg-[#FCEEEF] text-[#9F303F]'
+                : 'border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18]'
+            }`}
+          >
+            {lowStockOnly ? 'Menampilkan: Stok Rendah' : 'Filter: Stok Rendah'}
+          </button>
         </div>
 
         {loading ? (
-          <p className="mt-4 text-xs text-[#68716B]">Memuat saldo inventaris Hub...</p>
-        ) : items.length === 0 ? (
-          <p className="mt-4 text-xs text-[#68716B]">
-            Belum ada saldo stok di gudang Hub ini. Buat Pengadaan Stok ke Pusat dan konfirmasi Penerimaan Barang terlebih dahulu.
-          </p>
+          <p className="mt-4 text-xs text-[#68716B]">Memuat saldo inventori Hub...</p>
+        ) : filtered.length === 0 ? (
+          <div className="mt-4 rounded-[14px] border border-dashed border-[#E7EBE8] bg-[#F8FAF8] p-5 text-center text-xs text-[#68716B]">
+            <p className="font-semibold text-[#171A18]">
+              {items.length === 0
+                ? 'Belum ada saldo stok di gudang Hub ini.'
+                : 'Tidak ada SKU yang cocok dengan filter.'}
+            </p>
+            <p className="mt-1">
+              {items.length === 0
+                ? 'Buat Pengadaan Stok ke PT AINK JAYA SEJAHTERA dan konfirmasi Penerimaan Barang terlebih dahulu.'
+                : 'Coba ubah kata kunci pencarian atau matikan filter stok rendah.'}
+            </p>
+          </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#F8FAF8] border-b border-[#E7EBE8] text-[#68716B]">
-                <tr>
-                  <th className="px-3 py-2.5 font-semibold">Produk & SKU</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Tersedia</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Dicadangkan</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Rusak</th>
-                  <th className="px-3 py-2.5 font-semibold">Batch / Expiry</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Min. Stok</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
-                {items.map((it) => (
-                  <tr key={it.id}>
-                    <td className="px-3 py-2.5">
-                      <p className="font-semibold text-[#171A18]">{it.productName}</p>
-                      <p className="font-mono text-[11px] text-[#68716B]">
-                        {it.variantSku || it.productSku}
-                        {it.variantName ? ` · ${it.variantName}` : ''}
-                      </p>
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-bold text-[#174B3D]">
-                      {it.quantityAvailable}
-                    </td>
-                    <td className="px-3 py-2.5 text-right text-[#68716B]">{it.quantityReserved}</td>
-                    <td className="px-3 py-2.5 text-right text-[#9F303F]">{it.quantityUnsellable}</td>
-                    <td className="px-3 py-2.5 text-[#68716B]">
-                      {it.batchCode || it.expiryDate
-                        ? `${it.batchCode || '-'} · ${it.expiryDate || '-'}`
-                        : '-'}
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <input
-                          type="number"
-                          min={0}
-                          aria-label={`Batas minimum stok ${it.productName}`}
-                          value={thresholdDrafts[it.id] ?? String(it.minStockThreshold)}
-                          onChange={(e) =>
-                            setThresholdDrafts((prev) => ({ ...prev, [it.id]: e.target.value }))
-                          }
-                          className="w-16 rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2 py-1 text-right text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveThreshold(it)}
-                          className="rounded-[8px] border border-[#E7EBE8] px-2 py-1 text-[11px] font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
-                        >
-                          Simpan
-                        </button>
+          <>
+            {/* Mobile Card List (< lg) */}
+            <div className="mt-4 space-y-3 lg:hidden">
+              {filtered.map((it) => {
+                const minVal = Math.max(1, Number(it.minStockThreshold ?? 1));
+                const ratio = Math.min(
+                  100,
+                  Math.round((Number(it.quantityAvailable ?? 0) / (minVal * 2)) * 100)
+                );
+                return (
+                  <div
+                    key={it.id}
+                    className="rounded-[16px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 text-xs space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <HubProductThumb src={it.imageUrl} name={it.productName} size="md" />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#171A18] leading-snug">
+                            {it.productName}
+                          </p>
+                          <p className="font-mono text-[11px] text-[#68716B] truncate">
+                            {it.variantSku || it.productSku}
+                            {it.variantName ? ` · ${it.variantName}` : ''}
+                          </p>
+                        </div>
                       </div>
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
                       <StatusBadge
                         tone={it.isLowStock ? 'error' : 'success'}
                         label={it.isLowStock ? 'Stok Rendah' : 'Aman'}
                       />
-                    </td>
+                    </div>
+
+                    {/* Visual Stock Meter */}
+                    <div>
+                      <div className="flex justify-between text-[11px] tabular-nums mb-1">
+                        <span className="font-semibold text-[#174B3D]">
+                          Tersedia: {it.quantityAvailable} unit
+                        </span>
+                        <span className="text-[#68716B]">Min: {it.minStockThreshold}</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#E7EBE8]">
+                        <div
+                          className={`h-full rounded-full ${
+                            it.isLowStock ? 'bg-[#9F303F]' : 'bg-[#8FD85B]'
+                          }`}
+                          style={{ width: `${ratio}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5 text-[11px] tabular-nums">
+                      <div>
+                        <span className="text-[#68716B]">Dicadangkan</span>
+                        <p className="font-bold text-[#171A18]">{it.quantityReserved}</p>
+                      </div>
+                      <div>
+                        <span className="text-[#68716B]">Rusak</span>
+                        <p className="font-bold text-[#9F303F]">{it.quantityUnsellable}</p>
+                      </div>
+                      <div className="truncate">
+                        <span className="text-[#68716B]">Batch/Exp</span>
+                        <p className="font-mono text-[#171A18] truncate">
+                          {it.batchCode || it.expiryDate || '-'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Inline Minimum Threshold Editor */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <label
+                          htmlFor={`mob-min-${it.id}`}
+                          className="text-[11px] font-semibold text-[#68716B] shrink-0"
+                        >
+                          Batas Min:
+                        </label>
+                        <input
+                          id={`mob-min-${it.id}`}
+                          type="number"
+                          min={0}
+                          value={thresholdDrafts[it.id] ?? String(it.minStockThreshold)}
+                          onChange={(e) =>
+                            setThresholdDrafts((prev) => ({ ...prev, [it.id]: e.target.value }))
+                          }
+                          className="min-h-[40px] w-20 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2 text-center font-mono text-xs tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveThreshold(it)}
+                          className="min-h-[40px] rounded-[10px] border border-[#B9DBA0] bg-[#EAF6E5] px-3 text-xs font-bold text-[#174B3D] cursor-pointer"
+                        >
+                          Simpan
+                        </button>
+                      </div>
+                      {onSelectMenu && it.isLowStock ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectMenu('stock_procurement')}
+                          className="inline-flex min-h-[40px] items-center gap-1 rounded-[10px] bg-[#174B3D] px-3 text-xs font-bold text-[#FFFFFF] cursor-pointer"
+                        >
+                          <span>Order Pusat</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View (lg+) */}
+            <div className="mt-4 hidden overflow-x-auto lg:block">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
+                  <tr>
+                    <th className="px-3 py-2.5 font-semibold">Produk & SKU</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Tersedia</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Dicadangkan</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Rusak</th>
+                    <th className="px-3 py-2.5 font-semibold">Batch / Expiry</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Min. Stok</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
+                  {filtered.map((it) => (
+                    <tr key={it.id}>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <HubProductThumb src={it.imageUrl} name={it.productName} size="xs" />
+                          <div>
+                            <p className="font-semibold text-[#171A18]">{it.productName}</p>
+                            <p className="font-mono text-[11px] text-[#68716B]">
+                              {it.variantSku || it.productSku}
+                              {it.variantName ? ` · ${it.variantName}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-[#174B3D]">
+                        {it.quantityAvailable}
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[#68716B]">
+                        {it.quantityReserved}
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[#9F303F]">
+                        {it.quantityUnsellable}
+                      </td>
+                      <td className="px-3 py-2.5 text-[#68716B]">
+                        {it.batchCode || it.expiryDate
+                          ? `${it.batchCode || '-'} · ${it.expiryDate || '-'}`
+                          : '-'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label={`Batas minimum stok ${it.productName}`}
+                            value={thresholdDrafts[it.id] ?? String(it.minStockThreshold)}
+                            onChange={(e) =>
+                              setThresholdDrafts((prev) => ({
+                                ...prev,
+                                [it.id]: e.target.value,
+                              }))
+                            }
+                            className="w-16 rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2 py-1 text-right text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveThreshold(it)}
+                            className="rounded-[8px] border border-[#E7EBE8] px-2 py-1 text-[11px] font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+                          >
+                            Simpan
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <StatusBadge
+                          tone={it.isLowStock ? 'error' : 'success'}
+                          label={it.isLowStock ? 'Stok Rendah' : 'Aman'}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
     </div>
   );
 }
 
-export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard: () => Promise<void> }) {
+export function HubStockOpnamePanel({
+  onRefreshDashboard,
+}: {
+  onRefreshDashboard: () => Promise<void>;
+}) {
   const [items, setItems] = useState<any[]>([]);
   const [opnames, setOpnames] = useState<any[]>([]);
   const [corrections, setCorrections] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const [selectedProductId, setSelectedProductId] = useState('');
   const [physicalQty, setPhysicalQty] = useState('0');
@@ -201,7 +438,7 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
   }, []);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
   const handleRecordOpname = async (e: React.FormEvent) => {
@@ -220,7 +457,10 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
       }),
     });
     const json = await res.json();
-    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Stock opname dicatat.' });
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'Stock opname dicatat.',
+    });
     if (res.ok) {
       setOpnameNotes('');
       await loadAll();
@@ -244,7 +484,10 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
       }),
     });
     const json = await res.json();
-    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Pengajuan dikirim.' });
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'Pengajuan dikirim.',
+    });
     if (res.ok) {
       setCorrReason('');
       setCorrDelta('0');
@@ -254,7 +497,7 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {feedback ? (
         <div
           className={`rounded-[12px] border px-4 py-3 text-xs ${
@@ -272,14 +515,14 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
           <p className="text-xs text-[#68716B]">Memuat data Stock Opname Hub...</p>
         </Card>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-2">
-          <Card padding="lg">
+        <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+          <Card padding="lg" className="min-w-0 w-full border-[#E7EBE8]">
             <h4 className="font-display text-base font-bold text-[#171A18] flex items-center gap-2">
               <ClipboardCheck className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
               <span>Stock Opname Berkala Hub</span>
             </h4>
             <p className="mt-0.5 text-xs text-[#68716B]">
-              Bandingkan stok fisik rak dengan stok sistem. Jika ada selisih, sistem mengirim pengajuan koreksi ke Admin.
+              Bandingkan stok fisik rak dengan stok sistem. Selisih otomatis mengirim pengajuan koreksi ke Admin.
             </p>
             <form onSubmit={handleRecordOpname} className="mt-4 space-y-3 text-xs">
               <div>
@@ -290,7 +533,7 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                   id="opname-prod"
                   value={selectedProductId}
                   onChange={(e) => setSelectedProductId(e.target.value)}
-                  className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                  className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
                 >
                   {items.map((it) => (
                     <option key={it.id} value={it.productId}>
@@ -310,7 +553,7 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                   required
                   value={physicalQty}
                   onChange={(e) => setPhysicalQty(e.target.value)}
-                  className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                  className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
                 />
               </div>
               <div>
@@ -323,19 +566,24 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                   value={opnameNotes}
                   onChange={(e) => setOpnameNotes(e.target.value)}
                   placeholder="Nomor rak atau keterangan selisih..."
-                  className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                  className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
                 />
               </div>
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className="flex min-h-[44px] items-center gap-2.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={requestCorrection}
                   onChange={(e) => setRequestCorrection(e.target.checked)}
-                  className="accent-[#174B3D]"
+                  className="h-4 w-4 accent-[#174B3D]"
                 />
                 <span>Ajukan permintaan koreksi stok ke Admin jika terdapat selisih</span>
               </label>
-              <Button type="submit" variant="primary" size="sm" disabled={items.length === 0}>
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full sm:w-auto min-h-[44px]"
+                disabled={items.length === 0}
+              >
                 Catat Stock Opname
               </Button>
             </form>
@@ -343,14 +591,14 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
             {opnames.length > 0 ? (
               <div className="mt-4 divide-y divide-[#E7EBE8] border-t border-[#E7EBE8] pt-3 text-xs">
                 {opnames.slice(0, 8).map((o) => (
-                  <div key={o.id} className="flex items-center justify-between py-2">
-                    <div>
-                      <p className="font-mono font-bold text-[#171A18]">{o.opnameNumber}</p>
-                      <p className="text-[#68716B]">{o.productName}</p>
+                  <div key={o.id} className="flex items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0">
+                      <p className="font-mono font-bold text-[#171A18] truncate">{o.opnameNumber}</p>
+                      <p className="text-[#68716B] truncate">{o.productName}</p>
                     </div>
-                    <div className="text-right tabular-nums">
+                    <div className="shrink-0 text-right tabular-nums">
                       <p>
-                        Fisik {o.physicalCountedQty} vs Sistem {o.systemAvailableQty} (
+                        Fisik {o.physicalCountedQty} vs {o.systemAvailableQty} (
                         <strong>{o.varianceQty >= 0 ? `+${o.varianceQty}` : o.varianceQty}</strong>)
                       </p>
                       <p className="text-[11px] text-[#68716B]">{o.status}</p>
@@ -361,13 +609,13 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
             ) : null}
           </Card>
 
-          <Card padding="lg">
+          <Card padding="lg" className="min-w-0 w-full border-[#E7EBE8]">
             <h4 className="font-display text-base font-bold text-[#171A18] flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-[#8F5810]" aria-hidden="true" />
-              <span>Ajukan Koreksi Stok (Perlu Persetujuan Admin)</span>
+              <span>Ajukan Koreksi Stok (Persetujuan Admin)</span>
             </h4>
             <p className="mt-0.5 text-xs text-[#68716B]">
-              Hub tidak dapat mengubah saldo stok secara sepihak. Semua penyesuaian menunggu persetujuan Administrator.
+              Hub tidak mengubah saldo stok secara sepihak. Penyesuaian menunggu persetujuan Admin Pusat.
             </p>
             <form onSubmit={handleSubmitCorrection} className="mt-4 space-y-3 text-xs">
               <div className="grid gap-3 sm:grid-cols-2">
@@ -379,7 +627,7 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                     id="corr-prod"
                     value={corrProductId}
                     onChange={(e) => setCorrProductId(e.target.value)}
-                    className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                    className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
                   >
                     {items.map((it) => (
                       <option key={it.id} value={it.productId}>
@@ -396,9 +644,9 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                     id="corr-bucket"
                     value={corrBucket}
                     onChange={(e) => setCorrBucket(e.target.value as 'available' | 'unsellable')}
-                    className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                    className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
                   >
-                    <option value="available">Stok Siap Jual (Available)</option>
+                    <option value="available">Stok Siap Jual</option>
                     <option value="unsellable">Stok Rusak / Karantina</option>
                   </select>
                 </div>
@@ -413,12 +661,12 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                   required
                   value={corrDelta}
                   onChange={(e) => setCorrDelta(e.target.value)}
-                  className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                  className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
                 />
               </div>
               <div>
                 <label htmlFor="corr-reason" className="block font-semibold text-[#171A18]">
-                  Alasan Resmi Penyesuaian (Min 5 karakter) *
+                  Alasan Resmi Penyesuaian *
                 </label>
                 <input
                   id="corr-reason"
@@ -427,23 +675,28 @@ export function HubStockOpnamePanel({ onRefreshDashboard }: { onRefreshDashboard
                   value={corrReason}
                   onChange={(e) => setCorrReason(e.target.value)}
                   placeholder="Contoh: Kemasan bocor saat penanganan di rak gudang Hub"
-                  className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                  className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
                 />
               </div>
-              <Button type="submit" variant="outline" size="sm" disabled={items.length === 0}>
-                Kirim Permintaan Koreksi ke Admin
+              <Button
+                type="submit"
+                variant="outline"
+                className="w-full sm:w-auto min-h-[44px]"
+                disabled={items.length === 0}
+              >
+                Kirim Permintaan Koreksi
               </Button>
             </form>
 
             {corrections.length > 0 ? (
               <div className="mt-4 divide-y divide-[#E7EBE8] border-t border-[#E7EBE8] pt-3 text-xs">
                 {corrections.slice(0, 8).map((c) => (
-                  <div key={c.id} className="flex items-center justify-between py-2">
-                    <div>
-                      <p className="font-mono font-bold text-[#171A18]">
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0">
+                      <p className="font-mono font-bold text-[#171A18] truncate">
                         {c.correctionNumber} · {c.productName}
                       </p>
-                      <p className="text-[#68716B]">{c.reason}</p>
+                      <p className="text-[#68716B] truncate">{c.reason}</p>
                     </div>
                     <StatusBadge
                       tone={
@@ -495,7 +748,10 @@ export function HubProcurementPanel({
   const [notes, setNotes] = useState('');
   const [payRefDrafts, setPayRefDrafts] = useState<Record<string, string>>({});
   const [revisionNoteDrafts, setRevisionNoteDrafts] = useState<Record<string, string>>({});
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     const [srcRes, catRes, poRes] = await Promise.all([
@@ -514,22 +770,30 @@ export function HubProcurementPanel({
     setCatalog(cats);
     setOrders(Array.isArray(poJson.items) ? poJson.items : []);
     if (srcs.length > 0 && !selectedSourceKey) {
-      setSelectedSourceKey(`${srcs[0].sourceType}::${srcs[0].sourceWarehouseId ?? srcs[0].warehouseId ?? 'wh-main-central'}`);
+      setSelectedSourceKey(
+        `${srcs[0].sourceType}::${srcs[0].sourceWarehouseId ?? srcs[0].warehouseId ?? 'wh-main-central'}`
+      );
     }
     if (cats.length > 0 && !selectedProdId) {
-      const firstConfigured = cats.find((p: any) => p.pricing?.hubPriceConfigured && p.pricing?.hubPrice > 0);
+      const firstConfigured = cats.find(
+        (p: any) => p.pricing?.hubPriceConfigured && p.pricing?.hubPrice > 0
+      );
       setSelectedProdId(firstConfigured?.id ?? cats[0].id);
     }
   }, [selectedSourceKey, selectedProdId]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const selectedProduct = catalog.find((p) => p.id === selectedProdId) ?? null;
   const selectedProductHasHubPrice = Boolean(
     selectedProduct?.pricing?.hubPriceConfigured && selectedProduct?.pricing?.hubPrice > 0
   );
+  const estimatedSubtotal =
+    selectedProductHasHubPrice && Number(qty) > 0
+      ? Number(selectedProduct.pricing.hubPrice) * Number(qty)
+      : 0;
 
   const handleSubmitPo = async (saveAsDraft: boolean) => {
     setFeedback(null);
@@ -546,7 +810,8 @@ export function HubProcurementPanel({
     if (!selectedProductHasHubPrice) {
       setFeedback({
         type: 'error',
-        message: 'Harga beli khusus DGOINKS Hub untuk produk ini belum ditetapkan oleh Admin Perusahaan.',
+        message:
+          'Harga beli khusus DGOINKS Hub untuk produk ini belum ditetapkan oleh Admin Perusahaan.',
       });
       return;
     }
@@ -566,7 +831,10 @@ export function HubProcurementPanel({
       }),
     });
     const json = await res.json();
-    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Pengadaan dikirim.' });
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'Pengadaan dikirim.',
+    });
     if (res.ok) {
       setNotes('');
       await loadData();
@@ -586,7 +854,10 @@ export function HubProcurementPanel({
       }),
     });
     const json = await res.json();
-    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'PO dikirim ulang.' });
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'PO dikirim ulang.',
+    });
     if (res.ok) {
       await loadData();
       await onRefreshDashboard();
@@ -602,7 +873,10 @@ export function HubProcurementPanel({
       body: JSON.stringify({ reason: 'Dibatalkan oleh DGOINKS Hub sebelum pengiriman' }),
     });
     const json = await res.json();
-    setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'PO dibatalkan.' });
+    setFeedback({
+      type: res.ok ? 'success' : 'error',
+      message: json.message ?? 'PO dibatalkan.',
+    });
     if (res.ok) {
       await loadData();
       await onRefreshDashboard();
@@ -611,12 +885,15 @@ export function HubProcurementPanel({
 
   const handleSendPayRef = async (poId: string) => {
     const ref = payRefDrafts[poId] ?? '';
-    const res = await apiFetch(`/api/hub/procurement/${encodeURIComponent(poId)}/payment-reference`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ paymentReference: ref }),
-    });
+    const res = await apiFetch(
+      `/api/hub/procurement/${encodeURIComponent(poId)}/payment-reference`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ paymentReference: ref }),
+      }
+    );
     const json = await res.json();
     setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Tersimpan.' });
     if (res.ok) await loadData();
@@ -625,12 +902,14 @@ export function HubProcurementPanel({
   const getStatusTone = (st: string) => {
     if (['RECEIVED', 'COMPLETED'].includes(st)) return 'success' as const;
     if (['REJECTED', 'CANCELLED', 'REVISION_REQUIRED'].includes(st)) return 'error' as const;
-    if (['SHIPPED', 'PARTIALLY_RECEIVED', 'PAYMENT_VERIFIED', 'APPROVED'].includes(st)) return 'info' as const;
+    if (['SHIPPED', 'PARTIALLY_RECEIVED', 'PAYMENT_VERIFIED', 'APPROVED'].includes(st)) {
+      return 'info' as const;
+    }
     return 'warning' as const;
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {feedback ? (
         <div
           className={`rounded-[12px] border px-4 py-3 text-xs ${
@@ -644,19 +923,19 @@ export function HubProcurementPanel({
       ) : null}
 
       {mode === 'procure' ? (
-        <Card padding="lg">
+        <Card padding="lg" className="border-[#E7EBE8]">
           <h3 className="font-display text-lg font-bold text-[#171A18] flex items-center gap-2">
             <PackagePlus className="h-5 w-5 text-[#174B3D]" aria-hidden="true" />
-            <span>Pengadaan Stok Resmi Hub (Langsung ke Pusat PT AINK JAYA SEJAHTERA)</span>
+            <span>Pengadaan Stok Resmi ke PT AINK JAYA SEJAHTERA</span>
           </h3>
           <p className="mt-0.5 text-xs text-[#68716B]">
-            Sesuai kebijakan resmi DGOINKS, seluruh pengadaan stok Hub bersumber langsung dari Perusahaan Pusat menggunakan Harga Beli Hub resmi.
+            Seluruh pengadaan stok DGOINKS Hub dilakukan langsung ke Perusahaan Pusat menggunakan Harga Beli Hub resmi.
           </p>
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              handleSubmitPo(false);
+              void handleSubmitPo(false);
             }}
             className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs"
           >
@@ -668,7 +947,7 @@ export function HubProcurementPanel({
                 id="hub-po-source"
                 value={selectedSourceKey}
                 onChange={(e) => setSelectedSourceKey(e.target.value)}
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
               >
                 {sources.map((s) => {
                   const k = `${s.sourceType}::${s.sourceWarehouseId ?? s.warehouseId ?? 'wh-main-central'}`;
@@ -688,7 +967,7 @@ export function HubProcurementPanel({
                 id="hub-po-prod"
                 value={selectedProdId}
                 onChange={(e) => setSelectedProdId(e.target.value)}
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
               >
                 {catalog.map((p) => {
                   const hasHub = Boolean(p.pricing?.hubPriceConfigured && p.pricing?.hubPrice > 0);
@@ -714,7 +993,7 @@ export function HubProcurementPanel({
                 required
                 value={qty}
                 onChange={(e) => setQty(e.target.value)}
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm tabular-nums"
               />
             </div>
             <div>
@@ -725,7 +1004,7 @@ export function HubProcurementPanel({
                 id="hub-po-terms"
                 value={payTerms}
                 onChange={(e) => setPayTerms(e.target.value as 'prepaid' | 'credit_terms')}
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
               >
                 <option value="prepaid">Prepaid (Lunas Sebelum Kirim)</option>
                 <option value="credit_terms">Termin Perusahaan (Persetujuan Admin)</option>
@@ -741,21 +1020,28 @@ export function HubProcurementPanel({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Kebutuhan restock mingguan Hub..."
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
               />
             </div>
 
             {selectedProduct && !selectedProductHasHubPrice ? (
-              <div className="sm:col-span-2 lg:col-span-4 rounded-[10px] border border-[#F4CCD1] bg-[#FCEEEF] px-3 py-2 text-[#9F303F]">
-                Produk <strong>{selectedProduct.name}</strong> belum memiliki harga resmi pengadaan Hub (tier hub). Silakan pilih produk lain atau hubungi Administrator Pusat.
+              <div className="sm:col-span-2 lg:col-span-4 rounded-[12px] border border-[#F4CCD1] bg-[#FCEEEF] px-3.5 py-2.5 text-[#9F303F]">
+                Produk <strong>{selectedProduct.name}</strong> belum memiliki harga resmi pengadaan Hub. Hubungi Administrator Pusat.
+              </div>
+            ) : estimatedSubtotal > 0 ? (
+              <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between rounded-[12px] border border-[#B9DBA0] bg-[#EAF6E5]/65 px-4 py-2.5 text-xs">
+                <span className="font-semibold text-[#174B3D]">Estimasi Total PO ke Pusat:</span>
+                <span className="font-display text-base font-bold tabular-nums text-[#174B3D]">
+                  {formatCurrencyAmount(estimatedSubtotal, 'IDR')}
+                </span>
               </div>
             ) : null}
 
-            <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap gap-2">
+            <div className="sm:col-span-2 lg:col-span-4 flex flex-col gap-2 sm:flex-row">
               <Button
                 type="submit"
                 variant="primary"
-                size="sm"
+                className="w-full sm:w-auto min-h-[44px]"
                 disabled={!selectedProdId || !selectedProductHasHubPrice}
               >
                 Kirim Pengadaan ke Pusat
@@ -763,9 +1049,9 @@ export function HubProcurementPanel({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                className="w-full sm:w-auto min-h-[44px]"
                 disabled={!selectedProdId || !selectedProductHasHubPrice}
-                onClick={() => handleSubmitPo(true)}
+                onClick={() => void handleSubmitPo(true)}
               >
                 Simpan sebagai Draft PO
               </Button>
@@ -774,24 +1060,28 @@ export function HubProcurementPanel({
         </Card>
       ) : null}
 
-      <Card padding="lg">
+      <Card padding="lg" className="border-[#E7EBE8]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="font-display text-base font-bold text-[#171A18]">
-              {mode === 'history' ? 'Riwayat & Status 15-Tahap Purchase Order Hub' : 'Daftar Pengadaan Stok Hub Terbaru'}
+              {mode === 'history'
+                ? 'Riwayat & Status Purchase Order Hub'
+                : 'Daftar Pengadaan Stok Hub Terbaru'}
             </h4>
             <p className="text-xs text-[#68716B]">
-              Pantau pengajuan, revisi, verifikasi pembayaran, pengiriman Pusat, dan nomor resi.
+              Pantau persetujuan PO, referensi transfer Pusat, dan nomor resi kiriman.
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={loadData}>
+          <Button variant="outline" size="sm" onClick={() => void loadData()}>
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Segarkan</span>
           </Button>
         </div>
 
         {orders.length === 0 ? (
-          <p className="mt-3 text-xs text-[#68716B]">Belum ada dokumen Purchase Order pengadaan stok Hub.</p>
+          <p className="mt-3 text-xs text-[#68716B]">
+            Belum ada dokumen Purchase Order pengadaan stok Hub.
+          </p>
         ) : (
           <div className="mt-4 space-y-3">
             {orders.map((po) => {
@@ -799,13 +1089,16 @@ export function HubProcurementPanel({
               const canEditOrResubmit = st === 'DRAFT' || st === 'REVISION_REQUIRED';
               const canCancel = CANCELLABLE_PO_STAGES.has(st);
               return (
-                <div key={po.id} className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 text-xs space-y-2.5">
+                <div
+                  key={po.id}
+                  className="rounded-[16px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 text-xs space-y-2.5"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-mono font-bold text-[#171A18]">{po.poNumber}</span> ·{' '}
-                      <span className="text-[#68716B]">{po.sourceLabelSnapshot}</span>
+                    <div className="min-w-0">
+                      <span className="font-mono font-bold text-[#171A18]">{po.poNumber}</span>
+                      <p className="text-[11px] text-[#68716B] truncate">{po.sourceLabelSnapshot}</p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge tone={getStatusTone(st)} label={`${st} (${po.paymentStatus})`} />
                       <span className="font-bold tabular-nums text-[#174B3D]">
                         {formatCurrencyAmount(po.totalAmount, po.currency)}
@@ -814,15 +1107,15 @@ export function HubProcurementPanel({
                   </div>
 
                   {Array.isArray(po.items) && po.items.length > 0 ? (
-                    <div className="rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] p-2 space-y-1 tabular-nums">
+                    <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5 space-y-1.5 tabular-nums">
                       {po.items.map((it: any) => (
                         <div key={it.id} className="flex flex-wrap justify-between gap-2">
                           <span className="font-medium text-[#171A18]">{it.productNameSnapshot}</span>
-                          <span className="text-[#68716B]">
-                            Dipesan: <strong>{it.quantityOrdered}</strong> · Dikirim: <strong>{it.quantityShipped ?? 0}</strong> · Diterima:{' '}
+                          <span className="text-[11px] text-[#68716B]">
+                            Pesan: <strong>{it.quantityOrdered}</strong> · Kirim:{' '}
+                            <strong>{it.quantityShipped ?? 0}</strong> · Terima:{' '}
                             <strong>{it.quantityReceived ?? 0}</strong>
-                            {it.batchCode ? ` · Batch ${it.batchCode}` : ''}
-                            {it.expiryDate ? ` · Exp ${it.expiryDate}` : ''}
+                            {it.batchCode ? ` · ${it.batchCode}` : ''}
                           </span>
                         </div>
                       ))}
@@ -830,7 +1123,7 @@ export function HubProcurementPanel({
                   ) : null}
 
                   {po.revisionNotes ? (
-                    <p className="rounded-[8px] border border-[#F4CCD1] bg-[#FCEEEF] px-2.5 py-1.5 text-[#9F303F]">
+                    <p className="rounded-[10px] border border-[#F4CCD1] bg-[#FCEEEF] px-3 py-2 text-[#9F303F]">
                       Catatan Revisi Admin: {po.revisionNotes}
                     </p>
                   ) : null}
@@ -842,39 +1135,62 @@ export function HubProcurementPanel({
                     </p>
                   ) : null}
 
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:flex-wrap sm:items-center">
                     {canEditOrResubmit ? (
                       <>
                         <input
                           type="text"
                           value={revisionNoteDrafts[po.id] ?? po.notes ?? ''}
-                          onChange={(e) => setRevisionNoteDrafts((p) => ({ ...p, [po.id]: e.target.value }))}
+                          onChange={(e) =>
+                            setRevisionNoteDrafts((p) => ({ ...p, [po.id]: e.target.value }))
+                          }
                           placeholder="Catatan revisi / pembaruan..."
-                          className="h-8 flex-1 min-w-[180px] rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                          className="min-h-[40px] w-full flex-1 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 sm:min-w-[180px]"
                         />
-                        <Button type="button" variant="primary" size="sm" onClick={() => handleResubmitPo(po.id)}>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          className="min-h-[40px]"
+                          onClick={() => void handleResubmitPo(po.id)}
+                        >
                           {st === 'DRAFT' ? 'Ajukan ke Pusat' : 'Kirim Ulang Revisi'}
                         </Button>
                       </>
                     ) : null}
 
-                    {po.paymentStatus !== 'PAID' && !['REJECTED', 'CANCELLED', 'COMPLETED'].includes(st) ? (
+                    {po.paymentStatus !== 'PAID' &&
+                    !['REJECTED', 'CANCELLED', 'COMPLETED'].includes(st) ? (
                       <>
                         <input
                           type="text"
                           value={payRefDrafts[po.id] ?? po.paymentReference ?? ''}
-                          onChange={(e) => setPayRefDrafts((p) => ({ ...p, [po.id]: e.target.value }))}
+                          onChange={(e) =>
+                            setPayRefDrafts((p) => ({ ...p, [po.id]: e.target.value }))
+                          }
                           placeholder="No. Referensi Pembayaran..."
-                          className="h-8 flex-1 min-w-[180px] rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                          className="min-h-[40px] w-full flex-1 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 sm:min-w-[180px]"
                         />
-                        <Button type="button" variant="outline" size="sm" onClick={() => handleSendPayRef(po.id)}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-[40px]"
+                          onClick={() => void handleSendPayRef(po.id)}
+                        >
                           Kirim Ref. Bayar
                         </Button>
                       </>
                     ) : null}
 
                     {canCancel ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => handleCancelPo(po.id)}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-[40px]"
+                        onClick={() => void handleCancelPo(po.id)}
+                      >
                         Batalkan PO
                       </Button>
                     ) : null}
@@ -889,7 +1205,11 @@ export function HubProcurementPanel({
   );
 }
 
-export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashboard: () => Promise<void> }) {
+export function HubGoodsReceivingPanel({
+  onRefreshDashboard,
+}: {
+  onRefreshDashboard: () => Promise<void>;
+}) {
   const [procOrders, setProcOrders] = useState<any[]>([]);
   const [receipts, setReceipts] = useState<any[]>([]);
   const [selectedPoId, setSelectedPoId] = useState('');
@@ -898,7 +1218,10 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
   const [batchCodes, setBatchCodes] = useState<Record<string, string>>({});
   const [expiryDates, setExpiryDates] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState('');
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -919,7 +1242,7 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
   }, [selectedPoId]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const selectedPo = procOrders.find((p) => p.id === selectedPoId) ?? null;
@@ -959,7 +1282,10 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
         }),
       });
       const json = await res.json();
-      setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'Penerimaan dicatat.' });
+      setFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: json.message ?? 'Penerimaan dicatat.',
+      });
       if (res.ok) {
         setNotes('');
         await loadData();
@@ -971,7 +1297,7 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {feedback ? (
         <div
           className={`rounded-[12px] border px-4 py-3 text-xs ${
@@ -984,16 +1310,16 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
         </div>
       ) : null}
 
-      <Card padding="lg">
+      <Card padding="lg" className="border-[#E7EBE8]">
         <h3 className="font-display text-lg font-bold text-[#171A18]">
-          Konfirmasi Penerimaan Barang Hub (Goods Receiving)
+          Konfirmasi Penerimaan Barang (GRN)
         </h3>
         <p className="mt-0.5 text-xs text-[#68716B]">
           Stok baru masuk ke saldo tersedia Hub setelah penerimaan dikonfirmasi. Barang rusak dicatat terpisah dan selisih dilaporkan ke Admin.
         </p>
 
         {procOrders.length === 0 ? (
-          <p className="mt-4 text-xs text-[#68716B]">
+          <p className="mt-4 rounded-[12px] border border-dashed border-[#E7EBE8] bg-[#F8FAF8] p-4 text-xs text-[#68716B]">
             Tidak ada dokumen pengadaan berstatus SHIPPED atau PARTIALLY_RECEIVED yang menunggu penerimaan saat ini.
           </p>
         ) : (
@@ -1006,7 +1332,7 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
                 id="grn-po-select"
                 value={selectedPoId}
                 onChange={(e) => setSelectedPoId(e.target.value)}
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
               >
                 {procOrders.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1017,19 +1343,20 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
             </div>
 
             {selectedPo ? (
-              <div className="space-y-2">
+              <div className="space-y-3">
                 {(selectedPo.items ?? []).map((it: any) => {
                   const ceiling = it.quantityShipped > 0 ? it.quantityShipped : it.quantityOrdered;
                   const remaining = Math.max(0, ceiling - (it.quantityReceived ?? 0));
                   return (
                     <div
                       key={it.id}
-                      className="grid gap-3 sm:grid-cols-6 items-center rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-3"
+                      className="grid gap-3 sm:grid-cols-6 items-center rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5"
                     >
                       <div className="sm:col-span-2">
                         <p className="font-semibold text-[#171A18]">{it.productNameSnapshot}</p>
-                        <p className="text-[#68716B]">
-                          Dikirim: {ceiling} · Sudah diterima: {it.quantityReceived ?? 0} · Sisa: {remaining} unit
+                        <p className="text-[#68716B] tabular-nums">
+                          Dikirim: {ceiling} · Diterima: {it.quantityReceived ?? 0} · Sisa:{' '}
+                          <strong>{remaining}</strong> unit
                         </p>
                       </div>
                       <div>
@@ -1043,11 +1370,14 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
                           max={remaining}
                           value={goodQtys[it.id] ?? String(remaining)}
                           onChange={(e) => setGoodQtys((p) => ({ ...p, [it.id]: e.target.value }))}
-                          className="mt-0.5 h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2"
+                          className="mt-0.5 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
                         />
                       </div>
                       <div>
-                        <label htmlFor={`grn-dmg-${it.id}`} className="block text-[11px] font-semibold text-[#9F303F]">
+                        <label
+                          htmlFor={`grn-dmg-${it.id}`}
+                          className="block text-[11px] font-semibold text-[#9F303F]"
+                        >
                           Rusak / Cacat
                         </label>
                         <input
@@ -1057,7 +1387,7 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
                           max={remaining}
                           value={damagedQtys[it.id] ?? '0'}
                           onChange={(e) => setDamagedQtys((p) => ({ ...p, [it.id]: e.target.value }))}
-                          className="mt-0.5 h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2"
+                          className="mt-0.5 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
                         />
                       </div>
                       <div>
@@ -1070,7 +1400,7 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
                           value={batchCodes[it.id] ?? it.batchCode ?? ''}
                           onChange={(e) => setBatchCodes((p) => ({ ...p, [it.id]: e.target.value }))}
                           placeholder="BATCH-01"
-                          className="mt-0.5 h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2"
+                          className="mt-0.5 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
                         />
                       </div>
                       <div>
@@ -1082,7 +1412,7 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
                           type="date"
                           value={expiryDates[it.id] ?? it.expiryDate ?? ''}
                           onChange={(e) => setExpiryDates((p) => ({ ...p, [it.id]: e.target.value }))}
-                          className="mt-0.5 h-8 w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2"
+                          className="mt-0.5 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
                         />
                       </div>
                     </div>
@@ -1101,11 +1431,16 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Kondisi segel kemasan, keterangan selisih bila ada..."
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                className="mt-1 min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
               />
             </div>
 
-            <Button type="submit" variant="primary" size="sm" disabled={submitting}>
+            <Button
+              type="submit"
+              variant="primary"
+              className="w-full sm:w-auto min-h-[44px]"
+              disabled={submitting}
+            >
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
               <span>{submitting ? 'Memproses...' : 'Konfirmasi Penerimaan & Tambah Stok Hub'}</span>
             </Button>
@@ -1113,17 +1448,22 @@ export function HubGoodsReceivingPanel({ onRefreshDashboard }: { onRefreshDashbo
         )}
       </Card>
 
-      <Card padding="lg">
-        <h4 className="font-display text-base font-bold text-[#171A18]">Riwayat Penerimaan Barang (GRN)</h4>
+      <Card padding="lg" className="border-[#E7EBE8]">
+        <h4 className="font-display text-base font-bold text-[#171A18]">
+          Riwayat Penerimaan Barang (GRN)
+        </h4>
         {receipts.length === 0 ? (
           <p className="mt-3 text-xs text-[#68716B]">Belum ada dokumen penerimaan barang.</p>
         ) : (
           <div className="mt-3 space-y-2.5 text-xs">
             {receipts.map((r) => (
-              <div key={r.id} className="rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 flex flex-wrap justify-between gap-2">
-                <div>
+              <div
+                key={r.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] p-3"
+              >
+                <div className="min-w-0">
                   <p className="font-mono font-bold text-[#171A18]">{r.receiptNumber}</p>
-                  <p className="text-[#68716B]">{r.sourceLabel}</p>
+                  <p className="text-[#68716B] truncate">{r.sourceLabel}</p>
                 </div>
                 <StatusBadge
                   tone={r.hasDiscrepancy ? 'warning' : 'success'}
@@ -1158,12 +1498,12 @@ export function HubStockMovementsPanel() {
   }, []);
 
   return (
-    <Card padding="lg">
+    <Card padding="lg" className="border-[#E7EBE8]">
       <h3 className="font-display text-lg font-bold text-[#171A18]">
         Mutasi Stok Mini Warehouse Hub (Audit Trail)
       </h3>
       <p className="mt-0.5 text-xs text-[#68716B]">
-        Riwayat mutasi stok tidak dapat diubah secara manual: penerimaan barang, penjualan POS, pengiriman Hub, pembatalan, dan koreksi disetujui Admin.
+        Buku besar pergerakan stok: penerimaan barang, penjualan POS, pengiriman Hub, pembatalan, dan koreksi disetujui Admin.
       </p>
 
       {loading ? (
@@ -1171,38 +1511,77 @@ export function HubStockMovementsPanel() {
       ) : items.length === 0 ? (
         <p className="mt-4 text-xs text-[#68716B]">Belum ada mutasi stok tercatat.</p>
       ) : (
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#F8FAF8] border-b border-[#E7EBE8] text-[#68716B]">
-              <tr>
-                <th className="px-3 py-2 font-semibold">Waktu</th>
-                <th className="px-3 py-2 font-semibold">Produk</th>
-                <th className="px-3 py-2 font-semibold">Jenis</th>
-                <th className="px-3 py-2 font-semibold text-right">Delta</th>
-                <th className="px-3 py-2 font-semibold text-right">Saldo</th>
-                <th className="px-3 py-2 font-semibold">Keterangan</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
-              {items.map((m) => (
-                <tr key={m.id}>
-                  <td className="px-3 py-2 font-mono text-[11px] text-[#68716B] whitespace-nowrap">
-                    {String(m.createdAt ?? '').slice(0, 16).replace('T', ' ')}
-                  </td>
-                  <td className="px-3 py-2 font-semibold text-[#171A18]">{m.productName}</td>
-                  <td className="px-3 py-2 text-[#68716B]">{m.movementType}</td>
-                  <td className={`px-3 py-2 text-right font-bold ${m.quantityDelta >= 0 ? 'text-[#174B3D]' : 'text-[#9F303F]'}`}>
+        <>
+          {/* Mobile Cards (< md) */}
+          <div className="mt-4 space-y-2.5 md:hidden">
+            {items.map((m) => (
+              <div
+                key={m.id}
+                className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 text-xs space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#171A18] truncate">{m.productName}</p>
+                    <p className="font-mono text-[11px] text-[#68716B]">
+                      {String(m.createdAt ?? '').slice(0, 16).replace('T', ' ')} · {m.movementType}
+                    </p>
+                  </div>
+                  <span
+                    className={`font-mono text-sm font-bold tabular-nums ${
+                      m.quantityDelta >= 0 ? 'text-[#174B3D]' : 'text-[#9F303F]'
+                    }`}
+                  >
                     {m.quantityDelta >= 0 ? `+${m.quantityDelta}` : m.quantityDelta}
-                  </td>
-                  <td className="px-3 py-2 text-right text-[#68716B]">
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[#68716B] tabular-nums">
+                  <span className="truncate pr-2">{m.reason}</span>
+                  <span className="shrink-0 font-mono">
                     {m.quantityBefore} → <strong className="text-[#171A18]">{m.quantityAfter}</strong>
-                  </td>
-                  <td className="px-3 py-2 text-[#68716B]">{m.reason}</td>
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop / Tablet Table (md+) */}
+          <div className="mt-4 hidden overflow-x-auto md:block">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">Waktu</th>
+                  <th className="px-3 py-2 font-semibold">Produk</th>
+                  <th className="px-3 py-2 font-semibold">Jenis</th>
+                  <th className="px-3 py-2 text-right font-semibold">Delta</th>
+                  <th className="px-3 py-2 text-right font-semibold">Saldo</th>
+                  <th className="px-3 py-2 font-semibold">Keterangan</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
+                {items.map((m) => (
+                  <tr key={m.id}>
+                    <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#68716B]">
+                      {String(m.createdAt ?? '').slice(0, 16).replace('T', ' ')}
+                    </td>
+                    <td className="px-3 py-2 font-semibold text-[#171A18]">{m.productName}</td>
+                    <td className="px-3 py-2 text-[#68716B]">{m.movementType}</td>
+                    <td
+                      className={`px-3 py-2 text-right font-bold ${
+                        m.quantityDelta >= 0 ? 'text-[#174B3D]' : 'text-[#9F303F]'
+                      }`}
+                    >
+                      {m.quantityDelta >= 0 ? `+${m.quantityDelta}` : m.quantityDelta}
+                    </td>
+                    <td className="px-3 py-2 text-right text-[#68716B]">
+                      {m.quantityBefore} → <strong className="text-[#171A18]">{m.quantityAfter}</strong>
+                    </td>
+                    <td className="px-3 py-2 text-[#68716B]">{m.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </Card>
   );

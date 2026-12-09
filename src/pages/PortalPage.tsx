@@ -219,8 +219,14 @@ export function PortalPage({
   }, [availableWorkspaces.length, defaultWorkspaceRole, activeWorkspaceRole]);
 
   const [activeTab, setActiveTab] = useState<PortalTab>(() => {
-    if (!isStaffOps && defaultWorkspaceRole === 'customer_member' && (initialTab === 'kemitraan_saya' || initialTab === 'notifications')) {
-      return 'role_workspace';
+    if (
+      !isStaffOps &&
+      (defaultWorkspaceRole === 'customer_member' || defaultWorkspaceRole === 'dgoinks_hub') &&
+      (initialTab === 'kemitraan_saya' || initialTab === 'notifications')
+    ) {
+      if (defaultWorkspaceRole === 'customer_member' || initialTab === 'notifications') {
+        return 'role_workspace';
+      }
     }
     return postLoginDestination?.portalTab ?? (isStaffOps ? 'operations_dashboard' : 'role_workspace');
   });
@@ -230,6 +236,9 @@ export function PortalPage({
   const [memberInitialAccountSection, setMemberInitialAccountSection] = useState<
     'menu' | 'profile' | 'digital_card' | 'addresses' | 'notifications' | 'kemitraan_saya' | 'help' | 'security'
   >(() => (initialTab === 'kemitraan_saya' ? 'kemitraan_saya' : initialTab === 'notifications' ? 'notifications' : 'menu'));
+  const [hubInitialMenu, setHubInitialMenu] = useState<string | undefined>(() =>
+    defaultWorkspaceRole === 'dgoinks_hub' && initialTab === 'notifications' ? 'notifications' : undefined
+  );
 
   useEffect(() => {
     if (!isStaffOps && defaultWorkspaceRole === 'customer_member') {
@@ -248,6 +257,12 @@ export function PortalPage({
         return;
       }
     }
+    if (!isStaffOps && defaultWorkspaceRole === 'dgoinks_hub' && initialTab === 'notifications') {
+      setActiveWorkspaceRole('dgoinks_hub');
+      setActiveTab('role_workspace');
+      setHubInitialMenu('notifications');
+      return;
+    }
     if (initialTab === 'kemitraan_saya') {
       setActiveTab('kemitraan_saya');
     } else if (initialTab === 'notifications') {
@@ -257,6 +272,7 @@ export function PortalPage({
       setActiveTab(postLoginDestination.portalTab);
       setMemberInitialTab('beranda');
       setMemberInitialAccountSection('menu');
+      setHubInitialMenu(undefined);
     }
   }, [initialTab, user?.id, defaultWorkspaceRole, isStaffOps]);
 
@@ -477,11 +493,13 @@ export function PortalPage({
     setActiveTab('role_workspace');
   };
 
-  // Dedicated full-bleed mobile-first Virtual Office shell for Affiliate Reseller & Customer Member
+  // Dedicated full-bleed mobile-first Virtual Office shell for Affiliate Reseller, Customer Member & DGOINKS Hub
   if (
     !isStaffOps &&
     currentTab === 'role_workspace' &&
-    (activeWorkspaceRole === 'reseller' || activeWorkspaceRole === 'customer_member')
+    (activeWorkspaceRole === 'reseller' ||
+      activeWorkspaceRole === 'customer_member' ||
+      activeWorkspaceRole === 'dgoinks_hub')
   ) {
     return (
       <div className="min-h-screen bg-[#F8FAF8] text-[#171A18]">
@@ -506,6 +524,7 @@ export function PortalPage({
             partnerInventory={partnerInventory}
             initialMemberTab={memberInitialTab}
             initialMemberAccountSection={memberInitialAccountSection}
+            initialHubMenu={hubInitialMenu}
             isWishlisted={isWishlisted}
             onToggleWishlist={onToggleWishlist}
             onAddToCart={onAddToCart}

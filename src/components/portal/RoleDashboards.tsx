@@ -40,6 +40,7 @@ interface RoleDashboardsProps {
   partnerInventory: InventoryStockRecord[];
   initialMemberTab?: CustomerMemberTabKey;
   initialMemberAccountSection?: CustomerAccountSection;
+  initialHubMenu?: string;
   isWishlisted?: (productId: string, variantId?: string | null) => boolean;
   onToggleWishlist?: (product: ProductRecord, variant?: ProductVariantSummary | null) => void;
   onAddToCart?: (product: ProductRecord, qty?: number, variant?: ProductVariantSummary | null) => void;
@@ -83,6 +84,7 @@ export function RoleDashboardView({
   partnerInventory,
   initialMemberTab = 'beranda',
   initialMemberAccountSection = 'menu',
+  initialHubMenu,
   isWishlisted = () => false,
   onToggleWishlist = () => {},
   onAddToCart = () => {},
@@ -138,8 +140,18 @@ export function RoleDashboardView({
     return (
       <DgoinksHubWorkspace
         user={user}
+        unreadNotifCount={unreadNotifCount}
+        availableWorkspaces={availableWorkspaces}
+        activeWorkspaceRole={resolvedKind}
+        primaryWorkspaceRole={primaryWorkspaceRole ?? resolvedKind}
+        initialMenu={initialHubMenu}
+        onUnreadNotifCountChange={onUnreadNotifCountChange}
+        onSwitchWorkspace={onSwitchWorkspace}
+        onSetPrimaryWorkspace={onSetPrimaryWorkspace}
+        onOpenPortalTab={(tab) => onSwitchPortalTab(tab)}
         onNavigate={onNavigate}
         onPublicDataChanged={onPublicDataChanged}
+        onLogout={onLogout}
       />
     );
   }

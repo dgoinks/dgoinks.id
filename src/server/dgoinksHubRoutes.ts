@@ -80,6 +80,10 @@ import {
   type HubPosBuyerType,
   type HubPosFulfillmentKind,
 } from '../shared/dgoinksHub';
+import {
+  buildHubAnalyticsBuckets,
+  buildHubRecentActivities,
+} from '../shared/hubMobileDashboard';
 import { generateOperationalCode } from '../shared/operations';
 import { emitAdminNotification } from './enterpriseNotifications';
 import {
@@ -718,12 +722,16 @@ export function registerDgoinksHubRoutes(app: Express) {
           resellerPoRows,
           procRows,
           opCostRows,
+          grnRows,
+          unreadNotifRows,
         ] = await Promise.all([
           db
             .select({
               id: inventoryBalances.id,
               productId: inventoryBalances.productId,
               productName: products.name,
+              productSku: products.sku,
+              imageUrl: products.imageUrl,
               variantId: inventoryBalances.variantId,
               variantKey: inventoryBalances.variantKey,
               quantityAvailable: inventoryBalances.quantityAvailable,
@@ -761,7 +769,8 @@ export function registerDgoinksHubRoutes(app: Express) {
           db
             .select()
             .from(hubPosTransactions)
-            .where(eq(hubPosTransactions.hubPartnerId, ctx.hubPartnerId)),
+            .where(eq(hubPosTransactions.hubPartnerId, ctx.hubPartnerId))
+            .orderBy(desc(hubPosTransactions.createdAt)),
           db
             .select()
             .from(resellerStockOrders)
@@ -774,11 +783,27 @@ export function registerDgoinksHubRoutes(app: Express) {
           db
             .select()
             .from(hubProcurementOrders)
-            .where(eq(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId)),
+            .where(eq(hubProcurementOrders.hubPartnerId, ctx.hubPartnerId))
+            .orderBy(desc(hubProcurementOrders.createdAt)),
           db
             .select()
             .from(hubOperationalCosts)
             .where(eq(hubOperationalCosts.hubPartnerId, ctx.hubPartnerId)),
+          db
+            .select({
+              id: hubGoodsReceipts.id,
+              receiptNumber: hubGoodsReceipts.receiptNumber,
+              status: hubGoodsReceipts.status,
+              receivedAt: hubGoodsReceipts.receivedAt,
+            })
+            .from(hubGoodsReceipts)
+            .where(eq(hubGoodsReceipts.hubPartnerId, ctx.hubPartnerId))
+            .orderBy(desc(hubGoodsReceipts.receivedAt))
+            .limit(8),
+          db
+            .select({ id: notifications.id })
+            .from(notifications)
+            .where(and(eq(notifications.recipientUserId, ctx.userId), eq(notifications.isRead, false))),
         ]);
 
         const dropshipOrderIds = new Set(
@@ -972,8 +997,22 @@ export function registerDgoinksHubRoutes(app: Express) {
           }
         }
 
+        const analyticsBuckets = buildHubAnalyticsBuckets({
+          orders: combinedOrders,
+          posTransactions: posRows,
+          resellerStockOrders: resellerPoRows,
+        });
+        const recentActivities = buildHubRecentActivities({
+          orders: combinedOrders,
+          posTransactions: posRows,
+          procurementOrders: procRows,
+          goodsReceipts: grnRows,
+          limit: 8,
+        });
+
         return res.json({
           ok: true,
+          unreadNotificationsCount: unreadNotifRows.length,
           identity: {
             hubPartnerId: ctx.hubPartnerId,
             hubCode: ctx.hubCode,
@@ -994,6 +1033,7 @@ export function registerDgoinksHubRoutes(app: Express) {
             warehouseName: ctx.hubWarehouseName,
             serviceFlags: {
               pickupEnabled: Boolean(ctx.hubProfile.pickupEnabled),
+              deliveryEnabled: Boolean(ctx.hubProfile.deliveryEnabled),
               dropshipEnabled: Boolean(ctx.hubProfile.dropshipEnabled),
               posEnabled: Boolean(ctx.hubProfile.posEnabled),
               resellerStockSaleEnabled: Boolean(ctx.hubProfile.resellerStockSaleEnabled),
@@ -1023,6 +1063,7 @@ export function registerDgoinksHubRoutes(app: Express) {
           permissions: ctx.permissions,
           kpis: {
             ordersToday,
+            salesTodayAmount: analyticsBuckets.salesTodayAmount,
             ordersAwaitingProcessing,
             ordersReadyForPickup,
             dropshipOrdersToProcess,
@@ -1049,10 +1090,21 @@ export function registerDgoinksHubRoutes(app: Express) {
             affiliateCommissionsCoveredByHqTotal,
             affiliateCommissionDeductedFromHubTotal: 0,
           },
-          lowStockAlerts: lowStockItems.slice(0, 8),
+          dailySalesSeries: analyticsBuckets.dailySalesSeries,
+          recentActivities,
+          lowStockAlerts: lowStockItems.slice(0, 8).map((item) => {
+            const ext = extMap.get(`${item.productId}::${item.variantKey}`);
+            return {
+              ...item,
+              reorderThreshold: ext ? ext.minStockThreshold : item.reorderThreshold,
+            };
+          }),
           recentOrders: combinedOrders
             .slice(0, 8)
-            .map((o) => redactResellerPrivateFinancials(o)),
+            .map((o) => ({
+              ...redactResellerPrivateFinancials(o),
+              paymentStatus: payByOrderId.get(o.id)?.paymentStatus ?? 'unpaid',
+            })),
         });
       } catch (err) {
         return res.status(500).json({
@@ -1225,6 +1277,7 @@ export function registerDgoinksHubRoutes(app: Express) {
               productId: inventoryBalances.productId,
               productName: products.name,
               productSku: products.sku,
+              imageUrl: products.imageUrl,
               variantId: inventoryBalances.variantId,
               variantKey: inventoryBalances.variantKey,
               variantName: productVariants.variantName,
@@ -2595,10 +2648,11 @@ export function registerDgoinksHubRoutes(app: Express) {
   ): Promise<{
     orderRows: Array<typeof orders.$inferSelect>;
     dropshipOrderIds: Set<string>;
-    itemsByOrder: Map<string, Array<typeof orderItems.$inferSelect>>;
+    itemsByOrder: Map<string, Array<typeof orderItems.$inferSelect & { productImageUrl?: string | null }>>;
     payByOrder: Map<string, typeof payments.$inferSelect>;
     fulByOrder: Map<string, Array<typeof fulfillments.$inferSelect>>;
     pickupByOrder: Map<string, typeof hubPickupRecords.$inferSelect>;
+    historyByOrder: Map<string, Array<typeof orderStatusHistory.$inferSelect>>;
   }> {
     const [directOrders, whItemRows] = await Promise.all([
       db
@@ -2641,21 +2695,40 @@ export function registerDgoinksHubRoutes(app: Express) {
         payByOrder: new Map(),
         fulByOrder: new Map(),
         pickupByOrder: new Map(),
+        historyByOrder: new Map(),
       };
     }
 
     const orderIds = orderRows.map((o) => o.id);
-    const [allItems, payRows, fulRows, pickupRows] = await Promise.all([
+    const [allItems, payRows, fulRows, pickupRows, historyRows] = await Promise.all([
       db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
       db.select().from(payments).where(inArray(payments.orderId, orderIds)),
       db.select().from(fulfillments).where(inArray(fulfillments.orderId, orderIds)),
       db.select().from(hubPickupRecords).where(inArray(hubPickupRecords.orderId, orderIds)),
+      db
+        .select()
+        .from(orderStatusHistory)
+        .where(inArray(orderStatusHistory.orderId, orderIds))
+        .orderBy(asc(orderStatusHistory.createdAt)),
     ]);
 
-    const itemsByOrder = new Map<string, Array<typeof orderItems.$inferSelect>>();
+    const itemProductIds = Array.from(new Set(allItems.map((it) => it.productId).filter(Boolean)));
+    const prodImages =
+      itemProductIds.length > 0
+        ? await db
+            .select({ id: products.id, imageUrl: products.imageUrl })
+            .from(products)
+            .where(inArray(products.id, itemProductIds))
+        : [];
+    const prodImgMap = new Map(prodImages.map((p) => [p.id, p.imageUrl]));
+
+    const itemsByOrder = new Map<
+      string,
+      Array<typeof orderItems.$inferSelect & { productImageUrl?: string | null }>
+    >();
     for (const it of allItems) {
       const list = itemsByOrder.get(it.orderId) ?? [];
-      list.push(it);
+      list.push({ ...it, productImageUrl: prodImgMap.get(it.productId) ?? null });
       itemsByOrder.set(it.orderId, list);
     }
     const payByOrder = new Map(payRows.map((p) => [p.orderId, p]));
@@ -2666,6 +2739,12 @@ export function registerDgoinksHubRoutes(app: Express) {
       fulByOrder.set(f.orderId, list);
     }
     const pickupByOrder = new Map(pickupRows.map((p) => [p.orderId, p]));
+    const historyByOrder = new Map<string, Array<typeof orderStatusHistory.$inferSelect>>();
+    for (const h of historyRows) {
+      const list = historyByOrder.get(h.orderId) ?? [];
+      list.push(h);
+      historyByOrder.set(h.orderId, list);
+    }
 
     return {
       orderRows,
@@ -2674,17 +2753,19 @@ export function registerDgoinksHubRoutes(app: Express) {
       payByOrder,
       fulByOrder,
       pickupByOrder,
+      historyByOrder,
     };
   }
 
   function sanitizeOrderForHub(
     order: typeof orders.$inferSelect,
-    items: Array<typeof orderItems.$inferSelect>,
+    items: Array<typeof orderItems.$inferSelect & { productImageUrl?: string | null }>,
     pay: typeof payments.$inferSelect | null,
     ful: Array<typeof fulfillments.$inferSelect>,
     pickup: typeof hubPickupRecords.$inferSelect | null,
     hubWarehouseId: string,
-    isDropshipOrder: boolean
+    isDropshipOrder: boolean,
+    statusHistory: Array<typeof orderStatusHistory.$inferSelect> = []
   ) {
     let shippingSnapshot = null;
     try {
@@ -2741,6 +2822,7 @@ export function registerDgoinksHubRoutes(app: Express) {
         : null,
       fulfillments: ful.filter((f) => f.warehouseId === hubWarehouseId || !isDropshipOrder),
       pickupRecord: pickup,
+      statusHistory,
     };
   }
 
@@ -2751,7 +2833,7 @@ export function registerDgoinksHubRoutes(app: Express) {
       const db = getDb()!;
       const ctx = req.hubCtx!;
       try {
-        const [{ orderRows, dropshipOrderIds, itemsByOrder, payByOrder, fulByOrder, pickupByOrder }, resellerPos] =
+        const [{ orderRows, dropshipOrderIds, itemsByOrder, payByOrder, fulByOrder, pickupByOrder, historyByOrder }, resellerPos] =
           await Promise.all([
             loadHubScopedOrderIds(db, ctx),
             db
@@ -2774,7 +2856,8 @@ export function registerDgoinksHubRoutes(app: Express) {
             fulByOrder.get(o.id) ?? [],
             pickupByOrder.get(o.id) ?? null,
             ctx.hubWarehouseId,
-            dropshipOrderIds.has(o.id) || o.fulfillmentMode === 'dropship_hub'
+            dropshipOrderIds.has(o.id) || o.fulfillmentMode === 'dropship_hub',
+            historyByOrder.get(o.id) ?? []
           )
         );
 
