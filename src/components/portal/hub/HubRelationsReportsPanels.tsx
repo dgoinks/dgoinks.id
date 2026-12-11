@@ -449,6 +449,32 @@ export function HubReportsPanel() {
                 </p>
               </div>
             </div>
+
+            <div className="grid gap-3 sm:grid-cols-3 rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5">
+              <div>
+                <span className="text-[#68716B]">Stok Tersedia Gudang Hub</span>
+                <p className="mt-1 font-display text-base font-bold text-[#171A18]">
+                  {summary.inventoryTotalUnits ?? 0} unit
+                </p>
+                {Number(summary.inventoryUnpricedSkuCount ?? 0) > 0 ? (
+                  <p className="mt-0.5 text-[10px] text-[#68716B]">
+                    {summary.inventoryUnpricedSkuCount} SKU belum memiliki harga beli Hub
+                  </p>
+                ) : null}
+              </div>
+              <div>
+                <span className="text-[#68716B]">Valuasi Modal Stok (Harga Beli Hub)</span>
+                <p className="mt-1 font-display text-base font-bold text-[#174B3D]">
+                  {formatCurrencyAmount(summary.inventoryValuationCost ?? 0, 'IDR')}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#68716B]">Estimasi Nilai Jual Retail</span>
+                <p className="mt-1 font-display text-base font-bold text-[#171A18]">
+                  {formatCurrencyAmount(summary.inventoryValuationRetail ?? 0, 'IDR')}
+                </p>
+              </div>
+            </div>
           </div>
         ) : null}
       </Card>

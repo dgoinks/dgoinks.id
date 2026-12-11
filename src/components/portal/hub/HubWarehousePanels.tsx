@@ -135,10 +135,15 @@ export function HubInventoryPanel({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {onSelectMenu ? (
-              <Button variant="primary" size="sm" onClick={() => onSelectMenu('stock_procurement')}>
-                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Pengadaan</span>
-              </Button>
+              <>
+                <Button variant="primary" size="sm" onClick={() => onSelectMenu('stock_procurement')}>
+                  <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Pengadaan</span>
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => onSelectMenu('stock_movements')}>
+                  <span>Riwayat Stok</span>
+                </Button>
+              </>
             ) : null}
             <Button variant="outline" size="sm" onClick={() => void loadAll()}>
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -215,7 +220,15 @@ export function HubInventoryPanel({
                           <p className="font-mono text-[11px] text-[#68716B] truncate">
                             {it.variantSku || it.productSku}
                             {it.variantName ? ` · ${it.variantName}` : ''}
+                            {it.categoryName ? ` · ${it.categoryName}` : ''}
                           </p>
+                          {(it.hubPrice != null || it.retailPrice != null) ? (
+                            <p className="mt-0.5 text-[11px] text-[#174B3D] tabular-nums">
+                              {it.hubPrice != null ? `Beli Pusat: ${formatCurrencyAmount(it.hubPrice, 'IDR')}` : ''}
+                              {it.hubPrice != null && it.retailPrice != null ? ' · ' : ''}
+                              {it.retailPrice != null ? `Retail: ${formatCurrencyAmount(it.retailPrice, 'IDR')}` : ''}
+                            </p>
+                          ) : null}
                         </div>
                       </div>
                       <StatusBadge
@@ -307,7 +320,8 @@ export function HubInventoryPanel({
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
                   <tr>
-                    <th className="px-3 py-2.5 font-semibold">Produk & SKU</th>
+                    <th className="px-3 py-2.5 font-semibold">Produk & Kategori</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Harga Hub / Retail</th>
                     <th className="px-3 py-2.5 text-right font-semibold">Tersedia</th>
                     <th className="px-3 py-2.5 text-right font-semibold">Dicadangkan</th>
                     <th className="px-3 py-2.5 text-right font-semibold">Rusak</th>
@@ -327,9 +341,18 @@ export function HubInventoryPanel({
                             <p className="font-mono text-[11px] text-[#68716B]">
                               {it.variantSku || it.productSku}
                               {it.variantName ? ` · ${it.variantName}` : ''}
+                              {it.categoryName ? ` · ${it.categoryName}` : ''}
                             </p>
                           </div>
                         </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[#171A18]">
+                        <p className="font-semibold text-[#174B3D]">
+                          {it.hubPrice != null ? formatCurrencyAmount(it.hubPrice, 'IDR') : '-'}
+                        </p>
+                        <p className="text-[11px] text-[#68716B]">
+                          {it.retailPrice != null ? `Retail: ${formatCurrencyAmount(it.retailPrice, 'IDR')}` : '-'}
+                        </p>
                       </td>
                       <td className="px-3 py-2.5 text-right font-bold text-[#174B3D]">
                         {it.quantityAvailable}
@@ -748,6 +771,7 @@ export function HubProcurementPanel({
   const [notes, setNotes] = useState('');
   const [payRefDrafts, setPayRefDrafts] = useState<Record<string, string>>({});
   const [revisionNoteDrafts, setRevisionNoteDrafts] = useState<Record<string, string>>({});
+  const [poItemQtyDrafts, setPoItemQtyDrafts] = useState<Record<string, number>>({});
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -842,21 +866,29 @@ export function HubProcurementPanel({
     }
   };
 
-  const handleResubmitPo = async (poId: string) => {
+  const handleResubmitPo = async (po: any, submit: boolean) => {
     setFeedback(null);
-    const res = await apiFetch(`/api/hub/procurement/${encodeURIComponent(poId)}`, {
+    const itemsPayload = Array.isArray(po.items)
+      ? po.items.map((it: any) => ({
+          productId: it.productId,
+          variantId: it.variantId ?? null,
+          quantity: Math.max(1, Math.floor(Number(poItemQtyDrafts[it.id] ?? it.quantityOrdered ?? 1))),
+        }))
+      : undefined;
+    const res = await apiFetch(`/api/hub/procurement/${encodeURIComponent(po.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
       body: JSON.stringify({
-        submit: true,
-        notes: revisionNoteDrafts[poId] !== undefined ? revisionNoteDrafts[poId] : undefined,
+        submit,
+        items: itemsPayload,
+        notes: revisionNoteDrafts[po.id] !== undefined ? revisionNoteDrafts[po.id] : undefined,
       }),
     });
     const json = await res.json();
     setFeedback({
       type: res.ok ? 'success' : 'error',
-      message: json.message ?? 'PO dikirim ulang.',
+      message: json.message ?? 'PO diperbarui.',
     });
     if (res.ok) {
       await loadData();
@@ -1106,17 +1138,60 @@ export function HubProcurementPanel({
                     </div>
                   </div>
 
+                  {/* Compact PO Lifecycle Timeline */}
+                  {!['REJECTED', 'CANCELLED'].includes(st) ? (
+                    <div className="grid grid-cols-5 gap-1 pt-0.5 text-center text-[10px]">
+                      {(
+                        [
+                          ['Pengajuan', ['SUBMITTED', 'UNDER_REVIEW', 'REVISION_REQUIRED', 'APPROVED', 'PAYMENT_PENDING', 'PAYMENT_VERIFIED', 'PROCESSING', 'READY_TO_SHIP', 'SHIPPED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED']],
+                          ['Disetujui', ['APPROVED', 'PAYMENT_PENDING', 'PAYMENT_VERIFIED', 'PROCESSING', 'READY_TO_SHIP', 'SHIPPED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED']],
+                          ['Dibayar', ['PAYMENT_VERIFIED', 'PROCESSING', 'READY_TO_SHIP', 'SHIPPED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED']],
+                          ['Dikirim', ['SHIPPED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED']],
+                          ['Diterima', ['PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED']],
+                        ] as Array<[string, string[]]>
+                      ).map(([stepLabel, activeSet]) => {
+                        const done = activeSet.includes(st);
+                        return (
+                          <div key={stepLabel} className="space-y-1">
+                            <div className={`h-1.5 rounded-full ${done ? 'bg-[#174B3D]' : 'bg-[#E7EBE8]'}`} />
+                            <span className={done ? 'font-bold text-[#174B3D]' : 'text-[#68716B]'}>
+                              {stepLabel}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
                   {Array.isArray(po.items) && po.items.length > 0 ? (
                     <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5 space-y-1.5 tabular-nums">
                       {po.items.map((it: any) => (
-                        <div key={it.id} className="flex flex-wrap justify-between gap-2">
+                        <div key={it.id} className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-medium text-[#171A18]">{it.productNameSnapshot}</span>
-                          <span className="text-[11px] text-[#68716B]">
-                            Pesan: <strong>{it.quantityOrdered}</strong> · Kirim:{' '}
-                            <strong>{it.quantityShipped ?? 0}</strong> · Terima:{' '}
-                            <strong>{it.quantityReceived ?? 0}</strong>
-                            {it.batchCode ? ` · ${it.batchCode}` : ''}
-                          </span>
+                          {canEditOrResubmit ? (
+                            <label className="flex items-center gap-1.5 text-[11px] text-[#68716B]">
+                              <span>Qty:</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={poItemQtyDrafts[it.id] ?? it.quantityOrdered}
+                                onChange={(e) =>
+                                  setPoItemQtyDrafts((prev) => ({
+                                    ...prev,
+                                    [it.id]: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                className="min-h-[34px] w-16 rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2 text-center font-mono text-xs text-[#171A18]"
+                              />
+                            </label>
+                          ) : (
+                            <span className="text-[11px] text-[#68716B]">
+                              Pesan: <strong>{it.quantityOrdered}</strong> · Kirim:{' '}
+                              <strong>{it.quantityShipped ?? 0}</strong> · Terima:{' '}
+                              <strong>{it.quantityReceived ?? 0}</strong>
+                              {it.batchCode ? ` · ${it.batchCode}` : ''}
+                            </span>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1147,12 +1222,23 @@ export function HubProcurementPanel({
                           placeholder="Catatan revisi / pembaruan..."
                           className="min-h-[40px] w-full flex-1 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 sm:min-w-[180px]"
                         />
+                        {st === 'DRAFT' ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-[40px]"
+                            onClick={() => void handleResubmitPo(po, false)}
+                          >
+                            Simpan Draft
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           variant="primary"
                           size="sm"
                           className="min-h-[40px]"
-                          onClick={() => void handleResubmitPo(po.id)}
+                          onClick={() => void handleResubmitPo(po, true)}
                         >
                           {st === 'DRAFT' ? 'Ajukan ke Pusat' : 'Kirim Ulang Revisi'}
                         </Button>

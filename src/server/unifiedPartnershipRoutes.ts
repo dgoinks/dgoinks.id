@@ -47,6 +47,7 @@ import {
   evaluateHubPaymentTimeline,
   validateHubApplicationSubmissionInput,
 } from '../shared/dgoinksHubPackage';
+import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
 import type { AuthenticatedUser, PartnershipTierCode, RoleCode } from '../shared/ecosystem';
 import {
   AFFILIATE_RESELLER_AGREEMENT_VERSION,
@@ -2426,18 +2427,34 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           stockByProductId.set(row.productId, Number(row.totalAvailable ?? 0));
         }
 
+        const nowIso = new Date().toISOString();
+        const pricingCtx = await loadActivePricingContext(
+          db,
+          activeProductsRaw.map((p) => p.id),
+          nowIso
+        );
+
         const activeProducts = activeProductsRaw.map((p) => {
+          const effectiveRetailPrice = resolveProductTierWithContext({
+            candidates: pricingCtx.candidates,
+            policy: pricingCtx.policy,
+            productId: p.id,
+            priceType: 'retail',
+            fallbackBasePrice: p.priceAmount,
+            atIso: nowIso,
+          });
           const isEligible =
             Boolean(p.affiliateEligible) && p.commissionEligibilityStatus === 'eligible';
           const effectiveRateBps = isEligible
             ? p.commissionRateBps ?? defaultCommissionRateBps
             : 0;
           const estimatedCommissionAmount =
-            isEligible && p.priceAmount != null && p.priceAmount > 0
-              ? Math.round((p.priceAmount * effectiveRateBps) / 10000)
+            isEligible && effectiveRetailPrice != null && effectiveRetailPrice > 0
+              ? Math.round((effectiveRetailPrice * effectiveRateBps) / 10000)
               : 0;
           return {
             ...p,
+            priceAmount: effectiveRetailPrice,
             affiliateEligible: Boolean(p.affiliateEligible),
             effectiveCommissionRateBps: effectiveRateBps,
             estimatedCommissionAmount,

@@ -917,6 +917,7 @@ export function DgoinksHubWorkspace({
                 <HubPosPanel
                   cashPaymentEnabled={serviceFlags.cashPaymentEnabled}
                   onRefreshDashboard={refreshDashboardOnly}
+                  onSelectMenu={(m) => navigateView(m as HubExtendedViewKey)}
                 />
               ) : (
                 renderServiceDisabledNotice('POS / Penjualan Langsung Hub')

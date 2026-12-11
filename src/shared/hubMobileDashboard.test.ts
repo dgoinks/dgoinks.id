@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildHubAnalyticsBuckets,
   buildHubRecentActivities,
+  canVerifyOrRejectHubOrderPayment,
   classifyHubOrderUnifiedStatus,
+  computeHubInventoryValuation,
   computeHubOrderFulfillmentProgress,
   getAuthorizedHubFullMenus,
+  matchesHubOrderDateFilter,
   matchesHubOrderFilter,
+  resolveAuthorizedPosPromoDiscount,
   resolveHubMobileNavTabForView,
 } from './hubMobileDashboard';
 
@@ -148,4 +152,60 @@ test('buildHubRecentActivities orders chronologically and getAuthorizedHubFullMe
   assert.equal(menus.some((m) => m.viewKey === 'resellers_served'), true);
   assert.equal(resolveHubMobileNavTabForView('stock_procurement'), 'stok');
   assert.equal(resolveHubMobileNavTabForView('pickup_point'), 'pesanan');
+});
+
+test('matchesHubOrderDateFilter filters today, week, month, and all accurately', () => {
+  const nowMs = Date.parse('2026-12-10T10:00:00Z');
+  assert.equal(matchesHubOrderDateFilter('2026-12-10T03:00:00Z', 'today', nowMs), true);
+  assert.equal(matchesHubOrderDateFilter('2026-12-09 23:00:00', 'today', nowMs), false);
+  assert.equal(matchesHubOrderDateFilter('2026-12-06T08:00:00Z', 'week', nowMs), true);
+  assert.equal(matchesHubOrderDateFilter('2026-12-01T08:00:00Z', 'week', nowMs), false);
+  assert.equal(matchesHubOrderDateFilter('2026-12-01T08:00:00Z', 'month', nowMs), true);
+  assert.equal(matchesHubOrderDateFilter('2026-11-30T08:00:00Z', 'month', nowMs), false);
+  assert.equal(matchesHubOrderDateFilter('2026-11-30T08:00:00Z', 'all', nowMs), true);
+});
+
+test('canVerifyOrRejectHubOrderPayment blocks double verification and post-paid rejection', () => {
+  assert.equal(canVerifyOrRejectHubOrderPayment('pending_verification', 'verify').allowed, true);
+  assert.equal(canVerifyOrRejectHubOrderPayment('unpaid', 'reject').allowed, true);
+  const dupVerify = canVerifyOrRejectHubOrderPayment('paid', 'verify');
+  assert.equal(dupVerify.allowed, false);
+  assert.equal(dupVerify.statusCode, 409);
+  const postPaidReject = canVerifyOrRejectHubOrderPayment('paid', 'reject');
+  assert.equal(postPaidReject.allowed, false);
+  assert.equal(postPaidReject.statusCode, 409);
+  assert.equal(canVerifyOrRejectHubOrderPayment('refunded', 'verify').allowed, false);
+});
+
+test('computeHubInventoryValuation sums only priced units without guessing unconfigured prices', () => {
+  const res = computeHubInventoryValuation([
+    { quantityAvailable: 10, hubPrice: 80000, retailPrice: 120000 },
+    { quantityAvailable: 5, hubPrice: null, retailPrice: 50000 },
+  ]);
+  assert.equal(res.totalUnits, 15);
+  assert.equal(res.valuationCostTotal, 800000);
+  assert.equal(res.valuationRetailTotal, 1450000);
+  assert.equal(res.pricedCostSkuCount, 1);
+  assert.equal(res.unpricedCostSkuCount, 1);
+});
+
+test('resolveAuthorizedPosPromoDiscount enforces official promo rules and min floor', () => {
+  const rules = [
+    { code: 'HUB10', discountType: 'percent' as const, value: 10, minSubtotal: 100000, maxDiscount: 25000, isActive: true },
+    { code: 'OFF20K', discountType: 'fixed' as const, value: 20000, isActive: true },
+  ];
+  assert.equal(resolveAuthorizedPosPromoDiscount({ promoCode: '', subtotalAmount: 150000, rules }).netTotalAmount, 150000);
+  assert.equal(resolveAuthorizedPosPromoDiscount({ promoCode: 'INVALID', subtotalAmount: 150000, rules }).valid, false);
+  const okPct = resolveAuthorizedPosPromoDiscount({ promoCode: 'hub10', subtotalAmount: 300000, rules });
+  assert.equal(okPct.valid, true);
+  assert.equal(okPct.discountAmount, 25000);
+  assert.equal(okPct.netTotalAmount, 275000);
+  const floored = resolveAuthorizedPosPromoDiscount({
+    promoCode: 'OFF20K',
+    subtotalAmount: 100000,
+    rules,
+    minAllowedTotalAfterDiscount: 90000,
+  });
+  assert.equal(floored.discountAmount, 10000);
+  assert.equal(floored.netTotalAmount, 90000);
 });

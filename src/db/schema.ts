@@ -270,6 +270,7 @@ export const products = sqliteTable('products', {
   categoryId: text('category_id').references(() => productCategories.id),
   slug: text('slug').notNull().unique(),
   sku: text('sku').unique(),
+  barcode: text('barcode'),
   name: text('name').notNull(),
   shortDescription: text('short_description'),
   description: text('description'),
@@ -283,6 +284,8 @@ export const products = sqliteTable('products', {
   halalReference: text('halal_reference'),
   unitLabel: text('unit_label'),
   weightVolumeLabel: text('weight_volume_label'),
+  salesStartDate: text('sales_start_date'),
+  shelfLifeInfo: text('shelf_life_info'),
   priceAmount: integer('price_amount'),
   currency: text('currency').notNull().default('IDR'),
   imageUrl: text('image_url'),
@@ -364,6 +367,7 @@ export const productPrices = sqliteTable(
     isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
     validFrom: text('valid_from'),
     validUntil: text('valid_until'),
+    regionCode: text('region_code'),
     createdAt: text('created_at')
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -725,6 +729,12 @@ export const orders = sqliteTable('orders', {
   refundReason: text('refund_reason'),
   refundInitiatedByUserId: text('refund_initiated_by_user_id'),
   refundCompletedByUserId: text('refund_completed_by_user_id'),
+  promoCode: text('promo_code'),
+  promoId: text('promo_id'),
+  promoBurdenBearer: text('promo_burden_bearer'),
+  companyDiscountAmount: integer('company_discount_amount').notNull().default(0),
+  hubDiscountAmount: integer('hub_discount_amount').notNull().default(0),
+  bundleId: text('bundle_id'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -765,6 +775,9 @@ export const orderItems = sqliteTable('order_items', {
   trackingNumber: text('tracking_number'),
   hubPurchaseCostSnapshot: integer('hub_purchase_cost_snapshot'),
   hubGrossMarginSnapshot: integer('hub_gross_margin_snapshot'),
+  retailPriceSnapshot: integer('retail_price_snapshot'),
+  hppSnapshot: integer('hpp_snapshot'),
+  promoDiscountShare: integer('promo_discount_share').notNull().default(0),
 });
 
 export const orderStatusHistory = sqliteTable('order_status_history', {
@@ -2605,6 +2618,11 @@ export const hubPosTransactions = sqliteTable(
     cashAmountReceived: integer('cash_amount_received'),
     changeAmount: integer('change_amount').notNull().default(0),
     authorizedPromoCode: text('authorized_promo_code'),
+    promoId: text('promo_id'),
+    promoBurdenBearer: text('promo_burden_bearer'),
+    companyDiscountAmount: integer('company_discount_amount').notNull().default(0),
+    hubDiscountAmount: integer('hub_discount_amount').notNull().default(0),
+    bundleId: text('bundle_id'),
     subtotalAmount: integer('subtotal_amount').notNull().default(0),
     discountAmount: integer('discount_amount').notNull().default(0),
     totalAmount: integer('total_amount').notNull().default(0),
@@ -3095,6 +3113,303 @@ export const supplierProductProposals = sqliteTable(
   },
   (table) => [index('supplier_proposals_supplier_idx').on(table.supplierId, table.status)]
 );
+
+export const productHppProfiles = sqliteTable(
+  'product_hpp_profiles',
+  {
+    id: text('id').primaryKey(),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'cascade' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    rawMaterialMainCost: integer('raw_material_main_cost').notNull().default(0),
+    rawMaterialAuxCost: integer('raw_material_aux_cost').notNull().default(0),
+    packagingPrimaryCost: integer('packaging_primary_cost').notNull().default(0),
+    packagingSecondaryLabelCost: integer('packaging_secondary_label_cost').notNull().default(0),
+    directLaborCost: integer('direct_labor_cost').notNull().default(0),
+    productionUtilitiesCost: integer('production_utilities_cost').notNull().default(0),
+    equipmentDepreciationCost: integer('equipment_depreciation_cost').notNull().default(0),
+    qualityControlCost: integer('quality_control_cost').notNull().default(0),
+    productionWasteCost: integer('production_waste_cost').notNull().default(0),
+    otherProductionCost: integer('other_production_cost').notNull().default(0),
+    batchOutputUnits: integer('batch_output_units').notNull().default(1),
+    sellableUnits: integer('sellable_units').notNull().default(1),
+    totalProductionCost: integer('total_production_cost').notNull().default(0),
+    unitHppAmount: integer('unit_hpp_amount').notNull().default(0),
+    companyOpsCostPerUnit: integer('company_ops_cost_per_unit').notNull().default(0),
+    hubDistributionCostPerUnit: integer('hub_distribution_cost_per_unit').notNull().default(0),
+    taxAndTransactionFeePerUnit: integer('tax_and_transaction_fee_per_unit').notNull().default(0),
+    effectiveFrom: text('effective_from').notNull(),
+    notes: text('notes'),
+    status: text('status').notNull().default('active'), // draft | pending_approval | active | superseded | rejected
+    createdByUserId: text('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    verifiedByUserId: text('verified_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: text('approved_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('product_hpp_prod_status_idx').on(table.productId, table.variantKey, table.status),
+  ]
+);
+
+export const productPriceSchedules = sqliteTable(
+  'product_price_schedules',
+  {
+    id: text('id').primaryKey(),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'cascade' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    priceType: text('price_type').notNull(), // retail | member | reseller | hub
+    amount: integer('amount').notNull(),
+    currency: text('currency').notNull().default('IDR'),
+    minQty: integer('min_qty').notNull().default(1),
+    regionCode: text('region_code'),
+    validFrom: text('valid_from').notNull(),
+    validUntil: text('valid_until'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    proposalId: text('proposal_id'),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('product_price_sched_lookup_idx').on(
+      table.productId,
+      table.priceType,
+      table.isActive,
+      table.validFrom
+    ),
+  ]
+);
+
+export const pricingPromotions = sqliteTable(
+  'pricing_promotions',
+  {
+    id: text('id').primaryKey(),
+    code: text('code').unique(),
+    name: text('name').notNull(),
+    description: text('description'),
+    promoType: text('promo_type').notNull().default('percentage'), // percentage | fixed | period_special | bundle
+    discountValue: integer('discount_value').notNull(),
+    maxDiscountAmount: integer('max_discount_amount'),
+    minPurchaseAmount: integer('min_purchase_amount').notNull().default(0),
+    scopeType: text('scope_type').notNull().default('all'), // all | category | product
+    targetCategoryId: text('target_category_id').references(() => productCategories.id, {
+      onDelete: 'set null',
+    }),
+    targetProductId: text('target_product_id').references(() => products.id, {
+      onDelete: 'set null',
+    }),
+    channelScope: text('channel_scope').notNull().default('all'), // all | website | hub_pos
+    startsAt: text('starts_at'),
+    endsAt: text('ends_at'),
+    maxQuota: integer('max_quota'),
+    usedQuota: integer('used_quota').notNull().default(0),
+    perUserLimit: integer('per_user_limit'),
+    burdenBearer: text('burden_bearer').notNull().default('company'), // company | hub
+    affiliateCommissionRule: text('affiliate_commission_rule').notNull().default('after_promo_net'),
+    status: text('status').notNull().default('draft'), // draft | pending_approval | active | paused | ended | rejected
+    allowBelowMinMarginOverride: integer('allow_below_min_margin_override', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    overrideReason: text('override_reason'),
+    simulatedWorstContribution: integer('simulated_worst_contribution'),
+    createdByUserId: text('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: text('approved_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('pricing_promos_status_idx').on(table.status, table.channelScope)]
+);
+
+export const pricingPromotionUsages = sqliteTable(
+  'pricing_promotion_usages',
+  {
+    id: text('id').primaryKey(),
+    promotionId: text('promotion_id')
+      .notNull()
+      .references(() => pricingPromotions.id, { onDelete: 'cascade' }),
+    orderId: text('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    customerKey: text('customer_key'),
+    discountAmount: integer('discount_amount').notNull().default(0),
+    companyBorneDiscount: integer('company_borne_discount').notNull().default(0),
+    hubBorneDiscount: integer('hub_borne_discount').notNull().default(0),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('pricing_promo_usage_idx').on(table.promotionId, table.userId),
+    uniqueIndex('pricing_promo_order_uidx').on(table.promotionId, table.orderId),
+  ]
+);
+
+export const pricingBundles = sqliteTable(
+  'pricing_bundles',
+  {
+    id: text('id').primaryKey(),
+    bundleCode: text('bundle_code').notNull().unique(),
+    name: text('name').notNull(),
+    description: text('description'),
+    channelScope: text('channel_scope').notNull().default('all'), // all | website | hub_pos
+    normalTotalRetailPrice: integer('normal_total_retail_price').notNull().default(0),
+    bundleRetailPrice: integer('bundle_retail_price').notNull().default(0),
+    bundleHubPrice: integer('bundle_hub_price').notNull().default(0),
+    bundleHppTotal: integer('bundle_hpp_total').notNull().default(0),
+    startsAt: text('starts_at'),
+    endsAt: text('ends_at'),
+    status: text('status').notNull().default('draft'), // draft | active | inactive
+    createdByUserId: text('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: text('approved_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('pricing_bundles_status_idx').on(table.status)]
+);
+
+export const pricingBundleItems = sqliteTable(
+  'pricing_bundle_items',
+  {
+    id: text('id').primaryKey(),
+    bundleId: text('bundle_id')
+      .notNull()
+      .references(() => pricingBundles.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    quantity: integer('quantity').notNull().default(1),
+    unitRetailSnapshot: integer('unit_retail_snapshot').notNull().default(0),
+    unitHppSnapshot: integer('unit_hpp_snapshot').notNull().default(0),
+  },
+  (table) => [index('pricing_bundle_items_bundle_idx').on(table.bundleId)]
+);
+
+export const pricingChangeProposals = sqliteTable(
+  'pricing_change_proposals',
+  {
+    id: text('id').primaryKey(),
+    proposalNumber: text('proposal_number').notNull().unique(),
+    proposalType: text('proposal_type').notNull(), // hpp | hub_price | retail_price | bundle_price | promo_campaign
+    productId: text('product_id').references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    targetPriceType: text('target_price_type'), // retail | member | reseller | hub | hpp
+    regionCode: text('region_code'),
+    oldAmount: integer('old_amount'),
+    proposedAmount: integer('proposed_amount').notNull(),
+    oldValueJson: text('old_value_json'),
+    newValueJson: text('new_value_json').notNull(),
+    simulationSnapshotJson: text('simulation_snapshot_json'),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveUntil: text('effective_until'),
+    changeReason: text('change_reason').notNull(),
+    status: text('status').notNull().default('PENDING_FINANCE_REVIEW'), // DRAFT | PENDING_FINANCE_REVIEW | PENDING_SUPER_ADMIN_APPROVAL | REVISION_REQUIRED | APPROVED | REJECTED | SCHEDULED | APPLIED
+    proposedByUserId: text('proposed_by_user_id')
+      .notNull()
+      .references(() => users.id),
+    proposedByRole: text('proposed_by_role').notNull(),
+    financeReviewedByUserId: text('finance_reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    financeReviewedAt: text('finance_reviewed_at'),
+    financeNotes: text('finance_notes'),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: text('approved_at'),
+    rejectedReason: text('rejected_reason'),
+    appliedAt: text('applied_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('pricing_proposals_status_idx').on(table.status, table.createdAt),
+    index('pricing_proposals_prod_idx').on(table.productId, table.status),
+  ]
+);
+
+export const pricingChangeLogs = sqliteTable(
+  'pricing_change_logs',
+  {
+    id: text('id').primaryKey(),
+    productId: text('product_id').references(() => products.id, { onDelete: 'set null' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    changeCategory: text('change_category').notNull(), // hpp | retail | member | reseller | hub | promotion | bundle | policy
+    previousAmount: integer('previous_amount'),
+    newAmount: integer('new_amount'),
+    previousJson: text('previous_json'),
+    newJson: text('new_json'),
+    effectiveFrom: text('effective_from'),
+    changeReason: text('change_reason').notNull(),
+    proposalId: text('proposal_id'),
+    actorUserId: text('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorEmail: text('actor_email'),
+    actorRole: text('actor_role'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('pricing_logs_prod_idx').on(table.productId, table.createdAt)]
+);
+
+// ---------------------------------------------------------------------------
+// PWA Web Push Subscriptions (User & Device Bound, Revoked on Logout)
+// ---------------------------------------------------------------------------
+
+export const webPushSubscriptions = sqliteTable(
+  'web_push_subscriptions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dhKey: text('p256dh_key').notNull(),
+    authKey: text('auth_key').notNull(),
+    userAgent: text('user_agent'),
+    deviceLabel: text('device_label'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    revokedAt: text('revoked_at'),
+    lastDispatchedAt: text('last_dispatched_at'),
+    lastFailureReason: text('last_failure_reason'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('web_push_subs_user_active_idx').on(table.userId, table.isActive),
+  ]
+);
+
 
 
 

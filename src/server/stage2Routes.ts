@@ -1222,6 +1222,15 @@ export function registerStage2Routes(app: Express) {
           )
         );
         if (activeUser) {
+          const pushEndpoint =
+            typeof req.body?.pushEndpoint === 'string' ? req.body.pushEndpoint.trim() : '';
+          if (pushEndpoint) {
+            const { revokeUserPushSubscriptions } = await import('./pwaPushRoutes');
+            await revokeUserPushSubscriptions(db, {
+              userId: activeUser.id,
+              endpoint: pushEndpoint,
+            });
+          }
           await recordActivityEvent(db, {
             userId: activeUser.id,
             actorEmail: activeUser.email,

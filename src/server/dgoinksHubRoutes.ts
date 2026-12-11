@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express, NextFunction, Response } from 'express';
-import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
@@ -34,6 +34,8 @@ import {
   partnerApprovalHistory,
   partnerProfiles,
   payments,
+  pricingPromotions,
+  pricingPromotionUsages,
   productCategories,
   productPrices,
   products,
@@ -46,6 +48,7 @@ import {
   returns,
   stockTransfers,
   suppliers,
+  systemSettings,
   users,
   warehouses,
 } from '../db/schema';
@@ -83,10 +86,15 @@ import {
 import {
   buildHubAnalyticsBuckets,
   buildHubRecentActivities,
+  canVerifyOrRejectHubOrderPayment,
+  computeHubInventoryValuation,
+  resolveAuthorizedPosPromoDiscount,
+  type HubPosPromoRule,
 } from '../shared/hubMobileDashboard';
 import { generateOperationalCode } from '../shared/operations';
 import { emitAdminNotification } from './enterpriseNotifications';
 import {
+  checkAndNotifyHubLowStock,
   ensureHubWarehouse,
   ensureResellerWarehouse,
   getWarehouseOwnerMeta,
@@ -122,6 +130,8 @@ import {
   releaseExpiredUnpaidOrderReservations,
   resolveHubWholesaleUnitCostMap,
 } from './hubHybridPaymentHelpers';
+import { evaluatePromotionForOrderLines } from '../shared/centralPricing';
+import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
 
 export interface HubRequestContext {
   userId: string;
@@ -1145,7 +1155,7 @@ export function registerDgoinksHubRoutes(app: Express) {
       const db = getDb()!;
       const ctx = req.hubCtx!;
       try {
-        const [prodRows, varRows, priceRows, ruleRows, balRows, extRows] = await Promise.all([
+        const [prodRows, varRows, ruleRows, balRows, extRows] = await Promise.all([
           db
             .select({
               id: products.id,
@@ -1163,7 +1173,6 @@ export function registerDgoinksHubRoutes(app: Express) {
             .where(eq(products.status, 'active'))
             .orderBy(asc(products.name)),
           db.select().from(productVariants).where(eq(productVariants.status, 'active')),
-          db.select().from(productPrices).where(eq(productPrices.isActive, true)),
           db.select().from(resellerPricingRules).where(eq(resellerPricingRules.isActive, true)),
           db
             .select()
@@ -1175,20 +1184,27 @@ export function registerDgoinksHubRoutes(app: Express) {
             .where(eq(hubStockExtensions.warehouseId, ctx.hubWarehouseId)),
         ]);
 
+        const nowIso = new Date().toISOString();
+        const pricingCtx = await loadActivePricingContext(
+          db,
+          prodRows.map((p) => p.id),
+          nowIso
+        );
+
         const balMap = new Map(balRows.map((b) => [`${b.productId}::${b.variantKey}`, b]));
         const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
         const ruleMap = new Map(ruleRows.map((r) => [`${r.productId}::${r.variantKey}`, r]));
 
-        const resolveTier = (prodId: string, varId: string | null, tier: string): number | null => {
-          const exact = priceRows.find(
-            (p) => p.productId === prodId && p.variantId === varId && p.priceType === tier
-          );
-          if (exact) return exact.amount;
-          const fallback = priceRows.find(
-            (p) => p.productId === prodId && p.variantId === null && p.priceType === tier
-          );
-          return fallback?.amount ?? null;
-        };
+        const resolveTier = (prodId: string, varId: string | null, tier: string, fallback: number | null = null): number | null =>
+          resolveProductTierWithContext({
+            candidates: pricingCtx.candidates,
+            policy: pricingCtx.policy,
+            productId: prodId,
+            variantId: varId,
+            priceType: tier,
+            fallbackBasePrice: fallback,
+            atIso: nowIso,
+          });
 
         const items = prodRows.map((prod) => {
           const prodVars = varRows.filter((v) => v.productId === prod.id);
@@ -1196,11 +1212,11 @@ export function registerDgoinksHubRoutes(app: Express) {
           const baseExt = extMap.get(`${prod.id}::__BASE__`);
           const baseRule = ruleMap.get(`${prod.id}::__BASE__`);
 
-          const retailPrice = resolveTier(prod.id, null, 'retail') ?? prod.priceAmount ?? null;
-          const memberPrice = resolveTier(prod.id, null, 'member') ?? retailPrice;
+          const retailPrice = resolveTier(prod.id, null, 'retail', prod.priceAmount);
+          const memberPrice = resolveTier(prod.id, null, 'member', retailPrice) ?? retailPrice;
           const resellerPrice =
-            baseRule?.resellerSpecialPrice ?? resolveTier(prod.id, null, 'reseller') ?? memberPrice;
-          const hubPrice = resolveTier(prod.id, null, 'hub');
+            baseRule?.resellerSpecialPrice ?? resolveTier(prod.id, null, 'reseller', memberPrice) ?? memberPrice;
+          const hubPrice = resolveTier(prod.id, null, 'hub', null);
 
           return {
             ...prod,
@@ -1224,11 +1240,11 @@ export function registerDgoinksHubRoutes(app: Express) {
               const vBal = balMap.get(`${prod.id}::${v.id}`);
               const vExt = extMap.get(`${prod.id}::${v.id}`);
               const vRule = ruleMap.get(`${prod.id}::${v.id}`) ?? baseRule;
-              const vRetail = resolveTier(prod.id, v.id, 'retail') ?? retailPrice;
-              const vMember = resolveTier(prod.id, v.id, 'member') ?? vRetail;
+              const vRetail = resolveTier(prod.id, v.id, 'retail', retailPrice) ?? retailPrice;
+              const vMember = resolveTier(prod.id, v.id, 'member', vRetail) ?? vRetail;
               const vReseller =
-                vRule?.resellerSpecialPrice ?? resolveTier(prod.id, v.id, 'reseller') ?? vMember;
-              const vHub = resolveTier(prod.id, v.id, 'hub');
+                vRule?.resellerSpecialPrice ?? resolveTier(prod.id, v.id, 'reseller', vMember) ?? vMember;
+              const vHub = resolveTier(prod.id, v.id, 'hub', hubPrice);
               return {
                 ...v,
                 pricing: {
@@ -1278,6 +1294,8 @@ export function registerDgoinksHubRoutes(app: Express) {
               productName: products.name,
               productSku: products.sku,
               imageUrl: products.imageUrl,
+              categoryName: productCategories.name,
+              retailFallback: products.priceAmount,
               variantId: inventoryBalances.variantId,
               variantKey: inventoryBalances.variantKey,
               variantName: productVariants.variantName,
@@ -1291,6 +1309,7 @@ export function registerDgoinksHubRoutes(app: Express) {
             })
             .from(inventoryBalances)
             .innerJoin(products, eq(inventoryBalances.productId, products.id))
+            .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
             .leftJoin(productVariants, eq(inventoryBalances.variantId, productVariants.id))
             .where(eq(inventoryBalances.warehouseId, ctx.hubWarehouseId))
             .orderBy(asc(products.name)),
@@ -1300,12 +1319,34 @@ export function registerDgoinksHubRoutes(app: Express) {
             .where(eq(hubStockExtensions.warehouseId, ctx.hubWarehouseId)),
         ]);
 
+        const nowIso = new Date().toISOString();
+        const prodIds = Array.from(new Set(balRows.map((b) => b.productId).filter(Boolean)));
+        const pricingCtx = await loadActivePricingContext(db, prodIds, nowIso);
+
         const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
+        const findPrice = (prodId: string, varId: string | null, priceType: string, fallback: number | null = null) =>
+          resolveProductTierWithContext({
+            candidates: pricingCtx.candidates,
+            policy: pricingCtx.policy,
+            productId: prodId,
+            variantId: varId,
+            priceType,
+            fallbackBasePrice: fallback,
+            atIso: nowIso,
+          });
+
         const items = balRows.map((b) => {
           const ext = extMap.get(`${b.productId}::${b.variantKey}`);
           const minThreshold = ext ? ext.minStockThreshold : b.reorderThreshold;
+          const retailPrice = findPrice(b.productId, b.variantId, 'retail', b.retailFallback ?? null);
+          const memberPrice = findPrice(b.productId, b.variantId, 'member', retailPrice);
+          const hubPrice = findPrice(b.productId, b.variantId, 'hub', null);
           return {
             ...b,
+            categoryName: b.categoryName ?? null,
+            retailPrice,
+            memberPrice,
+            hubPrice,
             quantityUnsellable: ext?.quantityUnsellable ?? 0,
             minStockThreshold: minThreshold,
             batchCode: ext?.batchCode ?? null,
@@ -1814,10 +1855,11 @@ export function registerDgoinksHubRoutes(app: Express) {
         const sourceLabelSnapshot = whRows[0].name;
 
         const prodIds = [...new Set<string>(rawItems.map((i: { productId?: unknown }) => String(i.productId ?? '')))];
-        const [prodRows, varRows, priceRows] = await Promise.all([
+        const procNowIso = new Date().toISOString();
+        const [prodRows, varRows, pricingCtx] = await Promise.all([
           db.select().from(products).where(inArray(products.id, prodIds)),
           db.select().from(productVariants).where(inArray(productVariants.productId, prodIds)),
-          db.select().from(productPrices).where(inArray(productPrices.productId, prodIds)),
+          loadActivePricingContext(db, prodIds, procNowIso),
         ]);
         const prodMap = new Map(prodRows.map((p) => [p.id, p]));
         const varMap = new Map(varRows.map((v) => [v.id, v]));
@@ -1845,13 +1887,17 @@ export function registerDgoinksHubRoutes(app: Express) {
             return res.status(400).json({ ok: false, message: 'Produk pengadaan dan jumlah > 0 wajib valid.' });
           }
 
-          const exactHubPrice = priceRows.find(
-            (p) => p.isActive && p.productId === productId && p.variantId === variantId && p.priceType === 'hub'
-          );
-          const baseHubPrice = priceRows.find(
-            (p) => p.isActive && p.productId === productId && p.variantId === null && p.priceType === 'hub'
-          );
-          const unitPrice = exactHubPrice?.amount ?? baseHubPrice?.amount ?? 0;
+          const unitPrice =
+            resolveProductTierWithContext({
+              candidates: pricingCtx.candidates,
+              policy: pricingCtx.policy,
+              productId,
+              variantId,
+              priceType: 'hub',
+              fallbackBasePrice: null,
+              quantity: quantityOrdered,
+              atIso: procNowIso,
+            }) ?? 0;
 
           if (unitPrice <= 0) {
             return res.status(400).json({
@@ -2019,10 +2065,10 @@ export function registerDgoinksHubRoutes(app: Express) {
             return res.status(400).json({ ok: false, message: 'Minimal 1 produk wajib diisi pada PO.' });
           }
           const prodIds = [...new Set<string>(rawItems.map((i: { productId?: unknown }) => String(i.productId ?? '')))];
-          const [prodRows, varRows, priceRows] = await Promise.all([
+          const [prodRows, varRows, pricingCtx] = await Promise.all([
             db.select().from(products).where(inArray(products.id, prodIds)),
             db.select().from(productVariants).where(inArray(productVariants.productId, prodIds)),
-            db.select().from(productPrices).where(inArray(productPrices.productId, prodIds)),
+            loadActivePricingContext(db, prodIds, nowIso),
           ]);
           const prodMap = new Map(prodRows.map((p) => [p.id, p]));
           const varMap = new Map(varRows.map((v) => [v.id, v]));
@@ -2037,13 +2083,17 @@ export function registerDgoinksHubRoutes(app: Express) {
             if (!prod || prod.status !== 'active' || !Number.isFinite(quantityOrdered) || quantityOrdered <= 0) {
               return res.status(400).json({ ok: false, message: 'Produk pengadaan dan jumlah > 0 wajib valid.' });
             }
-            const exactHubPrice = priceRows.find(
-              (p) => p.isActive && p.productId === productId && p.variantId === variantId && p.priceType === 'hub'
-            );
-            const baseHubPrice = priceRows.find(
-              (p) => p.isActive && p.productId === productId && p.variantId === null && p.priceType === 'hub'
-            );
-            const unitPrice = exactHubPrice?.amount ?? baseHubPrice?.amount ?? 0;
+            const unitPrice =
+              resolveProductTierWithContext({
+                candidates: pricingCtx.candidates,
+                policy: pricingCtx.policy,
+                productId,
+                variantId,
+                priceType: 'hub',
+                fallbackBasePrice: null,
+                quantity: quantityOrdered,
+                atIso: nowIso,
+              }) ?? 0;
             if (unitPrice <= 0) {
               return res.status(400).json({
                 ok: false,
@@ -2216,16 +2266,28 @@ export function registerDgoinksHubRoutes(app: Express) {
           return res.status(404).json({ ok: false, message: 'Pesanan pengadaan tidak ditemukan.' });
         }
 
+        const extraNotes = req.body?.notes ? String(req.body.notes).trim() : null;
         await db
           .update(hubProcurementOrders)
           .set({
             paymentReference,
             paymentStatus: poRows[0].paymentStatus === 'PAID' ? 'PAID' : 'PENDING',
+            ...(extraNotes ? { notes: extraNotes } : {}),
             updatedAt: new Date().toISOString(),
           })
           .where(eq(hubProcurementOrders.id, poId));
 
-        return res.json({ ok: true, message: 'Referensi pembayaran pengadaan tersimpan.' });
+        await emitAdminNotification(db, {
+          category: 'purchase_order',
+          title: `Bukti Bayar Pengadaan PO (${poRows[0].poNumber})`,
+          message: `${ctx.hubName} mengirim referensi pembayaran pengadaan ${poRows[0].poNumber}: ${paymentReference}. Mohon verifikasi di Finance/Hub.`,
+          severity: 'info',
+          targetEntity: 'hub_procurement_orders',
+          targetId: poId,
+          createdByUserId: ctx.userId,
+        }).catch(() => undefined);
+
+        return res.json({ ok: true, message: 'Referensi pembayaran pengadaan tersimpan & dikirim ke Pusat.' });
       } catch (err) {
         return res.status(500).json({
           ok: false,
@@ -2608,16 +2670,35 @@ export function registerDgoinksHubRoutes(app: Express) {
           anyDiscrepancy,
         });
 
-        if (anyDiscrepancy) {
-          await emitAdminNotification(db, {
-            category: 'low_stock',
-            title: `Selisih Penerimaan Barang Hub (${receiptNumber})`,
-            message: `${ctx.hubName} melaporkan selisih atau barang rusak pada penerimaan ${receiptNumber}.`,
-            severity: 'warning',
-            targetEntity: 'hub_goods_receipts',
-            targetId: grnId,
-            createdByUserId: ctx.userId,
-          });
+        await emitAdminNotification(db, {
+          category: anyDiscrepancy ? 'low_stock' : 'order',
+          title: anyDiscrepancy
+            ? `Selisih Penerimaan Barang Hub (${receiptNumber})`
+            : `Barang Diterima Hub (${receiptNumber})`,
+          message: anyDiscrepancy
+            ? `${ctx.hubName} melaporkan selisih atau barang rusak pada penerimaan ${receiptNumber}.`
+            : `${ctx.hubName} telah mengonfirmasi penerimaan stok ${receiptNumber} dalam kondisi baik.`,
+          severity: anyDiscrepancy ? 'warning' : 'info',
+          targetEntity: 'hub_goods_receipts',
+          targetId: grnId,
+          createdByUserId: ctx.userId,
+        }).catch(() => undefined);
+
+        if (ctx.userId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: ctx.userId,
+            category: 'inventory',
+            messageGroup: 'operational',
+            notificationType: 'hub_goods_received',
+            title: `Penerimaan Barang ${receiptNumber} Selesai`,
+            message: anyDiscrepancy
+              ? `Penerimaan ${receiptNumber} tercatat dengan selisih/rusak. Stok baik sudah masuk gudang Hub & laporan dikirim ke Pusat.`
+              : `Penerimaan ${receiptNumber} berhasil dikonfirmasi. Saldo stok gudang ${ctx.hubName} telah bertambah.`,
+            relatedEntityType: 'hub_goods_receipts',
+            relatedRecordId: grnId,
+            priority: anyDiscrepancy ? 'high' : 'normal',
+            idempotencyKey: `hub_grn_done:${grnId}`,
+          }).catch(() => undefined);
         }
 
         return res.status(201).json({
@@ -2902,7 +2983,16 @@ export function registerDgoinksHubRoutes(app: Express) {
       const nextStatus = String(req.body?.status ?? '').trim() as OrderStatus | 'packed';
       const courierName = req.body?.courierName ? String(req.body.courierName).trim() : null;
       const trackingNumber = req.body?.trackingNumber ? String(req.body.trackingNumber).trim() : null;
-      const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+      const deliveryProofUrl = req.body?.deliveryProofUrl ? String(req.body.deliveryProofUrl).trim() : null;
+      const deliveryProofNotes = req.body?.deliveryProofNotes ? String(req.body.deliveryProofNotes).trim() : null;
+      const rawNotes = req.body?.notes ? String(req.body.notes).trim() : null;
+      const combinedNotes = [
+        rawNotes,
+        deliveryProofNotes ? `Bukti Serah Terima: ${deliveryProofNotes}` : null,
+        deliveryProofUrl ? `URL Bukti: ${deliveryProofUrl}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ') || null;
 
       if (!['processing', 'packed', 'shipped', 'completed', 'cancelled'].includes(nextStatus)) {
         return res.status(400).json({ ok: false, message: 'Status pesanan Hub tidak valid.' });
@@ -2967,7 +3057,7 @@ export function registerDgoinksHubRoutes(app: Express) {
                 packedByUserId: nextStatus === 'packed' ? ctx.userId : undefined,
                 dispatchedAt: nextStatus === 'shipped' ? nowIso : undefined,
                 deliveredAt: nextStatus === 'completed' ? nowIso : undefined,
-                notes: notes ?? undefined,
+                notes: combinedNotes ?? undefined,
                 updatedAt: nowIso,
               })
               .where(eq(fulfillments.id, existingFul[0].id));
@@ -2983,7 +3073,7 @@ export function registerDgoinksHubRoutes(app: Express) {
               packedByUserId: nextStatus === 'packed' ? ctx.userId : null,
               dispatchedAt: nextStatus === 'shipped' ? nowIso : null,
               deliveredAt: nextStatus === 'completed' ? nowIso : null,
-              notes,
+              notes: combinedNotes,
               createdAt: nowIso,
               updatedAt: nowIso,
             });
@@ -2995,7 +3085,7 @@ export function registerDgoinksHubRoutes(app: Express) {
             fromStatus: order.orderStatus,
             toStatus: nextStatus,
             changedByUserId: ctx.userId,
-            reason: notes || `Diperbarui oleh ${ctx.hubName}`,
+            reason: combinedNotes || `Diperbarui oleh ${ctx.hubName}`,
           });
 
           if (wasReserved && nextStatus === 'cancelled') {
@@ -3023,8 +3113,34 @@ export function registerDgoinksHubRoutes(app: Express) {
             db,
             orderId,
             ctx.userId,
-            notes || `Pesanan ${order.orderNumber} dibatalkan oleh ${ctx.hubName}`
+            combinedNotes || `Pesanan ${order.orderNumber} dibatalkan oleh ${ctx.hubName}`
           );
+        }
+
+        if (order.buyerUserId) {
+          const statusTitleMap: Record<string, string> = {
+            processing: `Pesanan ${order.orderNumber} Diproses Hub`,
+            packed: `Pesanan ${order.orderNumber} Sedang Dikemas`,
+            shipped: `Pesanan ${order.orderNumber} Dalam Pengiriman`,
+            completed: `Pesanan ${order.orderNumber} Selesai Terkirim`,
+            cancelled: `Pesanan ${order.orderNumber} Dibatalkan`,
+          };
+          const trackingText =
+            courierName || trackingNumber
+              ? ` (${courierName || 'Kurir Hub'}${trackingNumber ? ` · Resi ${trackingNumber}` : ''})`
+              : '';
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'order',
+            messageGroup: 'transactional',
+            notificationType: `order_delivery_${nextStatus}`,
+            title: statusTitleMap[nextStatus] || `Pengiriman ${order.orderNumber} Diperbarui`,
+            message: `${ctx.hubName} memperbarui status pesanan ${order.orderNumber} menjadi ${nextStatus}${trackingText}.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: nextStatus === 'shipped' || nextStatus === 'completed' ? 'high' : 'normal',
+            idempotencyKey: `hub_order_ship:${orderId}:${nextStatus}:${nowIso.slice(0, 16)}`,
+          }).catch(() => undefined);
         }
 
         await writeAuditLog(db, ctx.userId, 'hub_order_status_updated', 'orders', orderId, {
@@ -3032,6 +3148,8 @@ export function registerDgoinksHubRoutes(app: Express) {
           nextStatus,
           courierName,
           trackingNumber,
+          deliveryProofUrl,
+          deliveryProofNotes,
         });
 
         return res.json({
@@ -3248,7 +3366,16 @@ export function registerDgoinksHubRoutes(app: Express) {
       const nextStatus = String(req.body?.status ?? '').trim().toUpperCase() as HubDropshipStatus;
       const courierName = req.body?.courierName ? String(req.body.courierName).trim() : null;
       const trackingNumber = req.body?.trackingNumber ? String(req.body.trackingNumber).trim() : null;
-      const exceptionNote = req.body?.notes ? String(req.body.notes).trim() : null;
+      const deliveryProofUrl = req.body?.deliveryProofUrl ? String(req.body.deliveryProofUrl).trim() : null;
+      const deliveryProofNotes = req.body?.deliveryProofNotes ? String(req.body.deliveryProofNotes).trim() : null;
+      const rawNote = req.body?.notes ? String(req.body.notes).trim() : null;
+      const exceptionNote = [
+        rawNote,
+        deliveryProofNotes ? `Bukti Serah Terima: ${deliveryProofNotes}` : null,
+        deliveryProofUrl ? `URL Bukti: ${deliveryProofUrl}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ') || null;
 
       try {
         const [orderRows, itemRows, payRows] = await Promise.all([
@@ -3405,7 +3532,26 @@ export function registerDgoinksHubRoutes(app: Express) {
           toStatus: nextStatus,
           courierName,
           trackingNumber,
+          deliveryProofUrl,
+          deliveryProofNotes,
         });
+
+        if (order.buyerUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: order.buyerUserId,
+            category: 'order',
+            messageGroup: 'transactional',
+            notificationType: `hub_delivery_${nextStatus.toLowerCase()}`,
+            title: `Pengiriman ${order.orderNumber}: ${nextStatus}`,
+            message: trackingNumber
+              ? `Pesanan Anda (${order.orderNumber}) diperbarui ke ${nextStatus} (${courierName || 'Kurir'} • Resi: ${trackingNumber}).`
+              : `Pesanan Anda (${order.orderNumber}) diperbarui ke ${nextStatus} oleh ${ctx.hubName}.`,
+            relatedEntityType: 'orders',
+            relatedRecordId: orderId,
+            priority: nextStatus === 'SHIPPED' || nextStatus === 'DELIVERED' ? 'high' : 'normal',
+            idempotencyKey: `hub_buyer_delivery:${orderId}:${nextStatus}`,
+          }).catch(() => undefined);
+        }
 
         if (order.resellerPartnerId) {
           const rPartner = await db
@@ -3859,6 +4005,15 @@ export function registerDgoinksHubRoutes(app: Express) {
           : null;
       const rawCash = req.body?.cashAmountReceived ?? req.body?.cashReceivedAmount;
       const cashAmountReceived = rawCash != null ? Number(rawCash) : null;
+      const promoCodeInput =
+        typeof req.body?.promoCode === 'string' && req.body.promoCode.trim()
+          ? req.body.promoCode.trim().toUpperCase()
+          : null;
+      const submittedPaymentRef =
+        typeof req.body?.paymentReference === 'string' && req.body.paymentReference.trim()
+          ? req.body.paymentReference.trim()
+          : null;
+      const proofNotes = req.body?.proofNotes ? String(req.body.proofNotes).trim() : null;
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
 
@@ -4005,25 +4160,38 @@ export function registerDgoinksHubRoutes(app: Express) {
           return res.status(400).json({ ok: false, message: 'Keranjang POS masih kosong.' });
         }
 
-        const [prodRows, varRows, priceRows, ruleRows] = await Promise.all([
+        const posNowIso = new Date().toISOString();
+        const [prodRows, varRows, ruleRows, promoSettingRows, pricingCtx] = await Promise.all([
           db.select().from(products).where(inArray(products.id, prodIds)),
           db.select().from(productVariants).where(inArray(productVariants.productId, prodIds)),
-          db.select().from(productPrices).where(inArray(productPrices.productId, prodIds)),
           db.select().from(resellerPricingRules).where(inArray(resellerPricingRules.productId, prodIds)),
+          promoCodeInput
+            ? db
+                .select({ valueJson: systemSettings.valueJson })
+                .from(systemSettings)
+                .where(eq(systemSettings.settingKey, 'pos.authorized_promos'))
+                .limit(1)
+            : Promise.resolve([]),
+          loadActivePricingContext(db, prodIds, posNowIso),
         ]);
 
         const prodMap = new Map(prodRows.map((p) => [p.id, p]));
         const varMap = new Map(varRows.map((v) => [v.id, v]));
 
         let subtotalAmount = 0;
+        let minAllowedTotalFloor = 0;
         const preparedLines: Array<{
           productId: string;
+          categoryId: string | null;
           variantId: string | null;
           variantKey: string;
           skuSnapshot: string | null;
           productNameSnapshot: string;
           variantNameSnapshot: string | null;
           unitPriceSnapshot: number;
+          retailPriceSnapshot: number;
+          hppSnapshot: number | null;
+          promoDiscountShare: number;
           quantity: number;
           lineTotalAmount: number;
           affiliateEligibleSnapshot: boolean;
@@ -4041,26 +4209,27 @@ export function registerDgoinksHubRoutes(app: Express) {
             return res.status(400).json({ ok: false, message: 'Produk dan jumlah item POS harus valid.' });
           }
 
-          const findTier = (t: string): number | null => {
-            const exact = priceRows.find(
-              (p) => p.isActive && p.productId === productId && p.variantId === variantId && p.priceType === t
-            );
-            if (exact) return exact.amount;
-            const base = priceRows.find(
-              (p) => p.isActive && p.productId === productId && p.variantId === null && p.priceType === t
-            );
-            return base?.amount ?? null;
-          };
+          const findTier = (t: string, fallback: number | null = null): number | null =>
+            resolveProductTierWithContext({
+              candidates: pricingCtx.candidates,
+              policy: pricingCtx.policy,
+              productId,
+              variantId,
+              priceType: t,
+              fallbackBasePrice: fallback,
+              quantity,
+              atIso: posNowIso,
+            });
 
           const rule = ruleRows.find((r) => r.isActive && r.productId === productId && r.variantKey === variantKey);
-          const companyRetail = findTier('retail') ?? prod.priceAmount ?? 0;
+          const companyRetail = findTier('retail', prod.priceAmount ?? null) ?? 0;
           const authorizedTierPrice =
             resolvedBuyerTier === 'reseller'
-              ? rule?.resellerSpecialPrice ?? findTier('reseller') ?? companyRetail
+              ? rule?.resellerSpecialPrice ?? findTier('reseller', companyRetail) ?? companyRetail
               : resolvedBuyerTier === 'hub'
-                ? findTier('hub') ?? rule?.resellerSpecialPrice ?? companyRetail
+                ? findTier('hub', companyRetail) ?? rule?.resellerSpecialPrice ?? companyRetail
                 : resolvedBuyerTier === 'member'
-                  ? findTier('member') ?? companyRetail
+                  ? findTier('member', companyRetail) ?? companyRetail
                   : companyRetail;
 
           const priceCheck = validateHubUnitPriceAgainstCompanyBounds({
@@ -4076,24 +4245,145 @@ export function registerDgoinksHubRoutes(app: Express) {
 
           const lineTotal = priceCheck.resolvedUnitPrice * quantity;
           subtotalAmount += lineTotal;
+          if (rule?.minSellingPrice != null && rule.minSellingPrice > 0) {
+            minAllowedTotalFloor += rule.minSellingPrice * quantity;
+          }
           const variant = variantId ? varMap.get(variantId) : null;
           const lineEligible =
             Boolean(prod.affiliateEligible) && prod.commissionEligibilityStatus === 'eligible';
           preparedLines.push({
             productId,
+            categoryId: prod.categoryId ?? null,
             variantId,
             variantKey,
             skuSnapshot: variant?.sku ?? prod.sku,
             productNameSnapshot: prod.name,
             variantNameSnapshot: variant?.variantName ?? null,
             unitPriceSnapshot: priceCheck.resolvedUnitPrice,
+            retailPriceSnapshot: companyRetail > 0 ? companyRetail : priceCheck.resolvedUnitPrice,
+            hppSnapshot: prod.verifiedHppAmount ?? null,
+            promoDiscountShare: 0,
             quantity,
             lineTotalAmount: lineTotal,
             affiliateEligibleSnapshot: lineEligible,
-            commissionRateBpsSnapshot: lineEligible ? (prod.commissionRateBps ?? 500) : null,
+            commissionRateBpsSnapshot: lineEligible
+              ? (prod.commissionRateBps ?? pricingCtx.policy.defaultAffiliateCommissionBps ?? 500)
+              : null,
             eligibleLineAmountSnapshot: lineEligible ? lineTotal : 0,
           });
         }
+
+        // First evaluate centralized promotions (website/pos single source of truth)
+        const centralPromoEval = evaluatePromotionForOrderLines({
+          promotions: pricingCtx.activePromotions,
+          promoCode: promoCodeInput,
+          channel: 'hub_pos',
+          subtotalAmount,
+          lines: preparedLines.map((l) => ({
+            productId: l.productId,
+            categoryId: l.categoryId,
+            lineTotalAmount: l.lineTotalAmount,
+          })),
+          atIso: posNowIso,
+        });
+
+        let appliedCentralPromo = centralPromoEval.appliedPromo;
+        let discountAmount = 0;
+        let appliedPromoCode: string | null = null;
+        let companyDiscountAmount = 0;
+        let hubDiscountAmount = 0;
+
+        if (centralPromoEval.appliedPromo) {
+          const posCustomerKey = buyerUserId ?? resolvedBuyerPhone ?? resolvedBuyerName;
+          if (
+            centralPromoEval.appliedPromo.perUserLimit != null &&
+            centralPromoEval.appliedPromo.perUserLimit > 0 &&
+            posCustomerKey
+          ) {
+            const usedByCust = await db
+              .select({ id: pricingPromotionUsages.id })
+              .from(pricingPromotionUsages)
+              .where(
+                and(
+                  eq(pricingPromotionUsages.promotionId, centralPromoEval.appliedPromo.id),
+                  buyerUserId
+                    ? eq(pricingPromotionUsages.userId, buyerUserId)
+                    : eq(pricingPromotionUsages.customerKey, posCustomerKey)
+                )
+              );
+            if (usedByCust.length >= centralPromoEval.appliedPromo.perUserLimit) {
+              return res.status(400).json({
+                ok: false,
+                message: `Batas pemakaian promo "${centralPromoEval.appliedPromo.code ?? centralPromoEval.appliedPromo.name}" per pelanggan sudah tercapai.`,
+              });
+            }
+          }
+          discountAmount = centralPromoEval.discountAmount;
+          companyDiscountAmount = centralPromoEval.companyBorneDiscount;
+          hubDiscountAmount = centralPromoEval.hubBorneDiscount;
+          appliedPromoCode = centralPromoEval.appliedPromo.code ?? centralPromoEval.appliedPromo.name;
+        } else if (promoCodeInput) {
+          // Fallback cleanly to legacy pos.authorized_promos only if code wasn't matched as active centralized promo
+          let promoRules: HubPosPromoRule[] = [];
+          if (promoSettingRows.length > 0 && promoSettingRows[0].valueJson) {
+            try {
+              const parsed = JSON.parse(promoSettingRows[0].valueJson);
+              if (Array.isArray(parsed)) promoRules = parsed;
+            } catch {
+              promoRules = [];
+            }
+          }
+          const matchedLegacy = promoRules.some(
+            (r) => String(r.code ?? '').toUpperCase() === promoCodeInput.toUpperCase()
+          );
+          if (!matchedLegacy) {
+            return res.status(400).json({
+              ok: false,
+              message: centralPromoEval.reason || 'Kode promo POS tidak valid atau kuota habis.',
+            });
+          }
+          const legacyRes = resolveAuthorizedPosPromoDiscount({
+            promoCode: promoCodeInput,
+            subtotalAmount,
+            rules: promoRules,
+            minAllowedTotalAfterDiscount: minAllowedTotalFloor > 0 ? minAllowedTotalFloor : null,
+          });
+          if (!legacyRes.valid) {
+            return res.status(400).json({
+              ok: false,
+              message: legacyRes.message || 'Kode promo POS tidak valid.',
+            });
+          }
+          discountAmount = legacyRes.discountAmount;
+          companyDiscountAmount = discountAmount;
+          appliedPromoCode = legacyRes.appliedCode;
+          appliedCentralPromo = null;
+        }
+
+        if (discountAmount > 0 && subtotalAmount > 0) {
+          let rem = discountAmount;
+          preparedLines.forEach((line, idx) => {
+            const share =
+              idx === preparedLines.length - 1
+                ? rem
+                : Math.min(line.lineTotalAmount, Math.round((discountAmount * line.lineTotalAmount) / subtotalAmount));
+            rem = Math.max(0, rem - share);
+            line.promoDiscountShare = share;
+            if (line.affiliateEligibleSnapshot) {
+              line.eligibleLineAmountSnapshot =
+                pricingCtx.policy.promoAffiliateCalculationRule === 'before_promo_retail'
+                  ? line.lineTotalAmount
+                  : Math.max(0, line.lineTotalAmount - share);
+            }
+          });
+        }
+
+        const promoRes = {
+          appliedCode: appliedPromoCode,
+          discountAmount,
+          netTotalAmount: Math.max(0, subtotalAmount - discountAmount),
+        };
+        const netTotalAmount = promoRes.netTotalAmount;
 
         const posCheck = validateHubPosCheckoutInput({
           buyerType,
@@ -4102,7 +4392,7 @@ export function registerDgoinksHubRoutes(app: Express) {
           paymentMethod,
           cashPaymentEnabled: Boolean(ctx.hubProfile.cashPaymentEnabled),
           cashAmountReceived,
-          totalAmount: subtotalAmount,
+          totalAmount: netTotalAmount,
           itemsCount: preparedLines.length,
         });
         if (!posCheck.valid) {
@@ -4114,6 +4404,8 @@ export function registerDgoinksHubRoutes(app: Express) {
         const posId = crypto.randomUUID();
         const orderNumber = generateOrderNumber();
         const receiptNumber = generateOperationalCode('HPOS', crypto.randomBytes(3).toString('hex'));
+        const resolvedPaymentRef =
+          paymentMethod !== 'cash' && submittedPaymentRef ? submittedPaymentRef : receiptNumber;
         const nowIso = new Date().toISOString();
 
         await db.transaction(async (tx) => {
@@ -4142,8 +4434,13 @@ export function registerDgoinksHubRoutes(app: Express) {
             priceTierSnapshot: resolvedBuyerTier,
             subtotalAmount,
             shippingCostAmount: 0,
-            discountAmount: 0,
-            totalAmount: subtotalAmount,
+            discountAmount,
+            promoCode: appliedPromoCode,
+            promoId: appliedCentralPromo?.id ?? null,
+            promoBurdenBearer: appliedCentralPromo ? appliedCentralPromo.burdenBearer : null,
+            companyDiscountAmount,
+            hubDiscountAmount,
+            totalAmount: netTotalAmount,
             currency: 'IDR',
             resellerPartnerId: buyerResellerPartner?.id ?? null,
             fulfillmentMode:
@@ -4159,12 +4456,50 @@ export function registerDgoinksHubRoutes(app: Express) {
             updatedAt: nowIso,
           });
 
+          if (appliedCentralPromo) {
+            if (appliedCentralPromo.maxQuota != null && appliedCentralPromo.maxQuota > 0) {
+              const qRes = await tx
+                .update(pricingPromotions)
+                .set({
+                  usedQuota: sql`${pricingPromotions.usedQuota} + 1`,
+                  updatedAt: nowIso,
+                })
+                .where(
+                  and(
+                    eq(pricingPromotions.id, appliedCentralPromo.id),
+                    lt(pricingPromotions.usedQuota, appliedCentralPromo.maxQuota)
+                  )
+                );
+              if (qRes.rowsAffected === 0) {
+                throw new Error(`Kuota promo "${appliedPromoCode}" sudah habis.`);
+              }
+            } else {
+              await tx
+                .update(pricingPromotions)
+                .set({
+                  usedQuota: sql`${pricingPromotions.usedQuota} + 1`,
+                  updatedAt: nowIso,
+                })
+                .where(eq(pricingPromotions.id, appliedCentralPromo.id));
+            }
+            await tx.insert(pricingPromotionUsages).values({
+              id: crypto.randomUUID(),
+              promotionId: appliedCentralPromo.id,
+              orderId,
+              userId: buyerUserId,
+              customerKey: buyerUserId ?? resolvedBuyerPhone ?? resolvedBuyerName,
+              discountAmount,
+              companyBorneDiscount: companyDiscountAmount,
+              hubBorneDiscount: hubDiscountAmount,
+            });
+          }
+
           if (resolvedPosAffiliateProfileId) {
             await tx
               .update(affiliateProfiles)
               .set({
                 totalOrders: sql`${affiliateProfiles.totalOrders} + 1`,
-                totalAttributedSales: sql`${affiliateProfiles.totalAttributedSales} + ${subtotalAmount}`,
+                totalAttributedSales: sql`${affiliateProfiles.totalAttributedSales} + ${netTotalAmount}`,
                 updatedAt: nowIso,
               })
               .where(eq(affiliateProfiles.id, resolvedPosAffiliateProfileId));
@@ -4191,9 +4526,14 @@ export function registerDgoinksHubRoutes(app: Express) {
             cashReceivedByUserId: paymentMethod === 'cash' ? ctx.userId : null,
             cashAmountReceived: paymentMethod === 'cash' ? Math.round(cashAmountReceived!) : null,
             changeAmount: posCheck.changeAmount,
+            authorizedPromoCode: promoRes.appliedCode,
+            promoId: appliedCentralPromo?.id ?? null,
+            promoBurdenBearer: appliedCentralPromo ? appliedCentralPromo.burdenBearer : null,
+            companyDiscountAmount,
+            hubDiscountAmount,
             subtotalAmount,
-            discountAmount: 0,
-            totalAmount: subtotalAmount,
+            discountAmount,
+            totalAmount: netTotalAmount,
             currency: 'IDR',
             status: 'completed',
             notes,
@@ -4217,6 +4557,9 @@ export function registerDgoinksHubRoutes(app: Express) {
               variantNameSnapshot: line.variantNameSnapshot,
               productNameSnapshot: line.productNameSnapshot,
               unitPriceAmount: line.unitPriceSnapshot,
+              retailPriceSnapshot: line.retailPriceSnapshot,
+              hppSnapshot: line.hppSnapshot,
+              promoDiscountShare: line.promoDiscountShare,
               quantity: line.quantity,
               lineTotalAmount: line.lineTotalAmount,
               fulfillmentSourceType: 'hub_pos',
@@ -4311,8 +4654,9 @@ export function registerDgoinksHubRoutes(app: Express) {
             id: crypto.randomUUID(),
             orderId,
             paymentMethod,
-            paymentReference: receiptNumber,
-            amountPaid: subtotalAmount,
+            paymentReference: resolvedPaymentRef,
+            proofNotes,
+            amountPaid: netTotalAmount,
             currency: 'IDR',
             paymentStatus: 'paid',
             paidAt: nowIso,
@@ -4342,13 +4686,30 @@ export function registerDgoinksHubRoutes(app: Express) {
           commissionCreatedCount = commEval.createdCount;
         }
 
+        await checkAndNotifyHubLowStock(db, {
+          warehouseId: ctx.hubWarehouseId,
+          hubPartnerId: ctx.hubPartnerId,
+          hubOwnerUserId: ctx.userId,
+          hubName: ctx.hubName,
+          items: preparedLines.map((l) => ({
+            productId: l.productId,
+            variantId: l.variantId,
+            productName: l.productNameSnapshot,
+          })),
+          actorUserId: ctx.userId,
+        });
+
         await writeAuditLog(db, ctx.userId, 'hub_pos_sale_completed', 'hub_pos_transactions', posId, {
           receiptNumber,
           orderNumber,
           buyerType,
           fulfillmentKind,
           paymentMethod,
-          totalAmount: subtotalAmount,
+          paymentReference: resolvedPaymentRef,
+          subtotalAmount,
+          discountAmount,
+          authorizedPromoCode: promoRes.appliedCode,
+          totalAmount: netTotalAmount,
           affiliateCode: resolvedPosAffiliateCode,
         });
 
@@ -4364,7 +4725,11 @@ export function registerDgoinksHubRoutes(app: Express) {
             buyerName: resolvedBuyerName,
             buyerMemberId,
             paymentMethod,
-            totalAmount: subtotalAmount,
+            paymentReference: resolvedPaymentRef,
+            subtotalAmount,
+            discountAmount,
+            authorizedPromoCode: promoRes.appliedCode,
+            totalAmount: netTotalAmount,
             changeAmount: posCheck.changeAmount,
             affiliateCode: resolvedPosAffiliateCode,
             commissionCreatedCount,
@@ -4700,7 +5065,7 @@ export function registerDgoinksHubRoutes(app: Express) {
       try {
         await releaseExpiredUnpaidOrderReservations(db).catch(() => undefined);
 
-        const [posRows, { orderRows, itemsByOrder, payByOrder }, rPos, procRows, costRows, commRows] =
+        const [posRows, { orderRows, itemsByOrder, payByOrder }, rPos, procRows, costRows, commRows, invBalRows] =
           await Promise.all([
             db
               .select()
@@ -4734,7 +5099,43 @@ export function registerDgoinksHubRoutes(app: Express) {
                   inArray(commissionRecords.status, ['approved', 'credited', 'paid'])
                 )
               ),
+            db
+              .select({
+                productId: inventoryBalances.productId,
+                variantId: inventoryBalances.variantId,
+                quantityAvailable: inventoryBalances.quantityAvailable,
+                retailFallback: products.priceAmount,
+              })
+              .from(inventoryBalances)
+              .innerJoin(products, eq(inventoryBalances.productId, products.id))
+              .where(eq(inventoryBalances.warehouseId, ctx.hubWarehouseId)),
           ]);
+
+        const invProdIds = Array.from(new Set(invBalRows.map((b) => b.productId).filter(Boolean)));
+        const invPriceRows =
+          invProdIds.length > 0
+            ? await db
+                .select()
+                .from(productPrices)
+                .where(and(inArray(productPrices.productId, invProdIds), eq(productPrices.isActive, true)))
+            : [];
+        const findInvPrice = (prodId: string, varId: string | null, pType: string) => {
+          const exact = invPriceRows.find(
+            (p) => p.productId === prodId && p.variantId === varId && p.priceType === pType
+          );
+          if (exact) return exact.amount;
+          return (
+            invPriceRows.find((p) => p.productId === prodId && p.variantId === null && p.priceType === pType)
+              ?.amount ?? null
+          );
+        };
+        const inventoryValuation = computeHubInventoryValuation(
+          invBalRows.map((b) => ({
+            quantityAvailable: b.quantityAvailable,
+            hubPrice: findInvPrice(b.productId, b.variantId, 'hub'),
+            retailPrice: findInvPrice(b.productId, b.variantId, 'retail') ?? b.retailFallback ?? null,
+          }))
+        );
 
         const posOrderIds = new Set(posRows.map((p) => p.orderId));
         const posSalesTotal = posRows
@@ -4853,6 +5254,10 @@ export function registerDgoinksHubRoutes(app: Express) {
               .reduce((s, pr) => s + Number(pr.totalAmount ?? 0), 0),
             affiliateCommissionsCoveredByHqTotal,
             affiliateCommissionDeductedFromHubTotal: 0,
+            inventoryTotalUnits: inventoryValuation.totalUnits,
+            inventoryValuationCost: inventoryValuation.valuationCostTotal,
+            inventoryValuationRetail: inventoryValuation.valuationRetailTotal,
+            inventoryUnpricedSkuCount: inventoryValuation.unpricedCostSkuCount,
           },
           operationalCosts: costRows,
         });
@@ -5379,6 +5784,15 @@ export function registerDgoinksHubRoutes(app: Express) {
         const pay = payRows[0];
         if (!pay) {
           return res.status(404).json({ ok: false, message: 'Catatan pembayaran pesanan tidak ditemukan.' });
+        }
+
+        const guard = canVerifyOrRejectHubOrderPayment(pay.paymentStatus, decision as 'verify' | 'reject');
+        if (!guard.allowed) {
+          return res.status(guard.statusCode ?? 409).json({
+            ok: false,
+            alreadyPaid: pay.paymentStatus === 'paid',
+            message: guard.message,
+          });
         }
 
         const nowIso = new Date().toISOString();
@@ -6201,6 +6615,21 @@ export function registerDgoinksHubRoutes(app: Express) {
         return res.status(400).json({
           ok: false,
           message: 'Webhook merchantId does not match the verified QRIS merchant ID of the serving Hub.',
+        });
+      }
+
+      if (pay.paymentStatus === 'paid') {
+        if (['PAID', 'SETTLED', 'SUCCESS'].includes(webhookStatus)) {
+          return res.json({
+            ok: true,
+            idempotentReplay: true,
+            paymentStatus: 'paid',
+            message: 'Pembayaran pesanan ini sudah berstatus PAID.',
+          });
+        }
+        return res.status(409).json({
+          ok: false,
+          message: 'Pembayaran sudah berstatus PAID dan tidak dapat diubah menjadi gagal oleh webhook.',
         });
       }
 

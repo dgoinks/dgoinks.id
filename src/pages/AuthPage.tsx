@@ -15,6 +15,7 @@ import {
   validatePrompt3RegistrationInput,
   validateResetPasswordInput,
 } from '../shared/portal';
+import { resolvePostAuthAppRoute } from '../shared/pwa';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { TextField } from '../components/ui/FormFields';
@@ -189,7 +190,7 @@ export function AuthPage({
         setClientSessionToken(data.sessionToken);
       }
       onAuthenticated(data.user as AuthenticatedUser);
-      onNavigate('portal');
+      onNavigate(resolvePostAuthAppRoute({ user: data.user as AuthenticatedUser }));
     } catch {
       const liveSnapshot = onRefreshDatabaseStatus
         ? await onRefreshDatabaseStatus()

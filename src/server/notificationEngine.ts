@@ -30,6 +30,7 @@ import {
   type NotificationPriority,
 } from '../shared/communications';
 import { getCloudinaryConfigStatus } from './cloudinaryService';
+import { dispatchWebPushToUser } from './pwaPushRoutes';
 import type { DbInstance } from './stage2Routes';
 
 export interface EmailTransportStatus {
@@ -712,6 +713,20 @@ export async function createAndQueueBusinessNotification(
           queuedIds.push(queueId);
         }
       }
+    }
+
+    if (inAppEligibility.allowed) {
+      await dispatchWebPushToUser(db, {
+        userId: recipient.id,
+        title: input.title,
+        message: input.message,
+        category: input.category,
+        notificationType: input.notificationType,
+        targetUrl:
+          input.relatedEntityType === 'order' || input.notificationType.includes('order')
+            ? '/#portal'
+            : '/#portal',
+      }).catch(() => undefined);
     }
 
     if ((input.dispatchImmediately ?? true) && queuedIds.length > 0) {

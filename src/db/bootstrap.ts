@@ -164,7 +164,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:hub_hybrid_payment_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:pwa_webpush_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -215,7 +215,16 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('affiliate_click_events') &&
         quickSet.has('affiliate_payout_requests') &&
         quickSet.has('supplier_product_proposals') &&
-        quickSet.has('hub_payment_profile_history')
+        quickSet.has('hub_payment_profile_history') &&
+        quickSet.has('product_hpp_profiles') &&
+        quickSet.has('product_price_schedules') &&
+        quickSet.has('pricing_promotions') &&
+        quickSet.has('pricing_promotion_usages') &&
+        quickSet.has('pricing_bundles') &&
+        quickSet.has('pricing_bundle_items') &&
+        quickSet.has('pricing_change_proposals') &&
+        quickSet.has('pricing_change_logs') &&
+        quickSet.has('web_push_subscriptions')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -871,6 +880,26 @@ export async function bootstrapTursoDatabase(options?: {
       `CREATE INDEX IF NOT EXISTS hub_pay_hist_partner_idx ON hub_payment_profile_history(hub_partner_id, created_at)`
     );
 
+    // Create PWA Web Push Subscriptions table non-destructively
+    await client.execute(`CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+      id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh_key TEXT NOT NULL,
+      auth_key TEXT NOT NULL,
+      user_agent TEXT,
+      device_label TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      revoked_at TEXT,
+      last_dispatched_at TEXT,
+      last_failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    await client.execute(
+      `CREATE INDEX IF NOT EXISTS web_push_subs_user_active_idx ON web_push_subscriptions(user_id, is_active)`
+    );
+
     // Idempotent additive columns for DGOINKS HUB PARTNER Rp500.000 & Hub-Centric Hybrid Payment System
     const additiveTableColumns: Array<{
       table: string;
@@ -905,6 +934,18 @@ export async function bootstrapTursoDatabase(options?: {
         ],
       },
       {
+        table: 'products',
+        columns: [
+          { name: 'barcode', sqlType: 'TEXT' },
+          { name: 'sales_start_date', sqlType: 'TEXT' },
+          { name: 'shelf_life_info', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'product_prices',
+        columns: [{ name: 'region_code', sqlType: 'TEXT' }],
+      },
+      {
         table: 'orders',
         columns: [
           { name: 'stock_reservation_expires_at', sqlType: 'TEXT' },
@@ -915,6 +956,12 @@ export async function bootstrapTursoDatabase(options?: {
           { name: 'refund_reason', sqlType: 'TEXT' },
           { name: 'refund_initiated_by_user_id', sqlType: 'TEXT' },
           { name: 'refund_completed_by_user_id', sqlType: 'TEXT' },
+          { name: 'promo_code', sqlType: 'TEXT' },
+          { name: 'promo_id', sqlType: 'TEXT' },
+          { name: 'promo_burden_bearer', sqlType: 'TEXT' },
+          { name: 'company_discount_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'hub_discount_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'bundle_id', sqlType: 'TEXT' },
         ],
       },
       {
@@ -922,6 +969,9 @@ export async function bootstrapTursoDatabase(options?: {
         columns: [
           { name: 'hub_purchase_cost_snapshot', sqlType: 'INTEGER' },
           { name: 'hub_gross_margin_snapshot', sqlType: 'INTEGER' },
+          { name: 'retail_price_snapshot', sqlType: 'INTEGER' },
+          { name: 'hpp_snapshot', sqlType: 'INTEGER' },
+          { name: 'promo_discount_share', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
         ],
       },
       {
@@ -974,6 +1024,11 @@ export async function bootstrapTursoDatabase(options?: {
           { name: 'affiliate_code', sqlType: 'TEXT' },
           { name: 'affiliate_user_id', sqlType: 'TEXT' },
           { name: 'affiliate_click_id', sqlType: 'TEXT' },
+          { name: 'promo_id', sqlType: 'TEXT' },
+          { name: 'promo_burden_bearer', sqlType: 'TEXT' },
+          { name: 'company_discount_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'hub_discount_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'bundle_id', sqlType: 'TEXT' },
         ],
       },
       {
@@ -1089,6 +1144,64 @@ export async function bootstrapTursoDatabase(options?: {
         }),
       ],
     });
+
+    // Seed default centralized pricing policy (regional pricing strictly OFF by default)
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+            VALUES (?, 'pricing', 'pricing.central_policy', ?, 0)`,
+      args: [
+        'set_pricing_central_policy',
+        JSON.stringify({
+          defaultHubMarginTargetBps: 2000,
+          defaultAffiliateCommissionBps: 500,
+          roundingMode: 'nearest_100',
+          minCentralContributionAmount: 0,
+          minCentralGrossMarginBps: 500,
+          allowNegativePromoOverride: false,
+          regionalPricingEnabled: false,
+          requireFinanceReviewBeforeSuperAdmin: true,
+          promoAffiliateCalculationRule: 'after_promo_net',
+        }),
+      ],
+    });
+
+    // One-time RBAC seed for pricing_management module across existing DBs
+    const pricingRbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.central_pricing_seeded'],
+    });
+    if (pricingRbacRow.rows.length === 0) {
+      const pricingGrants: Array<[string, string, string]> = [
+        ['role_admin', 'pricing_management', 'view'],
+        ['role_admin', 'pricing_management', 'create'],
+        ['role_admin', 'pricing_management', 'update'],
+        ['role_inventory_manager', 'pricing_management', 'view'],
+        ['role_inventory_manager', 'pricing_management', 'create'],
+        ['role_inventory_manager', 'pricing_management', 'update'],
+        ['role_finance_officer', 'pricing_management', 'view'],
+        ['role_finance_officer', 'pricing_management', 'update'],
+        ['role_finance_officer', 'pricing_management', 'approve'],
+        ['role_finance_officer', 'pricing_management', 'reject'],
+        ['role_finance_officer', 'pricing_management', 'export'],
+        ['role_ceo', 'pricing_management', 'view'],
+        ['role_ceo', 'pricing_management', 'approve'],
+        ['role_ceo', 'pricing_management', 'export'],
+        ['role_director', 'pricing_management', 'view'],
+        ['role_reporting_officer', 'pricing_management', 'view'],
+      ];
+      for (const [roleId, mod, act] of pricingGrants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.central_pricing_seeded', 'true', 1)`,
+        args: ['set_rbac_central_pricing_seeded'],
+      });
+    }
 
     const tablesAfterRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"

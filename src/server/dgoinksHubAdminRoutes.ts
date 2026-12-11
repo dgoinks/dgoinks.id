@@ -1322,6 +1322,87 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           { actorRole: actor.roleCode, eventType: 'operations' }
         );
 
+        const poNotifCopy: Record<
+          string,
+          { type: string; title: string; message: string; priority: 'normal' | 'high' }
+        > = {
+          approve: {
+            type: 'hub_po_approved',
+            title: `PO Pengadaan ${po.poNumber} Disetujui Pusat`,
+            message: `PT AINK JAYA SEJAHTERA menyetujui PO ${po.poNumber} senilai Rp ${po.totalAmount.toLocaleString('id-ID')}.`,
+            priority: 'high',
+          },
+          request_payment: {
+            type: 'hub_po_payment_requested',
+            title: `Tagihan Pengadaan ${po.poNumber} Terbit`,
+            message: `Silakan lakukan pembayaran PO ${po.poNumber} senilai Rp ${po.totalAmount.toLocaleString('id-ID')} dan unggah nomor referensinya.`,
+            priority: 'high',
+          },
+          verify_payment: {
+            type: 'hub_po_payment_verified',
+            title: `Pembayaran Pengadaan ${po.poNumber} Terverifikasi`,
+            message: `Pembayaran PO ${po.poNumber} senilai Rp ${po.totalAmount.toLocaleString('id-ID')} telah diverifikasi lunas oleh Pusat.`,
+            priority: 'high',
+          },
+          start_processing: {
+            type: 'hub_po_processing',
+            title: `PO Pengadaan ${po.poNumber} Sedang Diproses Pusat`,
+            message: `Gudang Pusat sedang menyiapkan pesanan pengadaan ${po.poNumber}.`,
+            priority: 'normal',
+          },
+          ready_to_ship: {
+            type: 'hub_po_ready_to_ship',
+            title: `PO Pengadaan ${po.poNumber} Siap Dikirim`,
+            message: `Pesanan stok ${po.poNumber} telah dikemas dan siap diberangkatkan oleh Pusat.`,
+            priority: 'normal',
+          },
+          dispatch: {
+            type: 'hub_po_dispatched',
+            title: `Barang Pengadaan ${po.poNumber} Dikirim Pusat`,
+            message: `Stok untuk PO ${po.poNumber} telah dikirim${courierName ? ` via ${courierName}` : ''}${trackingNumber ? ` (Resi: ${trackingNumber})` : ''}.`,
+            priority: 'high',
+          },
+          ship: {
+            type: 'hub_po_dispatched',
+            title: `Barang Pengadaan ${po.poNumber} Dikirim Pusat`,
+            message: `Stok untuk PO ${po.poNumber} telah dikirim${courierName ? ` via ${courierName}` : ''}${trackingNumber ? ` (Resi: ${trackingNumber})` : ''}.`,
+            priority: 'high',
+          },
+          request_revision: {
+            type: 'hub_po_revision_required',
+            title: `PO Pengadaan ${po.poNumber} Memerlukan Revisi`,
+            message: `Admin Pusat meminta revisi PO ${po.poNumber}: ${revisionNotes}`,
+            priority: 'high',
+          },
+          reject: {
+            type: 'hub_po_rejected',
+            title: `PO Pengadaan ${po.poNumber} Ditolak`,
+            message: `PO pengadaan ${po.poNumber} ditolak${notes ? `: ${notes}` : '.'}`,
+            priority: 'high',
+          },
+          complete: {
+            type: 'hub_po_completed',
+            title: `PO Pengadaan ${po.poNumber} Selesai`,
+            message: `Dokumen pengadaan ${po.poNumber} telah ditandai selesai.`,
+            priority: 'normal',
+          },
+        };
+        const notifCfg = poNotifCopy[action];
+        if (notifCfg && po.hubUserId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: po.hubUserId,
+            category: action === 'request_payment' || action === 'verify_payment' ? 'payment' : 'inventory',
+            messageGroup: 'operational',
+            notificationType: notifCfg.type,
+            title: notifCfg.title,
+            message: notifCfg.message,
+            relatedEntityType: 'hub_procurement_orders',
+            relatedRecordId: poId,
+            priority: notifCfg.priority,
+            idempotencyKey: `hub_po_review:${poId}:${action}:${nowIso.slice(0, 16)}`,
+          }).catch(() => undefined);
+        }
+
         return res.json({
           ok: true,
           status: targetStatus,
@@ -1462,6 +1543,33 @@ export function registerDgoinksHubAdminRoutes(app: Express) {
           { correctionNumber: corr.correctionNumber, deltaQty: corr.deltaQty, reviewNotes },
           { actorRole: actor.roleCode, eventType: 'operations' }
         );
+
+        const hubPartnerRows = await db
+          .select({ userId: partnerProfiles.userId })
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, corr.hubPartnerId))
+          .limit(1);
+        const hubOwnerId = hubPartnerRows[0]?.userId;
+        if (hubOwnerId) {
+          await createAndQueueBusinessNotification(db, {
+            recipientUserId: hubOwnerId,
+            category: 'inventory',
+            messageGroup: 'operational',
+            notificationType: `hub_correction_${decision}`,
+            title:
+              decision === 'approve'
+                ? `Koreksi Stok ${corr.correctionNumber} Disetujui`
+                : `Koreksi Stok ${corr.correctionNumber} Ditolak`,
+            message:
+              decision === 'approve'
+                ? `Admin menyetujui penyesuaian stok ${corr.correctionNumber} (${corr.deltaQty >= 0 ? `+${corr.deltaQty}` : corr.deltaQty} unit).`
+                : `Permintaan koreksi stok ${corr.correctionNumber} ditolak Admin${reviewNotes ? `: ${reviewNotes}` : '.'}`,
+            relatedEntityType: 'hub_stock_corrections',
+            relatedRecordId: corrId,
+            priority: 'normal',
+            idempotencyKey: `hub_corr_review:${corrId}:${decision}`,
+          }).catch(() => undefined);
+        }
 
         return res.json({
           ok: true,

@@ -53,6 +53,7 @@ import { PortalBiReportsPanel } from '../components/portal/PortalBiReportsPanel'
 import { RoleDashboardView } from '../components/portal/RoleDashboards';
 import { SupplierProcurementPanel } from '../components/portal/SupplierProcurementPanel';
 import { WarehouseInventoryPanel } from '../components/portal/WarehouseInventoryPanel';
+import { PWAInstallButton } from '../components/pwa/PWAControls';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { ErrorState, LoadingState } from '../components/ui/StateViews';
@@ -572,6 +573,7 @@ export function PortalPage({
               tone="success"
               label={formatRoleLabel(user.roleCode, user.roleLabel, language)}
             />
+            <PWAInstallButton compact />
             <Button variant="outline" size="sm" onClick={onLogout}>
               <LogOut className="h-4 w-4" aria-hidden="true" />
               <span>{bi('Keluar', 'Sign Out')}</span>

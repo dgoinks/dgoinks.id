@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express, Response } from 'express';
-import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
   addresses,
@@ -16,6 +16,8 @@ import {
   orderStatusHistory,
   partnerProfiles,
   payments,
+  pricingPromotions,
+  pricingPromotionUsages,
   productPrices,
   products,
   productVariants,
@@ -66,6 +68,7 @@ import {
   evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
 import {
+  checkAndNotifyHubLowStock,
   commitOrderStockReservationsTx,
   releaseOrderStockReservationsTx,
 } from './inventoryHelpers';
@@ -90,6 +93,8 @@ import {
   releaseExpiredUnpaidOrderReservations,
   resolveHubWholesaleUnitCostMap,
 } from './hubHybridPaymentHelpers';
+import { evaluatePromotionForOrderLines } from '../shared/centralPricing';
+import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
 
 type DbInstance = NonNullable<ReturnType<typeof getDb>>;
 
@@ -589,43 +594,36 @@ export function registerStage3Routes(app: Express) {
 
     try {
       const productIds = [...new Set(normalizedItems.map((i) => i.productId))];
-      const [dbProducts, dbPrices, dbVariants] = await Promise.all([
+      const nowIso = new Date().toISOString();
+      const [dbProducts, dbVariants, pricingCtx] = await Promise.all([
         db.select().from(products).where(inArray(products.id, productIds)),
-        db.select().from(productPrices).where(inArray(productPrices.productId, productIds)),
         db.select().from(productVariants).where(inArray(productVariants.productId, productIds)),
+        loadActivePricingContext(db, productIds, nowIso),
       ]);
 
       const productMap = new Map(dbProducts.map((p) => [p.id, p]));
       const variantMap = new Map(dbVariants.map((v) => [v.id, v]));
       const isApprovedPartner = user?.partnerProfile?.verificationStatus === 'approved';
-      let resolvedTierUsed = 'retail';
+      const resolvedTierUsed =
+        user && user.roleCode !== 'guest_customer'
+          ? isApprovedPartner && user.roleCode === 'reseller'
+            ? 'reseller'
+            : 'member'
+          : 'retail';
 
-      const defaultRateSettingRows = await db
-        .select({ valueJson: systemSettings.valueJson })
-        .from(systemSettings)
-        .where(eq(systemSettings.settingKey, 'affiliate.default_commission_rate_bps'))
-        .limit(1);
-      let rawDefaultRate: unknown = OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
-      if (defaultRateSettingRows[0]?.valueJson != null) {
-        try {
-          rawDefaultRate = JSON.parse(defaultRateSettingRows[0].valueJson);
-        } catch {
-          rawDefaultRate = defaultRateSettingRows[0].valueJson;
-        }
-      }
-      const parsedDefaultRate = Number(rawDefaultRate);
-      const defaultRateBps =
-        Number.isInteger(parsedDefaultRate) && parsedDefaultRate > 0 && parsedDefaultRate <= 5000
-          ? parsedDefaultRate
-          : OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+      const defaultRateBps = pricingCtx.policy.defaultAffiliateCommissionBps || OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
 
       const pricedLines: {
         productId: string;
+        categoryId: string | null;
         variantId: string | null;
         variantNameSnapshot: string | null;
         skuSnapshot: string | null;
         name: string;
         unitPriceAmount: number;
+        retailPriceSnapshot: number;
+        hppSnapshot: number | null;
+        promoDiscountShare: number;
         quantity: number;
         lineTotalAmount: number;
         affiliateEligibleSnapshot: boolean;
@@ -641,35 +639,49 @@ export function registerStage3Routes(app: Express) {
             message: 'One or more selected products are no longer active in the catalog.',
           });
         }
-        const prodTiers = dbPrices.filter((p) => p.productId === prod.id);
-        const resolved = resolveEffectiveUnitPrice({
-          fallbackBasePrice: prod.priceAmount,
-          fallbackCurrency: prod.currency,
-          tierPrices: prodTiers,
+        const officialRetail = resolveProductTierWithContext({
+          candidates: pricingCtx.candidates,
+          policy: pricingCtx.policy,
+          productId: prod.id,
           variantId: reqItem.variantId,
-          buyerRoleCode: user?.roleCode ?? 'guest_customer',
-          isApprovedPartner,
+          priceType: 'retail',
+          fallbackBasePrice: prod.priceAmount,
           quantity: reqItem.quantity,
+          atIso: nowIso,
         });
-        if (resolved.priceAmount == null || resolved.priceAmount <= 0) {
+        const resolvedUnit =
+          resolveProductTierWithContext({
+            candidates: pricingCtx.candidates,
+            policy: pricingCtx.policy,
+            productId: prod.id,
+            variantId: reqItem.variantId,
+            priceType: resolvedTierUsed,
+            fallbackBasePrice: officialRetail,
+            quantity: reqItem.quantity,
+            atIso: nowIso,
+          }) ?? officialRetail;
+        if (resolvedUnit == null || resolvedUnit <= 0) {
           return res.status(400).json({
             ok: false,
             message: `"${prod.name}" does not have an active retail price configured yet.`,
           });
         }
-        resolvedTierUsed = resolved.resolvedTier;
         const variantRec = reqItem.variantId ? variantMap.get(reqItem.variantId) : undefined;
-        const lineTotal = resolved.priceAmount * reqItem.quantity;
+        const lineTotal = resolvedUnit * reqItem.quantity;
         const lineEligible =
           Boolean(prod.affiliateEligible) && prod.commissionEligibilityStatus === 'eligible';
         const lineRateBps = lineEligible ? (prod.commissionRateBps ?? defaultRateBps) : null;
         pricedLines.push({
           productId: prod.id,
+          categoryId: prod.categoryId ?? null,
           variantId: variantRec?.id ?? null,
           variantNameSnapshot: variantRec?.variantName ?? null,
           skuSnapshot: variantRec?.sku ?? prod.sku ?? null,
           name: prod.name,
-          unitPriceAmount: resolved.priceAmount,
+          unitPriceAmount: resolvedUnit,
+          retailPriceSnapshot: officialRetail ?? resolvedUnit,
+          hppSnapshot: prod.verifiedHppAmount ?? null,
+          promoDiscountShare: 0,
           quantity: reqItem.quantity,
           lineTotalAmount: lineTotal,
           affiliateEligibleSnapshot: lineEligible,
@@ -870,7 +882,67 @@ export function registerStage3Routes(app: Express) {
         serverShippingCostAmount = tariffCheck.shippingFeeAmount;
       }
 
-      const totals = calculateOrderTotals(pricedLines, serverShippingCostAmount, 0);
+      const rawSubtotal = pricedLines.reduce((sum, l) => sum + l.lineTotalAmount, 0);
+      const promoCodeInput =
+        typeof req.body?.promoCode === 'string' && req.body.promoCode.trim()
+          ? req.body.promoCode.trim().toUpperCase()
+          : null;
+      const promoEval = evaluatePromotionForOrderLines({
+        promotions: pricingCtx.activePromotions,
+        promoCode: promoCodeInput,
+        channel: 'website',
+        subtotalAmount: rawSubtotal,
+        lines: pricedLines.map((l) => ({
+          productId: l.productId,
+          categoryId: l.categoryId,
+          lineTotalAmount: l.lineTotalAmount,
+        })),
+        atIso: nowIso,
+      });
+      if (!promoEval.valid) {
+        return res.status(400).json({ ok: false, message: promoEval.reason ?? 'Kode promo tidak berlaku.' });
+      }
+
+      const promoCustomerKey = user?.id ?? guestShipping?.email ?? guestShipping?.phoneWhatsapp ?? null;
+      if (promoEval.appliedPromo && promoEval.appliedPromo.perUserLimit != null && promoEval.appliedPromo.perUserLimit > 0 && promoCustomerKey) {
+        const existingUsages = await db
+          .select({ id: pricingPromotionUsages.id })
+          .from(pricingPromotionUsages)
+          .where(
+            and(
+              eq(pricingPromotionUsages.promotionId, promoEval.appliedPromo.id),
+              user?.id
+                ? eq(pricingPromotionUsages.userId, user.id)
+                : eq(pricingPromotionUsages.customerKey, promoCustomerKey)
+            )
+          );
+        if (existingUsages.length >= promoEval.appliedPromo.perUserLimit) {
+          return res.status(400).json({
+            ok: false,
+            message: `Batas penggunaan promo "${promoEval.appliedPromo.code ?? promoEval.appliedPromo.name}" per pelanggan sudah tercapai.`,
+          });
+        }
+      }
+
+      if (promoEval.discountAmount > 0 && rawSubtotal > 0) {
+        let remainingShare = promoEval.discountAmount;
+        pricedLines.forEach((line, idx) => {
+          const share =
+            idx === pricedLines.length - 1
+              ? remainingShare
+              : Math.min(line.lineTotalAmount, Math.round((promoEval.discountAmount * line.lineTotalAmount) / rawSubtotal));
+          remainingShare = Math.max(0, remainingShare - share);
+          line.promoDiscountShare = share;
+          if (line.affiliateEligibleSnapshot) {
+            line.eligibleLineAmountSnapshot =
+              pricingCtx.policy.promoAffiliateCalculationRule === 'before_promo_retail'
+                ? line.lineTotalAmount
+                : Math.max(0, line.lineTotalAmount - share);
+          }
+        });
+      }
+
+      const totals = calculateOrderTotals(pricedLines, serverShippingCostAmount, promoEval.discountAmount);
       if (!totals.valid) {
         return res.status(400).json({ ok: false, message: totals.error });
       }
@@ -1031,6 +1103,11 @@ export function registerStage3Routes(app: Express) {
           subtotalAmount: totals.subtotalAmount,
           shippingCostAmount: totals.shippingCostAmount,
           discountAmount: totals.discountAmount,
+          promoCode: promoEval.appliedPromo?.code ?? null,
+          promoId: promoEval.appliedPromo?.id ?? null,
+          promoBurdenBearer: promoEval.appliedPromo ? promoEval.appliedPromo.burdenBearer : null,
+          companyDiscountAmount: promoEval.companyBorneDiscount,
+          hubDiscountAmount: promoEval.hubBorneDiscount,
           taxAmount: 0,
           serviceFeeAmount: 0,
           transactionFeeAmount: 0,
@@ -1047,6 +1124,45 @@ export function registerStage3Routes(app: Express) {
           idempotencyKey,
           notes,
         });
+
+        if (promoEval.appliedPromo) {
+          if (promoEval.appliedPromo.maxQuota != null && promoEval.appliedPromo.maxQuota > 0) {
+            const qRes = await tx
+              .update(pricingPromotions)
+              .set({
+                usedQuota: sql`${pricingPromotions.usedQuota} + 1`,
+                updatedAt: nowIso,
+              })
+              .where(
+                and(
+                  eq(pricingPromotions.id, promoEval.appliedPromo.id),
+                  lt(pricingPromotions.usedQuota, promoEval.appliedPromo.maxQuota)
+                )
+              );
+            if (qRes.rowsAffected === 0) {
+              throw new Error(`Kuota promo "${promoEval.appliedPromo.code ?? promoEval.appliedPromo.name}" sudah habis.`);
+            }
+          } else {
+            await tx
+              .update(pricingPromotions)
+              .set({
+                usedQuota: sql`${pricingPromotions.usedQuota} + 1`,
+                updatedAt: nowIso,
+              })
+              .where(eq(pricingPromotions.id, promoEval.appliedPromo.id));
+          }
+
+          await tx.insert(pricingPromotionUsages).values({
+            id: crypto.randomUUID(),
+            promotionId: promoEval.appliedPromo.id,
+            orderId,
+            userId: user?.id ?? null,
+            customerKey: promoCustomerKey,
+            discountAmount: promoEval.discountAmount,
+            companyBorneDiscount: promoEval.companyBorneDiscount,
+            hubBorneDiscount: promoEval.hubBorneDiscount,
+          });
+        }
 
         if (resolvedAffiliateProfileId) {
           await tx
@@ -1165,6 +1281,9 @@ export function registerStage3Routes(app: Express) {
             variantNameSnapshot: line.variantNameSnapshot,
             productNameSnapshot: line.name,
             unitPriceAmount: line.unitPriceAmount,
+            retailPriceSnapshot: line.retailPriceSnapshot,
+            hppSnapshot: line.hppSnapshot,
+            promoDiscountShare: line.promoDiscountShare,
             quantity: line.quantity,
             lineTotalAmount: line.lineTotalAmount,
             fulfillmentSourceType: activeHubProfile ? 'hub_direct' : 'company_central',
@@ -1299,6 +1418,20 @@ export function registerStage3Routes(app: Express) {
               totalAmount: `Rp ${totals.totalAmount.toLocaleString('id-ID')}`,
               status: initialOrderStatus,
             },
+            });
+        }
+        if (activeHubProfile) {
+          await checkAndNotifyHubLowStock(db, {
+            warehouseId: resolvedWarehouseId,
+            hubPartnerId: fulfillmentPartnerId!,
+            hubOwnerUserId: partnerUserId,
+            hubName: fulfillmentLocationLabel,
+            items: pricedLines.map((l) => ({
+              productId: l.productId,
+              variantId: l.variantId,
+              productName: l.name,
+            })),
+            actorUserId: user?.id ?? null,
           });
         }
       }

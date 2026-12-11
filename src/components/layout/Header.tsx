@@ -3,6 +3,7 @@ import type { AppRoute, AuthenticatedUser } from '../../shared/ecosystem';
 import { isEnterpriseConsoleRole } from '../../shared/enterpriseAdmin';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
 import { BrandMark } from '../BrandMark';
+import { PWAInstallButton } from '../pwa/PWAControls';
 import { Button } from '../ui/Button';
 import { MobileMenu } from './MobileMenu';
 
@@ -115,8 +116,9 @@ export function Header({
           })}
         </nav>
 
-        {/* Zone 3: Bag + Auth / Portal Action */}
+        {/* Zone 3: Install + Bag + Auth / Portal Action */}
         <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={onOpenCart}

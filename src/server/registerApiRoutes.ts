@@ -54,6 +54,9 @@ import { registerDgoinksHubRoutes } from './dgoinksHubRoutes';
 import { registerDgoinksHubAdminRoutes } from './dgoinksHubAdminRoutes';
 import { registerUnifiedPartnershipRoutes } from './unifiedPartnershipRoutes';
 import { registerHubPackageRoutes } from './hubPackageRoutes';
+import { registerCentralPricingRoutes } from './centralPricingRoutes';
+import { registerPwaPushRoutes } from './pwaPushRoutes';
+import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -255,7 +258,9 @@ export function registerApiRoutes(
       const sessionUser = await resolveSessionUser(req).catch(() => null);
       const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === 'approved';
 
-      const [stockRows, varRows, imgRows, priceRows] = await Promise.all([
+      const productIds = rows.map((r) => r.id);
+      const nowIso = new Date().toISOString();
+      const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
         db
           .select({
             productId: inventoryStocks.productId,
@@ -273,6 +278,7 @@ export function registerApiRoutes(
           .from(productImages)
           .orderBy(desc(productImages.isPrimary), asc(productImages.sortOrder)),
         db.select().from(productPrices).where(eq(productPrices.isActive, true)),
+        loadActivePricingContext(db, productIds, nowIso),
       ]);
 
       const stockByProductId = new Map<string, number>();
@@ -303,27 +309,65 @@ export function registerApiRoutes(
 
       const mapped: ProductRecord[] = rows.map((row) => {
         const pPrices = pricesByProd.get(row.id) ?? [];
-        const resolved = resolveEffectiveUnitPrice({
+        const buyerTier =
+          sessionUser && sessionUser.roleCode !== 'guest_customer'
+            ? isApprovedPartner && sessionUser.roleCode === 'reseller'
+              ? 'reseller'
+              : 'member'
+            : 'retail';
+        const scheduledRetail = resolveProductTierWithContext({
+          candidates: pricingCtx.candidates,
+          policy: pricingCtx.policy,
+          productId: row.id,
+          priceType: 'retail',
           fallbackBasePrice: row.priceAmount,
-          fallbackCurrency: row.currency,
-          tierPrices: pPrices,
-          buyerRoleCode: sessionUser?.roleCode ?? 'guest_customer',
-          isApprovedPartner,
-          quantity: 1,
+          atIso: nowIso,
         });
+        const scheduledTierPrice =
+          resolveProductTierWithContext({
+            candidates: pricingCtx.candidates,
+            policy: pricingCtx.policy,
+            productId: row.id,
+            priceType: buyerTier,
+            fallbackBasePrice: scheduledRetail,
+            atIso: nowIso,
+          }) ?? scheduledRetail;
+
         const managedGallery = imgsByProd.get(row.id) ?? [];
         const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
         for (const u of managedGallery) {
           if (!mergedGallery.includes(u)) mergedGallery.push(u);
         }
 
-        // Only return retail pricing to guests/public; authenticated members/partners receive their authorized tier price
-        const visibleTiers = pPrices.filter((pr) => {
-          if (pr.priceType === 'retail') return true;
-          if (!sessionUser) return false;
-          if (pr.priceType === 'member') return true;
-          return isApprovedPartner || sessionUser.roleCode === 'admin' || sessionUser.roleCode === 'super_admin';
-        });
+        // Strict confidentiality: Public/Guest/Member/Reseller/Affiliate NEVER see Hub procurement price or HPP
+        const canSeeHubPrice =
+          sessionUser?.roleCode === 'admin' ||
+          sessionUser?.roleCode === 'super_admin' ||
+          (isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === 'dgoinks_hub');
+        const visibleTiers = pPrices
+          .filter((pr) => {
+            if (pr.priceType === 'retail') return true;
+            if (!sessionUser) return false;
+            if (pr.priceType === 'member') return true;
+            if (pr.priceType === 'hub') return canSeeHubPrice;
+            return isApprovedPartner || sessionUser.roleCode === 'admin' || sessionUser.roleCode === 'super_admin';
+          })
+          .map((pr) => {
+            if (pr.variantId === null && pr.minQty <= 1) {
+              const effectiveAmt = resolveProductTierWithContext({
+                candidates: pricingCtx.candidates,
+                policy: pricingCtx.policy,
+                productId: row.id,
+                priceType: pr.priceType,
+                fallbackBasePrice: pr.amount,
+                atIso: nowIso,
+              });
+              if (effectiveAmt != null && effectiveAmt > 0) {
+                return { ...pr, amount: effectiveAmt };
+              }
+            }
+            return pr;
+          });
 
         return {
           id: row.id,
@@ -344,8 +388,8 @@ export function registerApiRoutes(
           originInfo: row.originInfo,
           halalReference: row.halalReference,
           unitLabel: row.unitLabel,
-          priceAmount: resolved.priceAmount,
-          currency: resolved.currency,
+          priceAmount: scheduledTierPrice,
+          currency: row.currency,
           imageUrl: managedGallery[0] ?? row.imageUrl,
           galleryImages: mergedGallery,
           availableStock: stockByProductId.has(row.id) ? stockByProductId.get(row.id)! : null,
@@ -445,7 +489,8 @@ export function registerApiRoutes(
       const sessionUser = await resolveSessionUser(req).catch(() => null);
       const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === 'approved';
 
-      const [stockRows, varRows, imgRows, priceRows] = await Promise.all([
+      const nowIso = new Date().toISOString();
+      const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
         db
           .select({
             totalAvailable: sql<number>`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`,
@@ -466,28 +511,66 @@ export function registerApiRoutes(
           .select()
           .from(productPrices)
           .where(and(eq(productPrices.productId, row.id), eq(productPrices.isActive, true))),
+        loadActivePricingContext(db, [row.id], nowIso),
       ]);
 
-      const resolved = resolveEffectiveUnitPrice({
+      const buyerTier =
+        sessionUser && sessionUser.roleCode !== 'guest_customer'
+          ? isApprovedPartner && sessionUser.roleCode === 'reseller'
+            ? 'reseller'
+            : 'member'
+          : 'retail';
+      const scheduledRetail = resolveProductTierWithContext({
+        candidates: pricingCtx.candidates,
+        policy: pricingCtx.policy,
+        productId: row.id,
+        priceType: 'retail',
         fallbackBasePrice: row.priceAmount,
-        fallbackCurrency: row.currency,
-        tierPrices: priceRows,
-        buyerRoleCode: sessionUser?.roleCode ?? 'guest_customer',
-        isApprovedPartner,
-        quantity: 1,
+        atIso: nowIso,
       });
+      const scheduledTierPrice =
+        resolveProductTierWithContext({
+          candidates: pricingCtx.candidates,
+          policy: pricingCtx.policy,
+          productId: row.id,
+          priceType: buyerTier,
+          fallbackBasePrice: scheduledRetail,
+          atIso: nowIso,
+        }) ?? scheduledRetail;
 
       const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
       for (const im of imgRows) {
         if (!mergedGallery.includes(im.imageUrl)) mergedGallery.push(im.imageUrl);
       }
 
-      const visibleTiers = priceRows.filter((pr) => {
-        if (pr.priceType === 'retail') return true;
-        if (!sessionUser) return false;
-        if (pr.priceType === 'member') return true;
-        return isApprovedPartner || sessionUser.roleCode === 'admin' || sessionUser.roleCode === 'super_admin';
-      });
+      const canSeeHubPrice =
+        sessionUser?.roleCode === 'admin' ||
+        sessionUser?.roleCode === 'super_admin' ||
+        (isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === 'dgoinks_hub');
+      const visibleTiers = priceRows
+        .filter((pr) => {
+          if (pr.priceType === 'retail') return true;
+          if (!sessionUser) return false;
+          if (pr.priceType === 'member') return true;
+          if (pr.priceType === 'hub') return canSeeHubPrice;
+          return isApprovedPartner || sessionUser.roleCode === 'admin' || sessionUser.roleCode === 'super_admin';
+        })
+        .map((pr) => {
+          if (pr.variantId === null && pr.minQty <= 1) {
+            const effectiveAmt = resolveProductTierWithContext({
+              candidates: pricingCtx.candidates,
+              policy: pricingCtx.policy,
+              productId: row.id,
+              priceType: pr.priceType,
+              fallbackBasePrice: pr.amount,
+              atIso: nowIso,
+            });
+            if (effectiveAmt != null && effectiveAmt > 0) {
+              return { ...pr, amount: effectiveAmt };
+            }
+          }
+          return pr;
+        });
 
       const item: ProductRecord = {
         id: row.id,
@@ -508,8 +591,8 @@ export function registerApiRoutes(
         originInfo: row.originInfo,
         halalReference: row.halalReference,
         unitLabel: row.unitLabel,
-        priceAmount: resolved.priceAmount,
-        currency: resolved.currency,
+        priceAmount: scheduledTierPrice,
+        currency: row.currency,
         imageUrl: imgRows[0]?.imageUrl ?? row.imageUrl,
         galleryImages: mergedGallery,
         availableStock: stockRows.length > 0 ? Number(stockRows[0].totalAvailable ?? 0) : null,
@@ -756,4 +839,10 @@ export function registerApiRoutes(
 
   // 21. DGOINKS HUB PARTNER Single Package Rp500.000 Settings & Lifecycle
   registerHubPackageRoutes(app);
+
+  // 22. Centralized Super Admin Product & Pricing Management + Active Channel Price/Promo Engine
+  registerCentralPricingRoutes(app);
+
+  // 23. PWA Web Push Notification Subscription, Revocation & Dispatch
+  registerPwaPushRoutes(app);
 }

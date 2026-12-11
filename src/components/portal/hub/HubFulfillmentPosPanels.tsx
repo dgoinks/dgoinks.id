@@ -2,12 +2,14 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  History,
   Minus,
   Plus,
   Printer,
   QrCode,
   Receipt,
   Search,
+  Share2,
   ShoppingCart,
   Trash2,
   Truck,
@@ -20,14 +22,25 @@ import {
   classifyHubOrderUnifiedStatus,
   computeHubOrderFulfillmentProgress,
   getHubOrderUnifiedLabel,
+  matchesHubOrderDateFilter,
   matchesHubOrderFilter,
+  type HubOrderDateRangeFilter,
   type HubOrderUnifiedFilter,
 } from '../../../shared/hubMobileDashboard';
 import { apiFetch } from '../../../utils/sessionClient';
+import { evaluateOfflineTransactionGuard } from '../../../shared/pwa';
+import { useOnlineStatus } from '../../../utils/pwaClient';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { HubProductThumb, HubResponsiveSheet } from './HubUiPrimitives';
+
+const ORDER_DATE_FILTER_OPTIONS: Array<{ key: HubOrderDateRangeFilter; label: string }> = [
+  { key: 'all', label: 'Semua Tanggal' },
+  { key: 'today', label: 'Hari ini' },
+  { key: 'week', label: 'Minggu ini' },
+  { key: 'month', label: 'Bulan ini' },
+];
 
 const ORDER_FILTER_OPTIONS: Array<{ key: HubOrderUnifiedFilter; label: string }> = [
   { key: 'all', label: 'Semua' },
@@ -55,11 +68,14 @@ export function HubIncomingOrdersPanel({
   const [statusFilter, setStatusFilter] = useState<HubOrderUnifiedFilter>(
     fulfillmentOnly ? 'processing' : 'all'
   );
+  const [dateFilter, setDateFilter] = useState<HubOrderDateRangeFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   const [courierDraft, setCourierDraft] = useState<Record<string, string>>({});
   const [resiDraft, setResiDraft] = useState<Record<string, string>>({});
+  const [proofNotesDraft, setProofNotesDraft] = useState<Record<string, string>>({});
+  const [proofUrlDraft, setProofUrlDraft] = useState<Record<string, string>>({});
   const [rejectOrderId, setRejectOrderId] = useState<string | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState('');
   const [refundOrderId, setRefundOrderId] = useState<string | null>(null);
@@ -195,6 +211,8 @@ export function HubIncomingOrdersPanel({
           status,
           courierName: courierDraft[orderId] || undefined,
           trackingNumber: resiDraft[orderId] || undefined,
+          deliveryProofNotes: proofNotesDraft[orderId]?.trim() || undefined,
+          deliveryProofUrl: proofUrlDraft[orderId]?.trim() || undefined,
         }),
       });
       const json = await res.json();
@@ -231,7 +249,9 @@ export function HubIncomingOrdersPanel({
     }
   };
 
-  const filteredOrders = orders.filter((o) => {
+  const dateMatchedOrders = orders.filter((o) => matchesHubOrderDateFilter(o.createdAt, dateFilter));
+
+  const filteredOrders = dateMatchedOrders.filter((o) => {
     if (!matchesHubOrderFilter(o, statusFilter)) return false;
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
@@ -285,17 +305,42 @@ export function HubIncomingOrdersPanel({
           </div>
         </div>
 
+        {/* Date Range Filter Chips */}
+        <div
+          className="mt-3 flex flex-wrap gap-1.5"
+          role="group"
+          aria-label="Filter rentang waktu pesanan Hub"
+        >
+          {ORDER_DATE_FILTER_OPTIONS.map((opt) => {
+            const active = dateFilter === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setDateFilter(opt.key)}
+                className={`inline-flex min-h-[36px] items-center rounded-[10px] border px-3 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  active
+                    ? 'border-[#174B3D] bg-[#EAF6E5] text-[#174B3D]'
+                    : 'border-[#E7EBE8] bg-[#FFFFFF] text-[#68716B] hover:border-[#8FD85B]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* 8 Status Filter Chips */}
         <div
-          className="mt-3.5 flex gap-1.5 overflow-x-auto pb-1.5"
+          className="mt-2.5 flex gap-1.5 overflow-x-auto pb-1.5"
           role="tablist"
           aria-label="Filter status pesanan Hub"
         >
           {ORDER_FILTER_OPTIONS.map((opt) => {
             const count =
               opt.key === 'all'
-                ? orders.length
-                : orders.filter((o) => matchesHubOrderFilter(o, opt.key)).length;
+                ? dateMatchedOrders.length
+                : dateMatchedOrders.filter((o) => matchesHubOrderFilter(o, opt.key)).length;
             const active = statusFilter === opt.key;
             return (
               <button
@@ -369,6 +414,13 @@ export function HubIncomingOrdersPanel({
                         <strong className="text-[#171A18]">
                           {pay?.paymentMethod || '-'} ({pay?.paymentStatus ?? 'unpaid'})
                         </strong>
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#68716B] truncate tabular-nums">
+                        {String(o.createdAt ?? '').slice(0, 16).replace('T', ' ')} ·{' '}
+                        {o.fulfillmentMethod || (o.orderChannel === 'hub_pickup' ? 'PICKUP' : 'DELIVERY')}
+                        {Number(o.discountAmount ?? 0) > 0
+                          ? ` · Diskon -${formatCurrencyAmount(o.discountAmount, o.currency ?? 'IDR')}`
+                          : ''}
                       </p>
                     </div>
 
@@ -475,6 +527,10 @@ export function HubIncomingOrdersPanel({
                       <p className="font-display text-xl font-bold tabular-nums text-[#174B3D]">
                         {formatCurrencyAmount(o.totalAmount ?? 0, o.currency ?? 'IDR')}
                       </p>
+                      <p className="mt-0.5 text-[11px] text-[#68716B] tabular-nums">
+                        {String(o.createdAt ?? '').slice(0, 16).replace('T', ' ')} ·{' '}
+                        {o.fulfillmentLocationLabel || 'DGOINKS Hub'}
+                      </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <StatusBadge tone={badge.tone} label={badge.labelId} />
@@ -484,6 +540,37 @@ export function HubIncomingOrdersPanel({
                           label={`REFUND ${formatCurrencyAmount(o.refundAmount ?? o.totalAmount ?? 0, o.currency ?? 'IDR')}`}
                         />
                       ) : null}
+                    </div>
+                  </div>
+
+                  {/* Breakdown: Subtotal, Diskon, Ongkir, dan Atribusi Affiliate */}
+                  <div className="grid grid-cols-2 gap-2 rounded-[14px] border border-[#E7EBE8] bg-[#FFFFFF] p-3 text-[11px] tabular-nums sm:grid-cols-4">
+                    <div>
+                      <span className="text-[#68716B]">Subtotal Produk</span>
+                      <p className="font-bold text-[#171A18]">
+                        {formatCurrencyAmount(o.subtotalAmount ?? o.totalAmount ?? 0, o.currency ?? 'IDR')}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[#68716B]">Diskon</span>
+                      <p className="font-bold text-[#174B3D]">
+                        {Number(o.discountAmount ?? 0) > 0
+                          ? `-${formatCurrencyAmount(o.discountAmount, o.currency ?? 'IDR')}`
+                          : 'Rp 0'}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[#68716B]">Ongkir / Metode</span>
+                      <p className="font-bold text-[#171A18]">
+                        {formatCurrencyAmount(o.shippingCostAmount ?? 0, o.currency ?? 'IDR')} ·{' '}
+                        {o.fulfillmentMethod || (o.orderChannel === 'hub_pickup' ? 'PICKUP' : 'DELIVERY')}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[#68716B]">Atribusi Affiliate</span>
+                      <p className="font-mono font-bold text-[#174B3D]">
+                        {o.affiliateCode ? `${o.affiliateCode} (Pusat)` : '-'}
+                      </p>
                     </div>
                   </div>
 
@@ -647,6 +734,24 @@ export function HubIncomingOrdersPanel({
                           placeholder="No. Resi (opsional)"
                           value={resiDraft[o.id] ?? ''}
                           onChange={(e) => setResiDraft((p) => ({ ...p, [o.id]: e.target.value }))}
+                          className="min-h-[44px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Catatan bukti serah terima (opsional)"
+                          value={proofNotesDraft[o.id] ?? ''}
+                          onChange={(e) =>
+                            setProofNotesDraft((p) => ({ ...p, [o.id]: e.target.value }))
+                          }
+                          className="min-h-[44px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
+                        />
+                        <input
+                          type="url"
+                          placeholder="URL foto bukti kirim/terima (opsional)"
+                          value={proofUrlDraft[o.id] ?? ''}
+                          onChange={(e) =>
+                            setProofUrlDraft((p) => ({ ...p, [o.id]: e.target.value }))
+                          }
                           className="min-h-[44px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
                         />
                       </div>
@@ -1419,9 +1524,11 @@ export function HubPickupPointPanel({
 export function HubPosPanel({
   cashPaymentEnabled,
   onRefreshDashboard,
+  onSelectMenu,
 }: {
   cashPaymentEnabled: boolean;
   onRefreshDashboard: () => Promise<void>;
+  onSelectMenu?: (menu: string) => void;
 }) {
   const [catalog, setCatalog] = useState<any[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -1446,16 +1553,23 @@ export function HubPosPanel({
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState(cashPaymentEnabled ? 'cash' : 'qris_manual');
   const [cashReceived, setCashReceived] = useState('');
+  const [posPayRef, setPosPayRef] = useState('');
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [activePromos, setActivePromos] = useState<any[]>([]);
+  const [promoQuote, setPromoQuote] = useState<{ discountAmount: number; appliedPromoName?: string; error?: string } | null>(null);
   const [affiliateCode, setAffiliateCode] = useState('');
   const [notes, setNotes] = useState('');
   const [hubPayProfile, setHubPayProfile] = useState<any | null>(null);
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const isOnline = useOnlineStatus();
+  const offlineGuard = evaluateOfflineTransactionGuard({ isOnline, mode: 'pos' });
   const nonCashVerified = hubPayProfile?.verificationStatus === 'VERIFIED';
 
   useEffect(() => {
@@ -1465,9 +1579,10 @@ export function HubPosPanel({
   }, [cashPaymentEnabled, paymentMethod]);
 
   const loadCatalog = useCallback(async () => {
-    const [catRes, payRes] = await Promise.all([
+    const [catRes, payRes, promoRes] = await Promise.all([
       apiFetch('/api/hub/catalog', { credentials: 'same-origin' }),
       apiFetch('/api/hub/payment-profile', { credentials: 'same-origin' }).catch(() => null),
+      apiFetch('/api/pricing/active-promotions', { credentials: 'same-origin' }).catch(() => null),
     ]);
     const json = await catRes.json();
     setCatalog(Array.isArray(json.items) ? json.items : []);
@@ -1475,11 +1590,61 @@ export function HubPosPanel({
       const pJson = await payRes.json();
       setHubPayProfile(pJson.profile ?? null);
     }
+    if (promoRes && promoRes.ok) {
+      const prJson = await promoRes.json();
+      const list = Array.isArray(prJson.promotions) ? prJson.promotions : [];
+      setActivePromos(list.filter((p: any) => p.channelScope === 'all' || p.channelScope === 'hub_pos'));
+    }
   }, []);
 
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+
+  useEffect(() => {
+    const code = promoCodeInput.trim().toUpperCase();
+    if (!code || cart.length === 0) {
+      setPromoQuote(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiFetch('/api/pricing/quote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            channel: 'hub_pos',
+            promoCode: code,
+            buyerTier:
+              buyerType === 'reseller'
+                ? 'reseller'
+                : buyerType === 'registered_customer'
+                  ? 'member'
+                  : 'retail',
+            items: cart.map((c) => ({ productId: c.productId, variantId: c.variantId, quantity: c.qty })),
+          }),
+        });
+        const data = await res.json();
+        if (cancelled) return;
+        if (res.ok && data.ok) {
+          setPromoQuote({
+            discountAmount: Number(data.discountAmount ?? 0),
+            appliedPromoName: data.appliedPromo?.name,
+          });
+        } else {
+          setPromoQuote({ discountAmount: 0, error: data.message ?? 'Promo tidak berlaku.' });
+        }
+      } catch {
+        if (!cancelled) setPromoQuote(null);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [promoCodeInput, cart, buyerType]);
 
   const resolvePriceForBuyer = (prod: any) => {
     if (buyerType === 'reseller' || fulfillmentKind === 'reseller_stock_purchase') {
@@ -1596,12 +1761,21 @@ export function HubPosPanel({
   });
 
   const totalItems = cart.reduce((s, c) => s + c.qty, 0);
-  const totalAmount = cart.reduce((s, c) => s + c.qty * c.unitPrice, 0);
+  const subtotalAmount = cart.reduce((s, c) => s + c.qty * c.unitPrice, 0);
+  const promoDiscount = promoQuote && !promoQuote.error ? promoQuote.discountAmount : 0;
+  const totalAmount = Math.max(0, subtotalAmount - promoDiscount);
   const cashNumeric = Number(cashReceived || 0);
   const estimatedChange =
     paymentMethod === 'cash' && cashNumeric > totalAmount ? cashNumeric - totalAmount : 0;
 
   const handleCheckoutPos = async () => {
+    if (!offlineGuard.allowed) {
+      setFeedback({
+        type: 'error',
+        message: offlineGuard.reasonId || 'Transaksi POS memerlukan koneksi internet aktif.',
+      });
+      return;
+    }
     setSubmitting(true);
     setFeedback(null);
     try {
@@ -1618,6 +1792,8 @@ export function HubPosPanel({
           buyerMemberId: buyerMemberId.trim() || null,
           fulfillmentKind,
           paymentMethod,
+          paymentReference: paymentMethod !== 'cash' && posPayRef.trim() ? posPayRef.trim() : undefined,
+          promoCode: promoCodeInput.trim() ? promoCodeInput.trim().toUpperCase() : undefined,
           cashAmountReceived: cashVal,
           cashReceivedAmount: cashVal,
           affiliateCode: affiliateCode.trim() ? affiliateCode.trim().toUpperCase() : undefined,
@@ -1634,8 +1810,11 @@ export function HubPosPanel({
       setFeedback({ type: res.ok ? 'success' : 'error', message: json.message ?? 'POS selesai.' });
       if (res.ok) {
         setLastReceipt(json.transaction);
+        setShareNote(null);
         setCart([]);
         setCashReceived('');
+        setPosPayRef('');
+        setPromoCodeInput('');
         setAffiliateCode('');
         setMobileCartOpen(false);
         await loadCatalog();
@@ -1643,6 +1822,37 @@ export function HubPosPanel({
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleShareReceipt = async () => {
+    if (!lastReceipt) return;
+    const lines = [
+      `STRUK POS ${lastReceipt.receiptNumber}`,
+      `Hub: ${lastReceipt.hubName} (${lastReceipt.hubCode})`,
+      `Pembeli: ${lastReceipt.buyerName}${lastReceipt.buyerMemberId ? ` (${lastReceipt.buyerMemberId})` : ''}`,
+      `Total: ${formatCurrencyAmount(lastReceipt.totalAmount, 'IDR')} (${lastReceipt.paymentMethod})`,
+      lastReceipt.discountAmount > 0
+        ? `Diskon: -${formatCurrencyAmount(lastReceipt.discountAmount, 'IDR')} (${lastReceipt.authorizedPromoCode || 'Promo'})`
+        : null,
+      lastReceipt.affiliateCode ? `Affiliate: ${lastReceipt.affiliateCode}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: `Struk ${lastReceipt.receiptNumber}`, text: lines });
+        setShareNote('Struk berhasil dibagikan.');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(lines);
+        setShareNote('Ringkasan struk disalin ke clipboard.');
+        return;
+      }
+      setShareNote('Gunakan tombol Cetak Struk untuk menyimpan PDF.');
+    } catch {
+      setShareNote('Bagikan dibatalkan atau clipboard tidak tersedia.');
     }
   };
 
@@ -1821,12 +2031,29 @@ export function HubPosPanel({
         </div>
       ) : null}
 
-      <div className="grid gap-2 sm:grid-cols-2">
+      {paymentMethod !== 'cash' && nonCashVerified ? (
+        <input
+          type="text"
+          placeholder="No. Referensi Transfer / QRIS (opsional)"
+          value={posPayRef}
+          onChange={(e) => setPosPayRef(e.target.value)}
+          className="min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
+        />
+      ) : null}
+
+      <div className="grid gap-2 sm:grid-cols-3">
         <input
           type="text"
           placeholder="Kode Affiliate Reseller (opsional)"
           value={affiliateCode}
           onChange={(e) => setAffiliateCode(e.target.value.toUpperCase())}
+          className="min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
+        />
+        <input
+          type="text"
+          placeholder="Kode Promo Resmi (opsional)"
+          value={promoCodeInput}
+          onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
           className="min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
         />
         <input
@@ -1838,17 +2065,67 @@ export function HubPosPanel({
         />
       </div>
 
-      <div className="flex items-center justify-between border-t border-[#E7EBE8] pt-3 text-sm font-bold tabular-nums">
-        <span>Total Tagihan ({totalItems} item)</span>
-        <span className="text-lg text-[#174B3D]">{formatCurrencyAmount(totalAmount, 'IDR')}</span>
+      {activePromos.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-[#68716B]">Promo POS aktif:</span>
+          {activePromos
+            .filter((p) => Boolean(p.code))
+            .slice(0, 4)
+            .map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPromoCodeInput(String(p.code).toUpperCase())}
+                className="rounded-[8px] border border-[#B9DBA0] bg-[#EAF6E5] px-2 py-1 font-mono font-semibold text-[#174B3D] hover:bg-[#DDF2C5] cursor-pointer"
+              >
+                {p.code}
+              </button>
+            ))}
+        </div>
+      ) : null}
+
+      {promoQuote ? (
+        <p className={`text-[11px] font-semibold ${promoQuote.error ? 'text-[#9F303F]' : 'text-[#174B3D]'}`}>
+          {promoQuote.error
+            ? promoQuote.error
+            : `Promo ${promoQuote.appliedPromoName ?? promoCodeInput}: hemat ${formatCurrencyAmount(promoQuote.discountAmount, 'IDR')}`}
+        </p>
+      ) : null}
+
+      <div className="space-y-1 border-t border-[#E7EBE8] pt-3 text-sm tabular-nums">
+        {promoDiscount > 0 ? (
+          <div className="flex items-center justify-between text-xs text-[#68716B]">
+            <span>Subtotal / Diskon Promo</span>
+            <span>
+              {formatCurrencyAmount(subtotalAmount, 'IDR')} (-{formatCurrencyAmount(promoDiscount, 'IDR')})
+            </span>
+          </div>
+        ) : null}
+        <div className="flex items-center justify-between font-bold">
+          <span>Total Tagihan ({totalItems} item)</span>
+          <span className="text-lg text-[#174B3D]">{formatCurrencyAmount(totalAmount, 'IDR')}</span>
+        </div>
       </div>
+
+      {!offlineGuard.allowed ? (
+        <div
+          role="alert"
+          data-testid="pos-offline-guard"
+          className="rounded-[12px] border border-[#E7CFA2] bg-[#FDF4D9] px-3 py-2 text-xs text-[#6B4A08]"
+        >
+          {offlineGuard.reasonId}
+        </div>
+      ) : null}
 
       <Button
         type="button"
         variant="primary"
         className="w-full min-h-[48px]"
         disabled={
-          submitting || cart.length === 0 || (paymentMethod !== 'cash' && !nonCashVerified)
+          !offlineGuard.allowed ||
+          submitting ||
+          cart.length === 0 ||
+          (paymentMethod !== 'cash' && !nonCashVerified)
         }
         onClick={() => void handleCheckoutPos()}
       >
@@ -1885,6 +2162,18 @@ export function HubPosPanel({
                 Penjualan langsung Tamu, Member ID & Reseller dengan potong stok otomatis.
               </p>
             </div>
+            {onSelectMenu ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-[40px] shrink-0"
+                onClick={() => onSelectMenu('transactions')}
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Riwayat POS</span>
+              </Button>
+            ) : null}
           </div>
 
           <form onSubmit={handleScanSkuSubmit} className="flex min-w-0 w-full gap-2">
@@ -2066,11 +2355,18 @@ export function HubPosPanel({
                 {lastReceipt.receiptNumber}
               </p>
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => window.print()}>
-              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Cetak Struk</span>
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => void handleShareReceipt()}>
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Bagikan Struk</span>
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => window.print()}>
+                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cetak Struk</span>
+              </Button>
+            </div>
           </div>
+          {shareNote ? <p className="mt-2 text-xs font-semibold text-[#174B3D]">{shareNote}</p> : null}
           <div className="mt-3 text-xs space-y-1 tabular-nums">
             <p>
               Hub: {lastReceipt.hubName} ({lastReceipt.hubCode})
@@ -2085,9 +2381,18 @@ export function HubPosPanel({
                 (Komisi Reseller ditanggung Pusat)
               </p>
             ) : null}
+            {Number(lastReceipt.discountAmount ?? 0) > 0 ? (
+              <p className="text-[#174B3D] font-semibold">
+                Promo {lastReceipt.authorizedPromoCode || ''}: -
+                {formatCurrencyAmount(lastReceipt.discountAmount, 'IDR')}
+              </p>
+            ) : null}
             <p>
               Total: <strong>{formatCurrencyAmount(lastReceipt.totalAmount, 'IDR')}</strong> · Bayar:{' '}
               {lastReceipt.paymentMethod}
+              {lastReceipt.paymentReference && lastReceipt.paymentReference !== lastReceipt.receiptNumber
+                ? ` · Ref ${lastReceipt.paymentReference}`
+                : ''}
             </p>
             {lastReceipt.changeAmount > 0 ? (
               <p>Kembalian: {formatCurrencyAmount(lastReceipt.changeAmount, 'IDR')}</p>
@@ -2242,6 +2547,8 @@ export function HubDeliveryOrdersPanel({
   const [loading, setLoading] = useState(true);
   const [courierDraft, setCourierDraft] = useState<Record<string, string>>({});
   const [resiDraft, setResiDraft] = useState<Record<string, string>>({});
+  const [proofNotesDraft, setProofNotesDraft] = useState<Record<string, string>>({});
+  const [proofUrlDraft, setProofUrlDraft] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -2283,6 +2590,8 @@ export function HubDeliveryOrdersPanel({
         status,
         courierName: courierDraft[orderId] || undefined,
         trackingNumber: resiDraft[orderId] || undefined,
+        deliveryProofNotes: proofNotesDraft[orderId]?.trim() || undefined,
+        deliveryProofUrl: proofUrlDraft[orderId]?.trim() || undefined,
       }),
     });
     const json = await res.json();
@@ -2306,6 +2615,8 @@ export function HubDeliveryOrdersPanel({
         status,
         courierName: courierDraft[orderId] || undefined,
         trackingNumber: resiDraft[orderId] || undefined,
+        deliveryProofNotes: proofNotesDraft[orderId]?.trim() || undefined,
+        deliveryProofUrl: proofUrlDraft[orderId]?.trim() || undefined,
       }),
     });
     const json = await res.json();
@@ -2384,6 +2695,9 @@ export function HubDeliveryOrdersPanel({
                       label={`${s.orderStatus}${latestFul?.trackingNumber ? ` · ${latestFul.courierName || 'Kurir'} ${latestFul.trackingNumber}` : ''}`}
                     />
                   </div>
+                  {latestFul?.notes ? (
+                    <p className="text-[11px] text-[#174B3D]">Catatan/Bukti: {latestFul.notes}</p>
+                  ) : null}
                   {s.orderStatus !== 'completed' && s.orderStatus !== 'cancelled' ? (
                     <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                       <input
@@ -2401,6 +2715,24 @@ export function HubDeliveryOrdersPanel({
                         value={resiDraft[s.orderId] ?? latestFul?.trackingNumber ?? ''}
                         onChange={(e) =>
                           setResiDraft((p) => ({ ...p, [s.orderId]: e.target.value }))
+                        }
+                        className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Catatan bukti serah terima"
+                        value={proofNotesDraft[s.orderId] ?? ''}
+                        onChange={(e) =>
+                          setProofNotesDraft((p) => ({ ...p, [s.orderId]: e.target.value }))
+                        }
+                        className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
+                      />
+                      <input
+                        type="url"
+                        placeholder="URL bukti kirim (opsional)"
+                        value={proofUrlDraft[s.orderId] ?? ''}
+                        onChange={(e) =>
+                          setProofUrlDraft((p) => ({ ...p, [s.orderId]: e.target.value }))
                         }
                         className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
                       />

@@ -1,0 +1,209 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { PricingSubmenuId } from '../../shared/centralPricing';
+import { apiFetch } from '../../utils/sessionClient';
+import { Card } from '../ui/Card';
+import { LoadingState } from '../ui/StateViews';
+import { AdminPricingCatalogHppPanels } from './pricing/AdminPricingCatalogHppPanels';
+import { AdminPricingChannelPromoPanels } from './pricing/AdminPricingChannelPromoPanels';
+import { AdminPricingGovernancePanels } from './pricing/AdminPricingGovernancePanels';
+import { PRICING_SUBMENU_META, type PricingWorkspacePayload } from './pricing/AdminPricingTypes';
+
+interface AdminPricingManagementViewProps {
+  submenuId: PricingSubmenuId;
+  onSelectSubmenu: (id: PricingSubmenuId) => void;
+  isSuperAdmin: boolean;
+  roleCodes: string[];
+  canCreate: boolean;
+  canUpdate: boolean;
+  onPublicDataChanged: () => Promise<void>;
+}
+
+export function AdminPricingManagementView({
+  submenuId,
+  onSelectSubmenu,
+  isSuperAdmin,
+  roleCodes,
+  canCreate,
+  canUpdate,
+  onPublicDataChanged,
+}: AdminPricingManagementViewProps) {
+  const [data, setData] = useState<PricingWorkspacePayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
+  );
+
+  const loadWorkspace = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch('/api/admin/pricing/workspace', { credentials: 'same-origin' });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.message ?? 'Gagal memuat pusat pengendalian harga.');
+        return;
+      }
+      setData(json as PricingWorkspacePayload);
+    } catch {
+      setError('Gagal terhubung ke layanan pengendalian harga terpusat.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWorkspace();
+  }, [loadWorkspace]);
+
+  const handleRefreshAll = async () => {
+    await loadWorkspace();
+    await onPublicDataChanged();
+  };
+
+  const handleFeedback = (type: 'success' | 'error', message: string) => {
+    setFeedback({ type, message });
+  };
+
+  const activeMeta =
+    PRICING_SUBMENU_META.find((m) => m.id === submenuId) ?? PRICING_SUBMENU_META[0];
+  const isFinanceOrSuper = isSuperAdmin || roleCodes.includes('finance_officer');
+
+  if (loading && !data) {
+    return <LoadingState rows={6} />;
+  }
+
+  if (error || !data) {
+    return (
+      <Card padding="lg">
+        <p className="text-sm font-semibold text-[#9F303F]">{error ?? 'Data harga tidak tersedia.'}</p>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Header Summary + Compact 12-Submenu Quick Switcher */}
+      <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-[#174B3D]">
+              PRODUCT &amp; PRICING MANAGEMENT · PT AINK JAYA SEJAHTERA
+            </p>
+            <h2 className="font-display text-lg font-bold text-[#171A18]">{activeMeta.label}</h2>
+            <p className="mt-0.5 text-xs text-[#68716B]">{activeMeta.description}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-[#68716B]">
+            <span>
+              Target Margin Hub:{' '}
+              <strong className="font-mono text-[#174B3D]">
+                {(data.policy.defaultHubMarginTargetBps / 100).toFixed(0)}%
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Affiliate:{' '}
+              <strong className="font-mono text-[#174B3D]">
+                {(data.policy.defaultAffiliateCommissionBps / 100).toFixed(0)}%
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Antrean:{' '}
+              <strong className="font-mono text-[#171A18]">
+                {data.marginSummary.pendingProposalsCount}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Interactive Horizontal Submenu Bar */}
+        <div
+          className="flex gap-1.5 overflow-x-auto pb-1"
+          role="tablist"
+          aria-label="Submenu Product & Pricing Management"
+        >
+          {PRICING_SUBMENU_META.map((item) => {
+            const active = item.id === submenuId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setFeedback(null);
+                  onSelectSubmenu(item.id);
+                }}
+                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-[10px] border px-3 text-xs font-semibold cursor-pointer transition-colors ${
+                  active
+                    ? 'border-[#174B3D] bg-[#174B3D] text-[#FFFFFF]'
+                    : 'border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] hover:border-[#8FD85B]'
+                }`}
+              >
+                {item.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {feedback ? (
+        <div
+          role="status"
+          className={`rounded-[12px] border px-4 py-3 text-xs font-medium ${
+            feedback.type === 'success'
+              ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+              : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+          }`}
+        >
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {submenuId === 'pricing_master' ||
+      submenuId === 'pricing_categories' ||
+      submenuId === 'pricing_hpp' ||
+      submenuId === 'pricing_calculator' ? (
+        <AdminPricingCatalogHppPanels
+          mode={submenuId}
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          canCreate={canCreate}
+          canUpdate={canUpdate}
+          onRefresh={handleRefreshAll}
+          onFeedback={handleFeedback}
+        />
+      ) : null}
+
+      {submenuId === 'pricing_hub' ||
+      submenuId === 'pricing_retail' ||
+      submenuId === 'pricing_promos' ||
+      submenuId === 'pricing_bundles' ? (
+        <AdminPricingChannelPromoPanels
+          mode={submenuId}
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          canCreate={canCreate}
+          canUpdate={canUpdate}
+          onRefresh={handleRefreshAll}
+          onFeedback={handleFeedback}
+        />
+      ) : null}
+
+      {submenuId === 'pricing_margins' ||
+      submenuId === 'pricing_history' ||
+      submenuId === 'pricing_approvals' ||
+      submenuId === 'pricing_policy' ? (
+        <AdminPricingGovernancePanels
+          mode={submenuId}
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          isFinanceOrSuper={isFinanceOrSuper}
+          onRefresh={handleRefreshAll}
+          onFeedback={handleFeedback}
+        />
+      ) : null}
+    </div>
+  );
+}

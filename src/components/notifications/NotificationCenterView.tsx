@@ -21,6 +21,7 @@ import {
 } from '../../shared/communications';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { apiFetch } from '../../utils/sessionClient';
+import { WebPushConsentCard } from '../pwa/PWAControls';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { EmptyState, ErrorState, LoadingState } from '../ui/StateViews';
@@ -399,7 +400,9 @@ export function NotificationCenterView({ onUnreadCountChange }: NotificationCent
             prefLoading ? (
               <LoadingState rows={4} />
             ) : (
-              <form onSubmit={handleSaveSettings} className="space-y-5">
+              <div className="space-y-5">
+                <WebPushConsentCard />
+                <form onSubmit={handleSaveSettings} className="space-y-5">
                 {contactSummary ? (
                   <div className="grid gap-3 rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 sm:grid-cols-2">
                     <div className="flex items-center gap-2.5 text-xs">
@@ -605,6 +608,7 @@ export function NotificationCenterView({ onUnreadCountChange }: NotificationCent
                   </div>
                 ) : null}
               </form>
+              </div>
             )
           ) : loading ? (
             <LoadingState rows={4} />

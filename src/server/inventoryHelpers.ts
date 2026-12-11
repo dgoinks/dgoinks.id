@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
+  hubStockExtensions,
   inventoryBalances,
   inventoryMovements,
   inventoryStocks,
+  products,
   stockReservations,
   warehouses,
 } from '../db/schema';
 import { resolveStockOwnerFromWarehouse } from '../shared/resellerHybrid';
+import { emitAdminNotification } from './enterpriseNotifications';
+import { createAndQueueBusinessNotification } from './notificationEngine';
 import type { DbInstance } from './stage2Routes';
 
 export type DbTx = Parameters<Parameters<DbInstance['transaction']>[0]>[0];
@@ -487,4 +491,89 @@ export async function commitOrderStockReservationsTx(
     .update(stockReservations)
     .set({ status: 'committed', updatedAt: nowIso })
     .where(and(eq(stockReservations.orderId, params.orderId), eq(stockReservations.status, 'active')));
+}
+
+export async function checkAndNotifyHubLowStock(
+  db: DbInstance,
+  params: {
+    warehouseId: string;
+    hubPartnerId: string;
+    hubOwnerUserId: string | null | undefined;
+    hubName: string;
+    items: Array<{ productId: string; variantId?: string | null; productName?: string | null }>;
+    actorUserId?: string | null;
+  }
+): Promise<number> {
+  if (!params.warehouseId || params.items.length === 0) return 0;
+  const productIds = Array.from(new Set(params.items.map((i) => i.productId).filter(Boolean)));
+  if (productIds.length === 0) return 0;
+
+  const [balRows, extRows, prodRows] = await Promise.all([
+    db
+      .select()
+      .from(inventoryBalances)
+      .where(
+        and(
+          eq(inventoryBalances.warehouseId, params.warehouseId),
+          inArray(inventoryBalances.productId, productIds)
+        )
+      ),
+    db
+      .select()
+      .from(hubStockExtensions)
+      .where(
+        and(
+          eq(hubStockExtensions.warehouseId, params.warehouseId),
+          inArray(hubStockExtensions.productId, productIds)
+        )
+      ),
+    db
+      .select({ id: products.id, name: products.name })
+      .from(products)
+      .where(inArray(products.id, productIds)),
+  ]);
+
+  const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
+  const prodNameMap = new Map(prodRows.map((p) => [p.id, p.name]));
+  const todayKey = new Date().toISOString().slice(0, 10);
+  let alerted = 0;
+
+  for (const item of params.items) {
+    const vKey = item.variantId || '__BASE__';
+    const bal = balRows.find((b) => b.productId === item.productId && b.variantKey === vKey);
+    if (!bal) continue;
+    const ext = extMap.get(`${item.productId}::${vKey}`);
+    const threshold = ext?.minStockThreshold ?? bal.reorderThreshold ?? 5;
+    if (bal.quantityAvailable > threshold) continue;
+
+    const pName = item.productName || prodNameMap.get(item.productId) || item.productId;
+    alerted += 1;
+
+    if (params.hubOwnerUserId) {
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: params.hubOwnerUserId,
+        category: 'inventory',
+        messageGroup: 'operational',
+        notificationType: 'hub_low_stock',
+        title: `Stok Menipis: ${pName}`,
+        message: `Stok tersedia ${pName} di ${params.hubName} tersisa ${bal.quantityAvailable} unit (batas minimum ${threshold} unit). Segera ajukan Pengadaan Stok ke Pusat.`,
+        relatedEntityType: 'inventory_balances',
+        relatedRecordId: bal.id,
+        priority: 'high',
+        idempotencyKey: `hub_low_stock:${params.hubPartnerId}:${item.productId}:${vKey}:${todayKey}`,
+      }).catch(() => undefined);
+    }
+
+    await emitAdminNotification(db, {
+      category: 'low_stock',
+      title: `Stok Menipis di ${params.hubName}`,
+      message: `${params.hubName}: stok ${pName} tersisa ${bal.quantityAvailable} unit (min ${threshold}).`,
+      severity: 'warning',
+      targetEntity: 'inventory_balances',
+      targetId: bal.id,
+      createdByUserId: params.actorUserId ?? null,
+    }).catch(() => undefined);
+  }
+
+  return alerted;
 }

@@ -81,6 +81,37 @@ export function matchesHubOrderFilter(
   return classifyHubOrderUnifiedStatus(order) === filter;
 }
 
+export type HubOrderDateRangeFilter = 'all' | 'today' | 'week' | 'month';
+
+export function matchesHubOrderDateFilter(
+  createdAt: string | null | undefined,
+  range: HubOrderDateRangeFilter,
+  nowMs: number = Date.now()
+): boolean {
+  if (range === 'all') return true;
+  const raw = String(createdAt ?? '').trim();
+  if (!raw) return false;
+  const normalized = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  const createdMs = Date.parse(normalized);
+  if (!Number.isFinite(createdMs)) return false;
+
+  const now = new Date(nowMs);
+  const createdDate = new Date(createdMs);
+  const todayKey = now.toISOString().slice(0, 10);
+  const createdKey = createdDate.toISOString().slice(0, 10);
+
+  if (range === 'today') {
+    return createdKey === todayKey;
+  }
+  if (range === 'week') {
+    const startOfWindow = new Date(now);
+    startOfWindow.setUTCHours(0, 0, 0, 0);
+    startOfWindow.setUTCDate(startOfWindow.getUTCDate() - 6);
+    return createdMs >= startOfWindow.getTime() && createdMs <= nowMs + 86_400_000;
+  }
+  return createdKey.slice(0, 7) === todayKey.slice(0, 7);
+}
+
 export function getHubOrderUnifiedLabel(
   category: Exclude<HubOrderUnifiedFilter, 'all'>
 ): {
@@ -584,4 +615,153 @@ export function resolveHubMobileNavTabForView(view: HubExtendedViewKey): HubMobi
     default:
       return 'akun';
   }
+}
+
+export function canVerifyOrRejectHubOrderPayment(
+  currentPaymentStatus: string | null | undefined,
+  decision: 'verify' | 'reject'
+): {
+  allowed: boolean;
+  statusCode?: number;
+  message?: string;
+} {
+  const status = String(currentPaymentStatus ?? '').trim().toLowerCase();
+  if (status === 'paid') {
+    return {
+      allowed: false,
+      statusCode: 409,
+      message:
+        decision === 'verify'
+          ? 'Verifikasi ganda ditolak: pembayaran pesanan ini sudah berstatus PAID.'
+          : 'Pembayaran sudah berstatus PAID dan tidak dapat ditolak. Gunakan proses Refund jika ingin mengembalikan dana.',
+    };
+  }
+  if (status === 'refunded') {
+    return {
+      allowed: false,
+      statusCode: 409,
+      message: 'Pembayaran pesanan ini sudah berstatus REFUNDED dan tidak dapat diverifikasi ulang.',
+    };
+  }
+  return { allowed: true };
+}
+
+export interface HubInventoryValuationItem {
+  quantityAvailable: number;
+  hubPrice?: number | null;
+  retailPrice?: number | null;
+}
+
+export function computeHubInventoryValuation(items: HubInventoryValuationItem[]): {
+  totalUnits: number;
+  valuationCostTotal: number;
+  valuationRetailTotal: number;
+  pricedCostSkuCount: number;
+  unpricedCostSkuCount: number;
+} {
+  let totalUnits = 0;
+  let valuationCostTotal = 0;
+  let valuationRetailTotal = 0;
+  let pricedCostSkuCount = 0;
+  let unpricedCostSkuCount = 0;
+
+  for (const it of items) {
+    const qty = Math.max(0, Math.round(Number(it.quantityAvailable ?? 0)));
+    totalUnits += qty;
+    if (it.hubPrice != null && Number.isFinite(it.hubPrice) && it.hubPrice > 0) {
+      valuationCostTotal += qty * Math.round(it.hubPrice);
+      pricedCostSkuCount += 1;
+    } else {
+      unpricedCostSkuCount += 1;
+    }
+    if (it.retailPrice != null && Number.isFinite(it.retailPrice) && it.retailPrice > 0) {
+      valuationRetailTotal += qty * Math.round(it.retailPrice);
+    }
+  }
+
+  return {
+    totalUnits,
+    valuationCostTotal,
+    valuationRetailTotal,
+    pricedCostSkuCount,
+    unpricedCostSkuCount,
+  };
+}
+
+export interface HubPosPromoRule {
+  code: string;
+  discountType: 'percent' | 'fixed';
+  value: number;
+  minSubtotal?: number | null;
+  maxDiscount?: number | null;
+  isActive?: boolean;
+}
+
+export function resolveAuthorizedPosPromoDiscount(params: {
+  promoCode?: string | null;
+  subtotalAmount: number;
+  rules: HubPosPromoRule[];
+  minAllowedTotalAfterDiscount?: number | null;
+}): {
+  valid: boolean;
+  appliedCode: string | null;
+  discountAmount: number;
+  netTotalAmount: number;
+  message?: string;
+} {
+  const subtotal = Math.max(0, Math.round(params.subtotalAmount));
+  const code = String(params.promoCode ?? '').trim().toUpperCase();
+  if (!code) {
+    return {
+      valid: true,
+      appliedCode: null,
+      discountAmount: 0,
+      netTotalAmount: subtotal,
+    };
+  }
+
+  const rule = params.rules.find((r) => String(r.code ?? '').trim().toUpperCase() === code && r.isActive !== false);
+  if (!rule) {
+    return {
+      valid: false,
+      appliedCode: null,
+      discountAmount: 0,
+      netTotalAmount: subtotal,
+      message: `Kode promo "${code}" tidak terdaftar atau tidak aktif di konfigurasi perusahaan.`,
+    };
+  }
+
+  const minSub = rule.minSubtotal != null ? Math.max(0, Math.round(rule.minSubtotal)) : 0;
+  if (subtotal < minSub) {
+    return {
+      valid: false,
+      appliedCode: null,
+      discountAmount: 0,
+      netTotalAmount: subtotal,
+      message: `Kode promo "${code}" memerlukan minimum belanja Rp ${minSub.toLocaleString('id-ID')}.`,
+    };
+  }
+
+  let discount =
+    rule.discountType === 'percent'
+      ? Math.round((subtotal * Math.max(0, Math.min(100, Number(rule.value ?? 0)))) / 100)
+      : Math.max(0, Math.round(Number(rule.value ?? 0)));
+
+  if (rule.maxDiscount != null && Number.isFinite(rule.maxDiscount) && rule.maxDiscount >= 0) {
+    discount = Math.min(discount, Math.round(rule.maxDiscount));
+  }
+  discount = Math.max(0, Math.min(subtotal, discount));
+
+  if (params.minAllowedTotalAfterDiscount != null && Number.isFinite(params.minAllowedTotalAfterDiscount)) {
+    const floor = Math.max(0, Math.round(params.minAllowedTotalAfterDiscount));
+    const maxDiscountByFloor = Math.max(0, subtotal - floor);
+    discount = Math.min(discount, maxDiscountByFloor);
+  }
+
+  return {
+    valid: true,
+    appliedCode: code,
+    discountAmount: discount,
+    netTotalAmount: Math.max(0, subtotal - discount),
+  };
 }

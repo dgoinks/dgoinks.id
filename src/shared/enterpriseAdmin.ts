@@ -13,6 +13,7 @@ export const ENTERPRISE_MODULES = [
   'suppliers',
   'products',
   'categories',
+  'pricing_management',
   'inventory',
   'warehouses',
   'transfers',
@@ -63,6 +64,7 @@ export interface ModuleDefinition {
   label: string;
   group:
     | 'DASHBOARD'
+    | 'PRODUCT & PRICING MANAGEMENT'
     | 'PARTNERSHIP MANAGEMENT'
     | 'GENERAL MANAGEMENT'
     | 'PRODUCT & OPERATIONS'
@@ -165,6 +167,14 @@ export const ENTERPRISE_MODULE_DEFINITIONS: ModuleDefinition[] = [
     group: 'PRODUCT & OPERATIONS',
     description: 'Product taxonomy and catalog category organization.',
     actions: ['view', 'create', 'update', 'delete'],
+  },
+  {
+    key: 'pricing_management',
+    label: 'Product & Pricing Management',
+    group: 'PRODUCT & PRICING MANAGEMENT',
+    description:
+      'Centralized control of Master Products, 10-line HPP COGS, Hub procurement pricing, official retail prices, promotions, bundles, margins, and multi-stage approval.',
+    actions: ['view', 'create', 'update', 'approve', 'reject', 'export', 'manage'],
   },
   {
     key: 'inventory',
@@ -320,6 +330,18 @@ export const ENTERPRISE_SIDEBAR_ITEMS: EnterpriseNavItem[] = [
   { id: 'reseller_packages', label: 'Package Management', group: 'GENERAL MANAGEMENT', moduleKey: 'reseller_packages' },
   { id: 'hub_package_settings', label: 'Pengaturan Paket DGOINKS HUB', group: 'PARTNERSHIP MANAGEMENT', moduleKey: 'reseller_packages' },
   { id: 'suppliers', label: 'Suppliers', group: 'GENERAL MANAGEMENT', moduleKey: 'suppliers' },
+  { id: 'pricing_master', label: 'Master Produk', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_categories', label: 'Kategori Produk', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_hpp', label: 'HPP dan Biaya Produk', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_calculator', label: 'Kalkulator Harga', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_hub', label: 'Harga Pengadaan DGOINKS HUB', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_retail', label: 'Harga Jual Resmi', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_promos', label: 'Harga Promosi dan Diskon', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_bundles', label: 'Paket dan Bundling Produk', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_margins', label: 'Analisis Margin', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_history', label: 'Riwayat Perubahan Harga', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_approvals', label: 'Persetujuan Harga', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
+  { id: 'pricing_policy', label: 'Pengaturan Kebijakan Harga', group: 'PRODUCT & PRICING MANAGEMENT', moduleKey: 'pricing_management' },
   { id: 'products', label: 'Products', group: 'PRODUCT & OPERATIONS', moduleKey: 'products' },
   { id: 'categories', label: 'Categories', group: 'PRODUCT & OPERATIONS', moduleKey: 'categories' },
   { id: 'inventory', label: 'Inventory', group: 'PRODUCT & OPERATIONS', moduleKey: 'inventory' },
@@ -386,6 +408,9 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'products', actionKey: 'manage' },
       { moduleKey: 'categories', actionKey: 'view' },
       { moduleKey: 'categories', actionKey: 'create' },
+      { moduleKey: 'pricing_management', actionKey: 'view' },
+      { moduleKey: 'pricing_management', actionKey: 'create' },
+      { moduleKey: 'pricing_management', actionKey: 'update' },
       { moduleKey: 'inventory', actionKey: 'view' },
       { moduleKey: 'inventory', actionKey: 'update' },
       { moduleKey: 'inventory', actionKey: 'manage' },
@@ -499,6 +524,11 @@ export const BASELINE_ROLE_GRANTS: BaselineRoleGrantSpec[] = [
       { moduleKey: 'reconciliation', actionKey: 'update' },
       { moduleKey: 'reconciliation', actionKey: 'approve' },
       { moduleKey: 'reconciliation', actionKey: 'export' },
+      { moduleKey: 'pricing_management', actionKey: 'view' },
+      { moduleKey: 'pricing_management', actionKey: 'update' },
+      { moduleKey: 'pricing_management', actionKey: 'approve' },
+      { moduleKey: 'pricing_management', actionKey: 'reject' },
+      { moduleKey: 'pricing_management', actionKey: 'export' },
       { moduleKey: 'audit_logs', actionKey: 'view' },
       { moduleKey: 'reports', actionKey: 'view' },
       { moduleKey: 'reports', actionKey: 'export' },
@@ -1028,6 +1058,8 @@ export function formatSidebarGroupLabel(group: string, lang: 'id' | 'en' = 'id')
   switch (group) {
     case 'DASHBOARD':
       return 'DASBOR';
+    case 'PRODUCT & PRICING MANAGEMENT':
+      return 'MANAJEMEN PRODUK & HARGA';
     case 'PARTNERSHIP MANAGEMENT':
       return 'MANAJEMEN KEMITRAAN';
     case 'GENERAL MANAGEMENT':
@@ -1060,6 +1092,18 @@ export function formatModuleLabel(
       activity_logs: 'Activity Monitoring',
       communications: 'Communication Center',
       hub_package_settings: 'DGOINKS HUB Package Settings',
+      pricing_master: 'Master Products',
+      pricing_categories: 'Product Categories',
+      pricing_hpp: 'COGS (HPP) & Product Costs',
+      pricing_calculator: 'Price & Margin Calculator',
+      pricing_hub: 'DGOINKS HUB Procurement Pricing',
+      pricing_retail: 'Official Retail Pricing',
+      pricing_promos: 'Promotions & Discounts',
+      pricing_bundles: 'Packages & Bundles',
+      pricing_margins: 'Margin Analytics',
+      pricing_history: 'Price Change History',
+      pricing_approvals: 'Price Approvals',
+      pricing_policy: 'Pricing Policy Settings',
     };
     return mapEn[idOrKey] ?? fallback;
   }
@@ -1067,6 +1111,19 @@ export function formatModuleLabel(
     overview: 'Ringkasan Eksekutif',
     dashboard: 'Ringkasan Eksekutif',
     bi_analytics: 'Business Intelligence',
+    pricing_management: 'Manajemen Produk & Harga',
+    pricing_master: 'Master Produk',
+    pricing_categories: 'Kategori Produk',
+    pricing_hpp: 'HPP dan Biaya Produk',
+    pricing_calculator: 'Kalkulator Harga',
+    pricing_hub: 'Harga Pengadaan DGOINKS HUB',
+    pricing_retail: 'Harga Jual Resmi',
+    pricing_promos: 'Harga Promosi dan Diskon',
+    pricing_bundles: 'Paket dan Bundling Produk',
+    pricing_margins: 'Analisis Margin',
+    pricing_history: 'Riwayat Perubahan Harga',
+    pricing_approvals: 'Persetujuan Harga',
+    pricing_policy: 'Pengaturan Kebijakan Harga',
     partnership_management: 'Manajemen Kemitraan',
     pm_all: 'Semua Pengajuan',
     pm_resellers: 'Pengajuan Affiliate Reseller',

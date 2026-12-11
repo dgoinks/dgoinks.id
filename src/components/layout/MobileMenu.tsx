@@ -2,6 +2,7 @@ import { Bell, Globe } from 'lucide-react';
 import type { AppRoute, AuthenticatedUser } from '../../shared/ecosystem';
 import { isEnterpriseConsoleRole } from '../../shared/enterpriseAdmin';
 import { getSiteTranslations, type LanguageCode } from '../../shared/i18n';
+import { PWAInstallButton } from '../pwa/PWAControls';
 import { Button } from '../ui/Button';
 
 interface MobileMenuProps {
@@ -127,6 +128,7 @@ export function MobileMenu({
             {t.nav.login}
           </Button>
         )}
+        <PWAInstallButton fullWidth variant="secondary" />
       </div>
 
       <div className="mt-3 flex items-center justify-between rounded-[16px] border border-[#D8C49A] bg-[#FFF5DD] px-3.5 py-2.5">

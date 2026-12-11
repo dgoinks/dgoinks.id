@@ -1,10 +1,8 @@
 import 'dotenv/config';
-import type { Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
-import { getTursoConfigStatus } from './src/db/client';
-import { createDgoinksApp } from './src/server/createApp';
+import type { DgoinksAppBundle } from './src/server/createApp';
 
 function parseCliFlag(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -70,69 +68,134 @@ export function injectQuery(url) {
 export class ErrorOverlay extends HTMLElement {}
 `.trim();
 
-async function createAppServer() {
-  const { app } = createDgoinksApp();
+const rootApp = express();
+rootApp.set('trust proxy', 1);
 
-  // Start listening immediately so platform port/health checks succeed without waiting for Vite pre-scan
-  let viteInitError: unknown = null;
+let settledBundle: DgoinksAppBundle | null = null;
+let dgoinksAppPromise: Promise<DgoinksAppBundle> | null = null;
+let viteMiddlewarePromise: Promise<(req: Request, res: Response, next: NextFunction) => void> | null =
+  null;
+let viteInitError: unknown = null;
 
-  if (process.env.NODE_ENV !== 'production') {
-    // HMR is disabled in this runtime: serve a clean Vite dev shim without WebSocket connection attempts
-    app.get('/@vite/client', (_req: Request, res: Response) => {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(NO_HMR_VITE_CLIENT_SHIM);
+function getDgoinksBundle(): Promise<DgoinksAppBundle> {
+  if (!dgoinksAppPromise) {
+    dgoinksAppPromise = import('./src/server/createApp').then(async ({ createDgoinksApp }) => {
+      const bundle = createDgoinksApp();
+      settledBundle = bundle;
+      try {
+        const { getTursoConfigStatus } = await import('./src/db/client');
+        const status = getTursoConfigStatus();
+        console.log(`Turso status: ${status.message}`);
+      } catch {
+        // Ignore status log error during startup
+      }
+      return bundle;
     });
+  }
+  return dgoinksAppPromise;
+}
 
-    const viteReadyPromise = createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        watch: null,
-      },
-      appType: 'spa',
-    })
-      .then((vite) => vite.middlewares)
+if (process.env.NODE_ENV !== 'production') {
+  rootApp.get('/@vite/client', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(NO_HMR_VITE_CLIENT_SHIM);
+  });
+}
+
+rootApp.get('/api/health', async (req: Request, res: Response, next: NextFunction) => {
+  if (!settledBundle) {
+    res.json({
+      ok: true,
+      status: 'initializing',
+      configured: Boolean(process.env.TURSO_DATABASE_URL || process.env.DATABASE_URL),
+    });
+    return;
+  }
+  return settledBundle.app(req, res, next);
+});
+
+rootApp.use(async (req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) {
+    try {
+      const bundle = await getDgoinksBundle();
+      return bundle.app(req, res, next);
+    } catch (err) {
+      return next(err);
+    }
+  }
+  return next();
+});
+
+if (process.env.NODE_ENV !== 'production') {
+  rootApp.use(async (req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
+      return next();
+    }
+    try {
+      if (!viteMiddlewarePromise) {
+        viteMiddlewarePromise = import('vite')
+          .then(({ createServer: createViteServer }) =>
+            createViteServer({
+              server: {
+                middlewareMode: true,
+                hmr: false,
+                ws: false,
+                watch: null,
+              },
+              appType: 'spa',
+            })
+          )
+          .then((vite) => vite.middlewares as (req: Request, res: Response, next: NextFunction) => void)
+          .catch((err) => {
+            viteInitError = err;
+            console.error('Failed to initialize Vite dev middleware:', err);
+            throw err;
+          });
+      }
+      const middlewares = await viteMiddlewarePromise;
+      return middlewares(req, res, next);
+    } catch (err) {
+      return next(err ?? viteInitError);
+    }
+  });
+} else {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  rootApp.use(express.static(distDir));
+  rootApp.get('*', (_req: Request, res: Response) => {
+    const indexFile = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexFile)) {
+      res.sendFile(indexFile);
+    } else {
+      res.status(404).send('Build output not found. Run npm run build.');
+    }
+  });
+}
+
+rootApp.listen(PORT, HOST, () => {
+  console.log(`DGOINKS server listening on http://${HOST}:${PORT}`);
+  // Warm up backend API & Vite immediately after TCP bind succeeds
+  void getDgoinksBundle().catch((err) => {
+    console.error('Failed to initialize DGOINKS backend:', err);
+  });
+  if (process.env.NODE_ENV !== 'production' && !viteMiddlewarePromise) {
+    viteMiddlewarePromise = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: false,
+            ws: false,
+            watch: null,
+          },
+          appType: 'spa',
+        })
+      )
+      .then((vite) => vite.middlewares as (req: Request, res: Response, next: NextFunction) => void)
       .catch((err) => {
         viteInitError = err;
         console.error('Failed to initialize Vite dev middleware:', err);
         throw err;
       });
-
-    app.use(async (req: Request, res: Response, next) => {
-      if (req.path.startsWith('/api/')) {
-        return next();
-      }
-      try {
-        const middlewares = await viteReadyPromise;
-        return middlewares(req, res, next);
-      } catch (err) {
-        return next(err ?? viteInitError);
-      }
-    });
-  } else {
-    const express = (await import('express')).default;
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
-        res.status(404).send('Build output not found. Run npm run build.');
-      }
-    });
   }
-
-  app.listen(PORT, HOST, () => {
-    const status = getTursoConfigStatus();
-    console.log(`DGOINKS server listening on http://${HOST}:${PORT}`);
-    console.log(`Turso status: ${status.message}`);
-  });
-}
-
-createAppServer().catch((err) => {
-  console.error('Failed to start DGOINKS server:', err);
-  process.exit(1);
 });

@@ -3,12 +3,14 @@ import {
   BarChart3,
   Bell,
   Building2,
+  Calculator,
   ClipboardCheck,
   Coins,
   FileClock,
   FileText,
   FolderTree,
   Handshake,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -16,12 +18,15 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
+  Percent,
   RotateCcw,
   Search,
   Settings,
   Shield,
   ShoppingCart,
   Store,
+  Tag,
+  TrendingUp,
   Truck,
   UserCheck,
   Users,
@@ -39,6 +44,7 @@ import { AdminOrdersView } from '../components/admin/AdminOrdersView';
 import { AdminOverviewView } from '../components/admin/AdminOverviewView';
 import { AdminPartnersNetworkView } from '../components/admin/AdminPartnersNetworkView';
 import { AdminPartnershipManagementView } from '../components/admin/AdminPartnershipManagementView';
+import { AdminPricingManagementView } from '../components/admin/AdminPricingManagementView';
 import { AdminPrompt6FinanceConsole } from '../components/admin/AdminPrompt6FinanceConsole';
 import { AdminReconciliationView } from '../components/admin/AdminReconciliationView';
 import { AdminReportsView } from '../components/admin/AdminReportsView';
@@ -51,6 +57,7 @@ import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPa
 import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel';
 import { SupplierProcurementPanel } from '../components/portal/SupplierProcurementPanel';
 import { WarehouseInventoryPanel } from '../components/portal/WarehouseInventoryPanel';
+import { PWAInstallButton } from '../components/pwa/PWAControls';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { LoadingState } from '../components/ui/StateViews';
@@ -66,6 +73,7 @@ import {
   type EnterpriseModuleKey,
 } from '../shared/enterpriseAdmin';
 import type { AdminPartnershipSubmenuId } from '../shared/unifiedPartnership';
+import type { PricingSubmenuId } from '../shared/centralPricing';
 import { hasOperationalCapability } from '../shared/operations';
 import { useLocalizedCopy } from '../utils/languageContext';
 import { apiFetch } from '../utils/sessionClient';
@@ -104,6 +112,18 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   resellers: ClipboardCheck,
   reseller_packages: Package,
   hub_package_settings: Store,
+  pricing_master: Package,
+  pricing_categories: FolderTree,
+  pricing_hpp: Layers,
+  pricing_calculator: Calculator,
+  pricing_hub: Store,
+  pricing_retail: Tag,
+  pricing_promos: Percent,
+  pricing_bundles: Package,
+  pricing_margins: TrendingUp,
+  pricing_history: FileClock,
+  pricing_approvals: ClipboardCheck,
+  pricing_policy: Settings,
   suppliers: Building2,
   products: Package,
   categories: FolderTree,
@@ -296,6 +316,7 @@ export function EnterpriseAdminPage({
     'DASHBOARD',
     'PARTNERSHIP MANAGEMENT',
     'GENERAL MANAGEMENT',
+    'PRODUCT & PRICING MANAGEMENT',
     'PRODUCT & OPERATIONS',
     'FINANCE & PERFORMANCE',
     'SYSTEM MANAGEMENT',
@@ -305,6 +326,7 @@ export function EnterpriseAdminPage({
     DASHBOARD: bi('DASBOR', 'DASHBOARD'),
     'PARTNERSHIP MANAGEMENT': bi('MANAJEMEN KEMITRAAN', 'PARTNERSHIP MANAGEMENT'),
     'GENERAL MANAGEMENT': bi('MANAJEMEN UMUM', 'GENERAL MANAGEMENT'),
+    'PRODUCT & PRICING MANAGEMENT': bi('MANAJEMEN PRODUK & HARGA', 'PRODUCT & PRICING MANAGEMENT'),
     'PRODUCT & OPERATIONS': bi('PRODUK & OPERASIONAL', 'PRODUCT & OPERATIONS'),
     'FINANCE & PERFORMANCE': bi('KEUANGAN & PERFORMA', 'FINANCE & PERFORMANCE'),
     'SYSTEM MANAGEMENT': bi('MANAJEMEN SISTEM', 'SYSTEM MANAGEMENT'),
@@ -490,7 +512,10 @@ export function EnterpriseAdminPage({
       </nav>
 
       {/* Sidebar Footer */}
-      <div className="border-t border-white/15 p-3 space-y-1.5">
+      <div className="border-t border-white/15 p-3 space-y-2">
+        {!sidebarCollapsed || isMobile ? (
+          <PWAInstallButton fullWidth variant="secondary" />
+        ) : null}
         <button
           type="button"
           onClick={() => onNavigate('portal')}
@@ -512,7 +537,7 @@ export function EnterpriseAdminPage({
   );
 
   return (
-    <div className="min-h-screen flex bg-[#FAFFF4] text-[#17211B]">
+    <div className="min-h-screen flex bg-[#FAFFF4] text-[#17211B] pb-[68px] lg:pb-0">
       {/* Fixed Desktop Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 bg-[#28643B] transition-all duration-200 no-print ${
@@ -810,6 +835,18 @@ export function EnterpriseAdminPage({
             />
           ) : null}
 
+          {currentId.startsWith('pricing_') ? (
+            <AdminPricingManagementView
+              submenuId={currentId as PricingSubmenuId}
+              onSelectSubmenu={(id) => selectSection(id)}
+              isSuperAdmin={isSuperAdmin}
+              roleCodes={roleCodes}
+              canCreate={canDo('pricing_management', 'create')}
+              canUpdate={canDo('pricing_management', 'update')}
+              onPublicDataChanged={onPublicDataChanged}
+            />
+          ) : null}
+
           {currentId === 'products' || currentId === 'categories' ? (
             <CatalogOperationsPanel
               canEditPricing={canPricing}
@@ -925,6 +962,72 @@ export function EnterpriseAdminPage({
           ) : null}
         </div>
       </div>
+
+      {/* Mobile 5-Item Bottom Navigation for Enterprise Admin */}
+      <nav
+        aria-label={bi('Navigasi seluler admin', 'Enterprise mobile navigation')}
+        className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-[#DCE8D0] bg-[#FFFFFF]/95 backdrop-blur-md shadow-[0_-4px_18px_rgba(23,75,61,0.08)] no-print"
+      >
+        <div className="mx-auto grid h-[60px] max-w-lg grid-cols-5 items-center px-1.5">
+          {[
+            {
+              key: 'overview',
+              label: bi('Ringkasan', 'Summary'),
+              active: currentId === 'overview',
+              onClick: () => selectSection('overview'),
+              Icon: LayoutDashboard,
+            },
+            {
+              key: 'orders',
+              label: bi('Pesanan', 'Orders'),
+              active: currentId === 'orders' || currentId === 'fulfillment',
+              onClick: () => selectSection('orders'),
+              Icon: ShoppingCart,
+            },
+            {
+              key: 'pricing',
+              label: bi('Harga', 'Pricing'),
+              active: currentId.startsWith('pricing_') || currentId === 'products',
+              onClick: () =>
+                selectSection(canDo('pricing_management', 'view') ? 'pricing_master' : 'products'),
+              Icon: Tag,
+            },
+            {
+              key: 'finance',
+              label: bi('Keuangan', 'Finance'),
+              active:
+                currentId === 'finance' ||
+                currentId === 'commissions' ||
+                currentId === 'settlements',
+              onClick: () =>
+                selectSection(canDo('finance', 'view') ? 'finance' : 'reports'),
+              Icon: Wallet,
+            },
+            {
+              key: 'menu',
+              label: bi('Menu', 'Menu'),
+              active: mobileDrawerOpen,
+              onClick: () => setMobileDrawerOpen(true),
+              Icon: Menu,
+            },
+          ].map(({ key, label, active, onClick, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={onClick}
+              aria-current={active ? 'page' : undefined}
+              className={`flex h-12 flex-col items-center justify-center gap-0.5 rounded-[12px] px-1 text-[11px] transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#EAF6E5] text-[#174B3D] font-bold'
+                  : 'text-[#5A695E] hover:bg-[#FAFFF4] font-medium'
+              }`}
+            >
+              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+              <span className="truncate max-w-full leading-none">{label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
     </div>
   );
 }

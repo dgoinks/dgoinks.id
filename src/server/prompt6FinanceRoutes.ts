@@ -58,6 +58,7 @@ import {
 import { DEFAULT_ORDER_RESERVATION_TTL_MINUTES, getOrderReservationTtlMinutes } from './hubHybridPaymentHelpers';
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
+import { getCentralPricingPolicy } from './centralPricingHelpers';
 import {
   requireAuth,
   requireSameOriginForCookieMutation,
@@ -560,6 +561,7 @@ export async function evaluateAndRecordOrderCommissions(
     existingCommissions,
     defaultAffiliateRateBps,
     attrPolicy,
+    centralPricingPolicy,
   ] = await Promise.all([
     db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
     db
@@ -585,6 +587,7 @@ export async function evaluateAndRecordOrderCommissions(
     db.select().from(commissionRecords).where(eq(commissionRecords.sourceOrderId, orderId)),
     getDefaultAffiliateRateSetting(db),
     getAffiliateAttributionSettings(db),
+    getCentralPricingPolicy(db),
   ]);
 
   if (orderRows.length === 0) {
@@ -874,6 +877,11 @@ export async function evaluateAndRecordOrderCommissions(
             ? defaultAffiliateRateBps
             : Number(pol.commissionRateBps ?? defaultAffiliateRateBps);
 
+        const effectiveDiscountForCommission =
+          centralPricingPolicy.promoAffiliateCalculationRule === 'before_promo_retail'
+            ? 0
+            : Number(order.discountAmount || 0);
+
         const netCalc = computeNetEligibleAffiliateCommission({
           items: orderItemRowsWithProd.map((it) => ({
             productId: it.productId,
@@ -893,7 +901,7 @@ export async function evaluateAndRecordOrderCommissions(
             productCommissionRateBps:
               it.commissionRateBpsSnapshot ?? it.prodCommissionRateBps ?? null,
           })),
-          orderDiscountAmount: order.discountAmount,
+          orderDiscountAmount: effectiveDiscountForCommission,
           orderShippingAmount: order.shippingCostAmount,
           orderTaxAmount: order.taxAmount,
           orderServiceFeeAmount: order.serviceFeeAmount,
@@ -1340,6 +1348,18 @@ export async function autoApproveCommissionOnOrderDelivered(
           orderId,
         },
       });
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: comm.partnerUserId,
+        category: 'commission',
+        messageGroup: 'transactional',
+        notificationType: 'commission_approved',
+        title: `Komisi Affiliate ${comm.commissionNumber} Disetujui`,
+        message: `Komisi sebesar Rp ${comm.commissionAmount.toLocaleString('id-ID')} dari pesanan ${comm.sourceOrderNumber} otomatis disetujui & dikreditkan setelah pesanan diterima pelanggan.`,
+        relatedEntityType: 'commission_records',
+        relatedRecordId: comm.id,
+        priority: 'normal',
+        idempotencyKey: `comm_auto_approved:${comm.id}`,
+      }).catch(() => undefined);
     }
   }
 
@@ -4479,6 +4499,7 @@ export function registerPrompt6FinanceRoutes(app: Express) {
       try {
         const nowIso = new Date().toISOString();
         const prevBps = await getDefaultAffiliateRateSetting(db);
+        const currentCentralPolicy = await getCentralPricingPolicy(db);
 
         await db.transaction(async (tx) => {
           await tx
@@ -4496,6 +4517,32 @@ export function registerPrompt6FinanceRoutes(app: Express) {
               target: systemSettings.settingKey,
               set: {
                 valueJson: JSON.stringify(rawBps),
+                updatedByUserId: actor.id,
+                updatedAt: nowIso,
+              },
+            });
+
+          await tx
+            .insert(systemSettings)
+            .values({
+              id: 'set_pricing_central_policy',
+              settingGroup: 'pricing',
+              settingKey: 'pricing.central_policy',
+              valueJson: JSON.stringify({
+                ...currentCentralPolicy,
+                defaultAffiliateCommissionBps: rawBps,
+              }),
+              isSensitive: false,
+              updatedByUserId: actor.id,
+              updatedAt: nowIso,
+            })
+            .onConflictDoUpdate({
+              target: systemSettings.settingKey,
+              set: {
+                valueJson: JSON.stringify({
+                  ...currentCentralPolicy,
+                  defaultAffiliateCommissionBps: rawBps,
+                }),
                 updatedByUserId: actor.id,
                 updatedAt: nowIso,
               },

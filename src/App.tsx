@@ -4,6 +4,7 @@ import type { LiveSystemOverview } from './components/EcosystemDashboardPreview'
 import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import { PWAStatusAndUpdateBanners } from './components/pwa/PWAControls';
 import { AboutPage } from './pages/AboutPage';
 import { AuthPage } from './pages/AuthPage';
 import { CheckoutPage } from './pages/CheckoutPage';
@@ -35,6 +36,12 @@ import {
 import type { DatabaseConnectionSnapshot } from './shared/dbDiagnostics';
 import { resolveEffectiveUnitPrice } from './shared/operations';
 import { LanguageContext } from './utils/languageContext';
+import {
+  ensurePwaServiceWorkerRegistered,
+  loadSafePublicCatalogSnapshot,
+  prepareAndClearDeviceOnLogout,
+  saveSafePublicCatalogSnapshot,
+} from './utils/pwaClient';
 import { apiFetch, clearClientSessionToken } from './utils/sessionClient';
 
 const INITIAL_DB_SNAPSHOT: DatabaseConnectionSnapshot = {
@@ -181,6 +188,9 @@ export default function App() {
   const [dbDiagnostics, setDbDiagnostics] =
     useState<DatabaseConnectionSnapshot>(INITIAL_DB_SNAPSHOT);
   const [dbChecking, setDbChecking] = useState(true);
+  const [catalogSyncedAt, setCatalogSyncedAt] = useState<string | null>(
+    () => loadSafePublicCatalogSnapshot()?.lastSyncedAt ?? null
+  );
 
   const handleChangeLanguage = useCallback((nextLang: LanguageCode) => {
     setLanguage(nextLang);
@@ -499,12 +509,39 @@ export default function App() {
       setDbConfigured(Boolean(prodData.configured));
       setDbTableReady(Boolean(prodData.tableReady));
       setDbMessage(prodData.message ?? tursoStatus.message);
-      setCategories(Array.isArray(catData.items) ? catData.items : []);
-      setProducts(Array.isArray(prodData.items) ? prodData.items : []);
-      setLocations(Array.isArray(locData.items) ? locData.items : []);
-      setDbFaqs(Array.isArray(faqData.items) ? faqData.items : []);
+      const nextCategories = Array.isArray(catData.items) ? catData.items : [];
+      const nextProducts = Array.isArray(prodData.items) ? prodData.items : [];
+      const nextLocations = Array.isArray(locData.items) ? locData.items : [];
+      const nextFaqs = Array.isArray(faqData.items) ? faqData.items : [];
+
+      setCategories(nextCategories);
+      setProducts(nextProducts);
+      setLocations(nextLocations);
+      setDbFaqs(nextFaqs);
+
+      if (nextProducts.length > 0 || nextCategories.length > 0) {
+        const syncedIso = saveSafePublicCatalogSnapshot({
+          products: nextProducts,
+          categories: nextCategories,
+          locations: nextLocations,
+          faqs: nextFaqs,
+        });
+        if (syncedIso) {
+          setCatalogSyncedAt(syncedIso);
+        }
+      }
     } catch {
-      setCatalogError('Unable to communicate with the DGOINKS server API.');
+      const cached = loadSafePublicCatalogSnapshot();
+      if (cached && cached.products.length > 0) {
+        setCategories(cached.categories);
+        setProducts(cached.products);
+        setLocations(cached.locations);
+        setDbFaqs(cached.faqs);
+        setCatalogSyncedAt(cached.lastSyncedAt);
+        setCatalogError(null);
+      } else {
+        setCatalogError('Unable to communicate with the DGOINKS server API.');
+      }
     } finally {
       setCatalogLoading(false);
     }
@@ -633,6 +670,7 @@ export default function App() {
   );
 
   useEffect(() => {
+    ensurePwaServiceWorkerRegistered();
     loadPlatformData();
     void refreshDatabaseStatus('poll');
   }, [loadPlatformData, refreshDatabaseStatus]);
@@ -823,8 +861,14 @@ export default function App() {
   );
 
   const handleLogout = useCallback(async () => {
+    const pushEndpoint = await prepareAndClearDeviceOnLogout(authUser?.id);
     try {
-      await apiFetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      await apiFetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ pushEndpoint }),
+      });
     } finally {
       clearClientSessionToken();
       setAuthUser(null);
@@ -835,7 +879,7 @@ export default function App() {
         navigateTo('home');
       }
     }
-  }, [activeRoute, navigateTo]);
+  }, [activeRoute, authUser?.id, navigateTo]);
 
   const handleOpenNotifications = useCallback(() => {
     setPortalInitialTab('notifications');
@@ -845,17 +889,23 @@ export default function App() {
   if (activeRoute === 'admin') {
     return (
       <LanguageContext.Provider value={{ language, setLanguage: handleChangeLanguage }}>
-        <EnterpriseAdminPage
-          user={authUser}
-          dbDiagnostics={dbDiagnostics}
-          dbChecking={dbChecking}
-          onRefreshDatabaseStatus={() => {
-            void refreshDatabaseStatus('probe');
-          }}
-          onNavigate={navigateTo}
-          onPublicDataChanged={loadPlatformData}
-          onLogout={handleLogout}
-        />
+        <div className="min-h-screen flex flex-col">
+          <PWAStatusAndUpdateBanners
+            lastSyncedAt={catalogSyncedAt}
+            onRetryConnection={loadPlatformData}
+          />
+          <EnterpriseAdminPage
+            user={authUser}
+            dbDiagnostics={dbDiagnostics}
+            dbChecking={dbChecking}
+            onRefreshDatabaseStatus={() => {
+              void refreshDatabaseStatus('probe');
+            }}
+            onNavigate={navigateTo}
+            onPublicDataChanged={loadPlatformData}
+            onLogout={handleLogout}
+          />
+        </div>
       </LanguageContext.Provider>
     );
   }
@@ -869,6 +919,11 @@ export default function App() {
           isPortalVirtualOffice ? '' : 'pb-[58px] lg:pb-0'
         }`}
       >
+      <PWAStatusAndUpdateBanners
+        lastSyncedAt={catalogSyncedAt}
+        onRetryConnection={loadPlatformData}
+        transactionBusy={activeRoute === 'checkout'}
+      />
       <Header
         activeRoute={activeRoute}
         authUser={authUser}
@@ -960,7 +1015,10 @@ export default function App() {
             dbChecking={dbChecking}
             onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
             onNavigate={(nextRoute) => {
-              if (nextRoute === 'portal') {
+              if (nextRoute === 'admin') {
+                setPostAuthRedirect('portal');
+                navigateTo('admin');
+              } else if (nextRoute === 'portal') {
                 setPostAuthRedirect('portal');
                 setPortalInitialTab('kemitraan_saya');
                 navigateTo('portal');
@@ -1001,12 +1059,12 @@ export default function App() {
             dbChecking={dbChecking}
             onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
             onNavigate={(nextRoute) => {
-              if (nextRoute === 'portal' && postAuthRedirect === 'partnership') {
+              if ((nextRoute === 'portal' || nextRoute === 'admin') && postAuthRedirect === 'partnership') {
                 setPortalInitialTab('kemitraan_saya');
                 setPostAuthRedirect('portal');
                 navigateTo('portal');
-              } else if (nextRoute === 'portal') {
-                const target: AppRoute = postAuthRedirect === 'checkout' ? 'checkout' : 'portal';
+              } else if (nextRoute === 'portal' || nextRoute === 'admin') {
+                const target: AppRoute = postAuthRedirect === 'checkout' ? 'checkout' : nextRoute;
                 setPortalInitialTab(undefined);
                 setPostAuthRedirect('portal');
                 navigateTo(target);

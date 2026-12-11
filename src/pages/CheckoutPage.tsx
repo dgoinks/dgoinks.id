@@ -37,7 +37,9 @@ import { Card } from '../components/ui/Card';
 import { TextAreaField, TextField } from '../components/ui/FormFields';
 import { EmptyState, LoadingState } from '../components/ui/StateViews';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import { evaluateOfflineTransactionGuard } from '../shared/pwa';
 import { useLocalizedCopy } from '../utils/languageContext';
+import { useOnlineStatus } from '../utils/pwaClient';
 import { apiFetch } from '../utils/sessionClient';
 
 interface CheckoutPageProps {
@@ -58,6 +60,8 @@ export function CheckoutPage({
   onOrderCompleted,
 }: CheckoutPageProps) {
   const { language, bi } = useLocalizedCopy();
+  const isOnline = useOnlineStatus();
+  const offlineGuard = evaluateOfflineTransactionGuard({ isOnline, mode: 'checkout' });
   const paymentOptions = useMemo(() => getLocalizedPaymentMethodOptions(language), [language]);
   const [loading, setLoading] = useState(true);
   const [fulfillmentOptions, setFulfillmentOptions] = useState<FulfillmentLocationOption[]>([]);
@@ -98,6 +102,15 @@ export function CheckoutPage({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [placedOrder, setPlacedOrder] = useState<OrderRecord | null>(null);
+  const [activePromos, setActivePromos] = useState<any[]>([]);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [appliedPromoQuote, setAppliedPromoQuote] = useState<{
+    code: string;
+    name: string;
+    discountAmount: number;
+  } | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [checkingPromo, setCheckingPromo] = useState(false);
   const [attributionStatus, setAttributionStatus] = useState<{
     attributed: boolean;
     affiliateCode?: string;
@@ -129,13 +142,25 @@ export function CheckoutPage({
         const attrPromise = apiFetch(attrUrl, { credentials: 'same-origin' })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null);
+        const promoPromise = fetch('/api/pricing/active-promotions')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
 
-        const [fulData, ovData, attrData] = await Promise.all([
+        const [fulData, ovData, attrData, promoData] = await Promise.all([
           fulfillmentPromise,
           overviewPromise,
           attrPromise,
+          promoPromise,
         ]);
         if (cancelled) return;
+
+        if (promoData && Array.isArray(promoData.promotions)) {
+          setActivePromos(
+            promoData.promotions.filter(
+              (p: any) => Boolean(p.code) && (p.channelScope === 'all' || p.channelScope === 'website')
+            )
+          );
+        }
 
         if (attrData && attrData.ok) {
           setAttributionStatus(attrData);
@@ -301,7 +326,51 @@ export function CheckoutPage({
   const estimatedShippingCost = deliveryMode === 'delivery' && deliveryTariffEvaluation.allowed
     ? deliveryTariffEvaluation.shippingFeeAmount
     : 0;
-  const grandTotal = subtotal + estimatedShippingCost;
+  const promoDiscountAmount = appliedPromoQuote?.discountAmount ?? 0;
+  const grandTotal = Math.max(0, subtotal - promoDiscountAmount) + estimatedShippingCost;
+
+  const handleApplyPromoCode = async (overrideCode?: string) => {
+    const code = (overrideCode ?? promoCodeInput).trim().toUpperCase();
+    if (overrideCode !== undefined) setPromoCodeInput(code);
+    if (!code) {
+      setAppliedPromoQuote(null);
+      setPromoError(null);
+      return;
+    }
+    setCheckingPromo(true);
+    setPromoError(null);
+    try {
+      const res = await apiFetch('/api/pricing/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          channel: 'website',
+          promoCode: code,
+          items: items.map((i) => ({
+            productId: i.productId,
+            variantId: i.variantId ?? null,
+            quantity: i.quantity,
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.appliedPromo) {
+        setAppliedPromoQuote(null);
+        setPromoError(json.message ?? bi('Kode promo tidak berlaku.', 'Promo code does not apply.'));
+        return;
+      }
+      setAppliedPromoQuote({
+        code: json.appliedPromo.code,
+        name: json.appliedPromo.name,
+        discountAmount: Number(json.discountAmount ?? 0),
+      });
+    } catch {
+      setPromoError(bi('Gagal memverifikasi kode promo.', 'Failed to verify promo code.'));
+    } finally {
+      setCheckingPromo(false);
+    }
+  };
 
   const handleSaveInlineAddress = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -356,6 +425,15 @@ export function CheckoutPage({
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
+
+    if (!offlineGuard.allowed) {
+      setSubmitError(
+        language === 'en'
+          ? offlineGuard.reasonEn || 'Internet connection required to place orders.'
+          : offlineGuard.reasonId || 'Koneksi internet diperlukan untuk membuat pesanan.'
+      );
+      return;
+    }
 
     if (!selectedLocationCheck.eligible) {
       setSubmitError(
@@ -455,6 +533,7 @@ export function CheckoutPage({
               }
             : null,
           paymentMethod,
+          promoCode: appliedPromoQuote?.code || undefined,
           affiliateCode,
           affiliateClickId,
           notes,
@@ -1389,12 +1468,79 @@ export function CheckoutPage({
                       {selectedLocation?.locationLabel ?? '-'}
                     </span>
                   </div>
+                  <div className="rounded-[12px] border border-[#DCE8D0] bg-[#F8FAF8] p-3 space-y-2">
+                    <label htmlFor="chk-promo-input" className="block font-semibold text-[#17211B]">
+                      {bi('Kode Promo Resmi DGOINKS (Opsional)', 'Official Promo Code (Optional)')}
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="chk-promo-input"
+                        type="text"
+                        value={promoCodeInput}
+                        onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                        placeholder={bi('Masukkan kode promo...', 'Enter promo code...')}
+                        className="min-h-[38px] flex-1 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 font-mono text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={checkingPromo || items.length === 0}
+                        onClick={() => void handleApplyPromoCode()}
+                      >
+                        {checkingPromo ? '...' : bi('Gunakan', 'Apply')}
+                      </Button>
+                    </div>
+                    {activePromos.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        <span className="text-[#5A695E]">{bi('Promo aktif:', 'Active promos:')}</span>
+                        {activePromos.slice(0, 4).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => void handleApplyPromoCode(String(p.code))}
+                            className="rounded-[8px] border border-[#B9DBA0] bg-[#EAF6E5] px-2 py-0.5 font-mono font-semibold text-[#174B3D] cursor-pointer"
+                          >
+                            {p.code}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    {promoError ? <p className="text-[11px] font-medium text-[#9F303F]">{promoError}</p> : null}
+                    {appliedPromoQuote ? (
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#174B3D]">
+                        <span>
+                          {appliedPromoQuote.name} ({appliedPromoQuote.code})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPromoCodeInput('');
+                            setAppliedPromoQuote(null);
+                            setPromoError(null);
+                          }}
+                          className="text-[#9F303F] hover:underline cursor-pointer"
+                        >
+                          {bi('Hapus', 'Remove')}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+
                   <div className="flex justify-between text-[#5A695E]">
                     <span>Subtotal</span>
                     <span className="tabular-nums text-[#17211B]">
                       {formatCurrencyAmount(subtotal, 'IDR')}
                     </span>
                   </div>
+                  {promoDiscountAmount > 0 ? (
+                    <div className="flex justify-between text-[#174B3D] font-semibold">
+                      <span>{bi('Diskon Promo', 'Promo Discount')}</span>
+                      <span className="tabular-nums">
+                        -{formatCurrencyAmount(promoDiscountAmount, 'IDR')}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between text-[#5A695E]">
                     <span>
                       {deliveryMode === 'pickup'
@@ -1419,6 +1565,16 @@ export function CheckoutPage({
                   </div>
                 </div>
 
+                {!offlineGuard.allowed ? (
+                  <div
+                    role="alert"
+                    data-testid="checkout-offline-guard"
+                    className="mt-4 rounded-[12px] border border-[#E7CFA2] bg-[#FDF4D9] px-3.5 py-2.5 text-xs text-[#6B4A08]"
+                  >
+                    {language === 'en' ? offlineGuard.reasonEn : offlineGuard.reasonId}
+                  </div>
+                ) : null}
+
                 {submitError ? (
                   <div
                     role="alert"
@@ -1435,6 +1591,7 @@ export function CheckoutPage({
                   fullWidth
                   className="mt-5"
                   disabled={
+                    !offlineGuard.allowed ||
                     submitting ||
                     !selectedLocationCheck.eligible ||
                     !anyPaymentMethodAvailable ||
