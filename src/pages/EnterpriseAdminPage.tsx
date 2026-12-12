@@ -4,14 +4,19 @@ import {
   Bell,
   Building2,
   Calculator,
+  ChevronDown,
+  ChevronLeft,
   ClipboardCheck,
   Coins,
   FileClock,
   FileText,
   FolderTree,
+  Globe,
   Handshake,
+  Home,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   LogOut,
   Menu,
   MessageSquare,
@@ -28,6 +33,7 @@ import {
   Tag,
   TrendingUp,
   Truck,
+  User,
   UserCheck,
   Users,
   Wallet,
@@ -51,7 +57,7 @@ import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminResellerPackagesView } from '../components/admin/AdminResellerPackagesView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
-import { BrandMark } from '../components/BrandMark';
+import { BrandMark, DGOINKS_LOGO_SRC } from '../components/BrandMark';
 import { DatabaseStatusIndicator } from '../components/DatabaseStatusIndicator';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
 import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel';
@@ -170,6 +176,9 @@ export function EnterpriseAdminPage({
   const [activeSection, setActiveSection] = useState('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
+  const [mobileMenuSearch, setMobileMenuSearch] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
   // Global search state
@@ -305,9 +314,15 @@ export function EnterpriseAdminPage({
     );
   }
 
-  const visibleNavItems = ENTERPRISE_SIDEBAR_ITEMS.filter((item) =>
-    canDo(item.moduleKey, 'view')
-  );
+  const hasPricingManagementView = canDo('pricing_management', 'view');
+  const visibleNavItems = ENTERPRISE_SIDEBAR_ITEMS.filter((item) => {
+    if (!canDo(item.moduleKey, 'view')) return false;
+    // Pastikan tidak ada menu ganda untuk menambah/mengelola produk
+    if (hasPricingManagementView && (item.id === 'products' || item.id === 'categories')) {
+      return false;
+    }
+    return true;
+  });
   const currentItem =
     visibleNavItems.find((i) => i.id === activeSection) ?? visibleNavItems[0];
   const currentId = currentItem?.id ?? 'overview';
@@ -403,27 +418,35 @@ export function EnterpriseAdminPage({
   const canReturns = hasOperationalCapability(user.roleCode, user.secondaryRoles, 'returns.manage');
 
   const selectSection = (id: string) => {
-    setActiveSection(id);
+    const resolvedId =
+      hasPricingManagementView && id === 'products'
+        ? 'pricing_master'
+        : hasPricingManagementView && id === 'categories'
+          ? 'pricing_categories'
+          : id;
+    setActiveSection(resolvedId);
     setMobileDrawerOpen(false);
+    setMobileMenuOpen(false);
+    setMobileAccountOpen(false);
     setMobileSearchOpen(false);
     setSearchOpen(false);
   };
 
   const renderSidebarContent = (isMobile = false) => (
-    <div className="flex h-full flex-col bg-[#28643B] text-[#FAFFF4]">
+    <div className="flex h-full flex-col bg-[#174B3D] text-[#F8FAF8]">
       {/* Brand Bar */}
       <div className="flex h-16 items-center justify-between border-b border-white/15 px-4">
         {!sidebarCollapsed || isMobile ? (
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandMark tone="dark" showWordmark={false} size="md" />
             <div className="min-w-0">
-              <p className="flex items-center truncate font-display text-sm font-bold text-[#FAFFF4]">
+              <p className="flex items-center truncate font-display text-sm font-bold text-[#FFFFFF]">
                 <span>DGOINKS</span>
-                <span className="ml-1.5 rounded bg-[#63C6E8]/25 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[#63C6E8]">
-                  ERP
+                <span className="ml-1.5 rounded bg-[#8FD85B]/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[#8FD85B]">
+                  Pusat Kendali
                 </span>
               </p>
-              <p className="truncate text-[10px] text-[#DDF2C5]">PT AINK JAYA SEJAHTERA</p>
+              <p className="truncate text-[10px] text-[#EAF6E5]/80">PT AINK JAYA SEJAHTERA</p>
             </div>
           </div>
         ) : (
@@ -464,7 +487,7 @@ export function EnterpriseAdminPage({
           return (
             <div key={group}>
               {!sidebarCollapsed || isMobile ? (
-                <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#DDF2C5]/75">
+                <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#EAF6E5]/70">
                   {formatSidebarGroupLabel(group, language)}
                 </p>
               ) : null}
@@ -481,8 +504,8 @@ export function EnterpriseAdminPage({
                       title={itemLabel}
                       className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#A8D92F] text-[#17211B] font-bold shadow-xs'
-                          : 'text-[#FAFFF4]/90 hover:bg-white/10 hover:text-[#FFFFFF]'
+                          ? 'bg-[#8FD85B] text-[#171A18] font-bold shadow-xs'
+                          : 'text-[#F8FAF8]/90 hover:bg-white/10 hover:text-[#FFFFFF]'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
@@ -536,18 +559,28 @@ export function EnterpriseAdminPage({
     </div>
   );
 
+  const canAccessSection = (sectionId: string) =>
+    visibleNavItems.some((item) => item.id === sectionId);
+
+  const initials = user.fullName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p.charAt(0).toUpperCase())
+    .join('') || 'A';
+
   return (
-    <div className="min-h-screen flex bg-[#FAFFF4] text-[#17211B] pb-[68px] lg:pb-0">
+    <div className="min-h-screen flex bg-[#F8FAF8] text-[#171A18] pb-[84px] lg:pb-0">
       {/* Fixed Desktop Sidebar */}
       <aside
-        className={`hidden lg:block shrink-0 bg-[#28643B] transition-all duration-200 no-print ${
+        className={`hidden lg:block shrink-0 bg-[#174B3D] transition-all duration-200 no-print ${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
         }`}
       >
         <div className="sticky top-0 h-screen">{renderSidebarContent(false)}</div>
       </aside>
 
-      {/* Mobile Slide-Over Sidebar */}
+      {/* Mobile Slide-Over Sidebar (Tablet / Quick Jump fallback) */}
       {mobileDrawerOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden no-print">
           <div className="w-72 max-w-[85vw] h-full shadow-2xl">{renderSidebarContent(true)}</div>
@@ -560,34 +593,53 @@ export function EnterpriseAdminPage({
 
       {/* Main Content Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Enterprise Header */}
-        <header className="sticky top-0 z-30 border-b border-[#DCE8D0] bg-[#FFFFFF] no-print">
-          <div className="flex h-16 items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-initial">
+        {/* Mobile & Tablet Header (Matches DGOINKS Pusat Kendali Reference) */}
+        <header className="sticky top-0 z-30 border-b border-[#E7EBE8] bg-[#FFFFFF] no-print overflow-hidden">
+          {/* Soft green curved accent in mobile header top-right */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-10 -top-12 h-36 w-56 rounded-bl-[90px] bg-gradient-to-br from-[#EAF6E5]/85 via-[#8FD85B]/30 to-[#174B3D]/25 lg:hidden"
+          />
+
+          <div className="relative flex h-16 items-center justify-between gap-2 sm:gap-4 px-3.5 sm:px-6">
+            {/* Left: Official Logo + Pusat Kendali (Mobile) / Section Title (Desktop) */}
+            <div className="flex items-center gap-2.5 min-w-0 flex-1 md:flex-initial">
               <button
                 type="button"
-                onClick={() => setMobileDrawerOpen(true)}
-                aria-label={bi('Buka menu admin', 'Open enterprise menu')}
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-[#DCE8D0] text-[#28643B] lg:hidden cursor-pointer"
+                onClick={() => selectSection('overview')}
+                className="flex lg:hidden items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                aria-label={bi('Kembali ke Beranda Pusat Kendali', 'Back to Control Center Home')}
               >
-                <Menu className="h-5 w-5" />
+                <img
+                  src={DGOINKS_LOGO_SRC}
+                  alt="DGOINKS"
+                  className="h-9 w-9 shrink-0 rounded-[10px] object-contain bg-[#FFFFFF] p-0.5 shadow-xs border border-[#E7EBE8]"
+                />
+                <div className="min-w-0">
+                  <p className="font-display text-[17px] leading-tight font-extrabold tracking-tight text-[#174B3D] truncate">
+                    DGOINKS
+                  </p>
+                  <p className="text-[11px] font-semibold text-[#68716B] truncate">
+                    {bi('Pusat Kendali', 'Control Center')}
+                  </p>
+                </div>
               </button>
-              <div className="hidden sm:block lg:hidden shrink-0">
-                <BrandMark />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#28643B]">
-                  {currentItem ? formatSidebarGroupLabel(currentItem.group, language) : bi('PUSAT KENDALI ENTERPRISE', 'ENTERPRISE CONTROL CENTER')}
+
+              <div className="hidden lg:block min-w-0 flex-1">
+                <p className="truncate text-[11px] font-bold uppercase tracking-wider text-[#174B3D]">
+                  {currentItem
+                    ? formatSidebarGroupLabel(currentItem.group, language)
+                    : bi('PUSAT KENDALI PERUSAHAAN', 'ENTERPRISE CONTROL CENTER')}
                 </p>
-                <p className="truncate font-display text-sm sm:text-base font-bold text-[#17211B]">
-                  {currentItem ? getItemLabel(currentItem.id, currentItem.label) : bi('Ringkasan Eksekutif', 'Overview')}
+                <p className="truncate font-display text-base font-bold text-[#171A18]">
+                  {currentItem ? getItemLabel(currentItem.id, currentItem.label) : bi('Beranda', 'Home')}
                 </p>
               </div>
             </div>
 
             {/* Global Search Input (Desktop) */}
             <div className="relative flex-1 max-w-md hidden md:block">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5A695E]" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]" />
               <input
                 type="text"
                 value={searchQuery}
@@ -599,22 +651,22 @@ export function EnterpriseAdminPage({
                   'Cari pengguna, ID Member, mitra, produk, atau pesanan...',
                   'Search users, Member IDs, partners, products, or orders...'
                 )}
-                className="w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] py-2 pl-9 pr-3 text-xs sm:text-sm text-[#17211B] focus:border-[#28643B] focus:bg-[#FFFFFF] focus:outline-none"
+                className="w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] py-2 pl-9 pr-3 text-xs sm:text-sm text-[#171A18] focus:border-[#174B3D] focus:bg-[#FFFFFF] focus:outline-none"
               />
               {searchOpen && searchResults.length > 0 ? (
-                <div className="absolute left-0 right-0 top-full z-40 mt-1.5 max-h-80 overflow-y-auto rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-1.5 shadow-xl">
+                <div className="absolute left-0 right-0 top-full z-40 mt-1.5 max-h-80 overflow-y-auto rounded-[14px] border border-[#E7EBE8] bg-[#FFFFFF] p-1.5 shadow-xl">
                   {searchResults.map((res, idx) => (
                     <button
                       key={`${res.id}-${idx}`}
                       type="button"
                       onClick={() => selectSection(res.targetSection)}
-                      className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-left hover:bg-[#DDF2C5] cursor-pointer"
+                      className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left hover:bg-[#EAF6E5] cursor-pointer"
                     >
                       <div className="min-w-0 pr-2">
-                        <p className="truncate text-xs font-semibold text-[#17211B]">{res.title}</p>
-                        <p className="truncate text-[11px] text-[#5A695E]">{res.subtitle}</p>
+                        <p className="truncate text-xs font-semibold text-[#171A18]">{res.title}</p>
+                        <p className="truncate text-[11px] text-[#68716B]">{res.subtitle}</p>
                       </div>
-                      <span className="shrink-0 rounded bg-[#F1F3F2] px-2 py-0.5 text-[10px] font-bold text-[#28643B]">
+                      <span className="shrink-0 rounded bg-[#F1F3F2] px-2 py-0.5 text-[10px] font-bold text-[#174B3D]">
                         {res.type}
                       </span>
                     </button>
@@ -624,23 +676,23 @@ export function EnterpriseAdminPage({
             </div>
 
             {/* Right Header Controls */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setMobileSearchOpen((v) => !v)}
                 aria-label={bi('Cari data', 'Toggle search')}
-                className="inline-flex md:hidden h-9 w-9 items-center justify-center rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] text-[#28643B] hover:bg-[#DDF2C5] cursor-pointer"
+                className="inline-flex md:hidden h-9 w-9 items-center justify-center rounded-full border border-[#E7EBE8] bg-[#FFFFFF]/90 text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
               >
                 {mobileSearchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
               </button>
 
-              <div className="inline-flex h-9 items-center rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] p-0.5 text-[11px] font-semibold">
+              <div className="hidden sm:inline-flex h-9 items-center rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-0.5 text-[11px] font-semibold">
                 <button
                   type="button"
                   onClick={() => setLanguage('id')}
                   aria-pressed={language === 'id'}
                   className={`rounded-[7px] px-2 py-1 cursor-pointer ${
-                    language === 'id' ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs' : 'text-[#5A695E]'
+                    language === 'id' ? 'bg-[#FFFFFF] text-[#174B3D] shadow-xs' : 'text-[#68716B]'
                   }`}
                 >
                   ID
@@ -650,23 +702,24 @@ export function EnterpriseAdminPage({
                   onClick={() => setLanguage('en')}
                   aria-pressed={language === 'en'}
                   className={`rounded-[7px] px-2 py-1 cursor-pointer ${
-                    language === 'en' ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs' : 'text-[#5A695E]'
+                    language === 'en' ? 'bg-[#FFFFFF] text-[#174B3D] shadow-xs' : 'text-[#68716B]'
                   }`}
                 >
                   EN
                 </button>
               </div>
+
               {canDo('notifications', 'view') ? (
                 <button
                   type="button"
                   onClick={() => selectSection('notifications')}
                   aria-label={bi('Buka notifikasi admin', 'Open administrative notifications')}
-                  className="relative inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] text-[#28643B] hover:bg-[#DDF2C5] cursor-pointer"
+                  className="relative inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#E7EBE8] bg-[#FFFFFF]/90 text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
                 >
-                  <Bell className="h-4 w-4" />
+                  <Bell className="h-[18px] w-[18px]" />
                   {unreadCount > 0 ? (
-                    <span className="absolute -right-1 -top-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#28643B] px-1 text-[10px] font-bold text-[#A8D92F]">
-                      {unreadCount}
+                    <span className="absolute -right-0.5 -top-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#DC2626] px-1 text-[10px] font-bold text-[#FFFFFF] shadow-xs">
+                      {unreadCount > 99 ? '99+' : unreadCount}
                     </span>
                   ) : null}
                 </button>
@@ -677,31 +730,62 @@ export function EnterpriseAdminPage({
                   type="button"
                   onClick={() => selectSection('settings')}
                   aria-label={bi('Pengaturan Sistem', 'System Settings')}
-                  className="hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] text-[#28643B] hover:bg-[#DDF2C5] cursor-pointer"
+                  className="hidden lg:inline-flex h-10 w-10 items-center justify-center rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
                 >
                   <Settings className="h-4 w-4" />
                 </button>
               ) : null}
 
-              <div className="flex items-center gap-2 rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] px-2 sm:px-3 py-1.5">
-                <div className="text-right hidden sm:block">
-                  <p className="text-xs font-bold text-[#17211B]">{user.fullName}</p>
-                  <p className="text-[10px] font-semibold text-[#28643B]">
+              <button
+                type="button"
+                onClick={() => setMobileAccountOpen(true)}
+                aria-label={bi('Buka profil akun admin', 'Open admin account')}
+                className="flex items-center gap-1.5 rounded-full border border-[#E7EBE8] bg-[#FFFFFF]/95 py-1 pl-1 pr-2 hover:bg-[#EAF6E5] cursor-pointer"
+              >
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#174B3D] text-xs font-bold text-[#FFFFFF]">
+                  {initials}
+                </span>
+                <div className="hidden lg:block text-left pr-1">
+                  <p className="text-xs font-bold text-[#171A18] leading-tight">{user.fullName}</p>
+                  <p className="text-[10px] font-semibold text-[#174B3D]">
                     {formatRoleLabel(user.roleCode, user.roleLabel, language)}
                   </p>
                 </div>
-                <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#28643B] text-xs font-bold text-[#FFFFFF]">
-                  {user.fullName.charAt(0).toUpperCase()}
-                </span>
-              </div>
+                <ChevronDown className="h-3.5 w-3.5 text-[#68716B]" aria-hidden="true" />
+              </button>
             </div>
           </div>
 
+          {/* Mobile Subpage Back Bar (when not on Beranda) */}
+          {currentId !== 'overview' ? (
+            <div className="relative flex lg:hidden items-center justify-between gap-2 border-t border-[#E7EBE8] bg-[#F8FAF8] px-3.5 py-2">
+              <button
+                type="button"
+                onClick={() => selectSection('overview')}
+                className="inline-flex items-center gap-1.5 rounded-[10px] bg-[#FFFFFF] border border-[#E7EBE8] px-2.5 py-1.5 text-xs font-semibold text-[#174B3D] cursor-pointer"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{bi('Beranda', 'Home')}</span>
+              </button>
+              <p className="truncate text-xs font-bold text-[#171A18]">
+                {currentItem ? getItemLabel(currentItem.id, currentItem.label) : ''}
+              </p>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="inline-flex items-center gap-1 rounded-[10px] bg-[#FFFFFF] border border-[#E7EBE8] px-2.5 py-1.5 text-xs font-semibold text-[#174B3D] cursor-pointer"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{bi('Menu', 'Menu')}</span>
+              </button>
+            </div>
+          ) : null}
+
           {/* Collapsible Mobile Search Bar */}
           {mobileSearchOpen ? (
-            <div className="border-t border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2.5 md:hidden">
+            <div className="border-t border-[#E7EBE8] bg-[#FFFFFF] px-3.5 py-2.5 md:hidden">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5A695E]" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]" />
                 <input
                   type="text"
                   value={searchQuery}
@@ -714,22 +798,22 @@ export function EnterpriseAdminPage({
                     'Cari pengguna, ID Member, mitra, produk, atau pesanan...',
                     'Search users, Member IDs, partners, products, or orders...'
                   )}
-                  className="w-full rounded-[10px] border border-[#DCE8D0] bg-[#FAFFF4] py-2 pl-9 pr-3 text-sm text-[#17211B] focus:border-[#28643B] focus:bg-[#FFFFFF] focus:outline-none"
+                  className="w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] py-2 pl-9 pr-3 text-sm text-[#171A18] focus:border-[#174B3D] focus:bg-[#FFFFFF] focus:outline-none"
                 />
                 {searchOpen && searchResults.length > 0 ? (
-                  <div className="mt-1.5 max-h-64 overflow-y-auto rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-1.5 shadow-lg">
+                  <div className="mt-1.5 max-h-64 overflow-y-auto rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] p-1.5 shadow-lg">
                     {searchResults.map((res, idx) => (
                       <button
                         key={`mob-${res.id}-${idx}`}
                         type="button"
                         onClick={() => selectSection(res.targetSection)}
-                        className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-left hover:bg-[#DDF2C5] cursor-pointer"
+                        className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-left hover:bg-[#EAF6E5] cursor-pointer"
                       >
                         <div className="min-w-0 pr-2">
-                          <p className="truncate text-xs font-semibold text-[#17211B]">{res.title}</p>
-                          <p className="truncate text-[11px] text-[#5A695E]">{res.subtitle}</p>
+                          <p className="truncate text-xs font-semibold text-[#171A18]">{res.title}</p>
+                          <p className="truncate text-[11px] text-[#68716B]">{res.subtitle}</p>
                         </div>
-                        <span className="shrink-0 rounded bg-[#F1F3F2] px-2 py-0.5 text-[10px] font-bold text-[#28643B]">
+                        <span className="shrink-0 rounded bg-[#F1F3F2] px-2 py-0.5 text-[10px] font-bold text-[#174B3D]">
                           {res.type}
                         </span>
                       </button>
@@ -742,40 +826,14 @@ export function EnterpriseAdminPage({
         </header>
 
         {/* Active Module Workspace */}
-        <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <div className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {currentId === 'overview' ? (
-            <div className="space-y-6">
-              {user?.roleCode === 'super_admin' && dbDiagnostics ? (
-                <div data-testid="superadmin-database-status-card">
-                  <Card padding="md">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-wider text-[#28643B]">
-                          {bi('Infrastruktur Internal · Super Admin', 'Internal Infrastructure · Super Admin')}
-                        </p>
-                        <h2 className="font-display text-sm font-bold text-[#17211B]">
-                          {bi(
-                            'Status Koneksi Database & Autentikasi Turso',
-                            'Turso Database & Authentication Connection Status'
-                          )}
-                        </h2>
-                      </div>
-                      <span className="font-mono text-[11px] text-[#5A695E]">
-                        {bi('Tabel Tersinkron', 'Synced Tables')}: {dbDiagnostics.tableCount}
-                        {dbDiagnostics.urlScheme ? ` · ${dbDiagnostics.urlScheme}` : ''}
-                      </span>
-                    </div>
-                    <DatabaseStatusIndicator
-                      snapshot={dbDiagnostics}
-                      checking={dbChecking}
-                      onRefresh={onRefreshDatabaseStatus}
-                      variant="banner"
-                    />
-                  </Card>
-                </div>
-              ) : null}
-              <AdminOverviewView onNavigateSection={selectSection} />
-            </div>
+            <AdminOverviewView
+              userName={user.fullName}
+              onNavigateSection={selectSection}
+              onOpenMoreMenu={() => setMobileMenuOpen(true)}
+              canAccessSection={canAccessSection}
+            />
           ) : null}
 
           {currentId === 'bi_analytics' ? (
@@ -954,76 +1012,298 @@ export function EnterpriseAdminPage({
           {currentId === 'audit_logs' ||
           currentId === 'notifications' ||
           currentId === 'settings' ? (
-            <AdminGovernanceSystemView
-              mode={currentId as 'audit_logs' | 'notifications' | 'settings'}
-              isSuperAdmin={isSuperAdmin}
-              onNotificationsChanged={loadPermissions}
-            />
+            <div className="space-y-6">
+              {currentId === 'settings' && user?.roleCode === 'super_admin' && dbDiagnostics ? (
+                <div data-testid="superadmin-database-status-card">
+                  <Card padding="md">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-[#174B3D]">
+                          {bi('Infrastruktur Internal · Super Admin', 'Internal Infrastructure · Super Admin')}
+                        </p>
+                        <h2 className="font-display text-sm font-bold text-[#171A18]">
+                          {bi(
+                            'Status Koneksi Database & Autentikasi Turso',
+                            'Turso Database & Authentication Connection Status'
+                          )}
+                        </h2>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#68716B]">
+                        {bi('Tabel Tersinkron', 'Synced Tables')}: {dbDiagnostics.tableCount}
+                        {dbDiagnostics.urlScheme ? ` · ${dbDiagnostics.urlScheme}` : ''}
+                      </span>
+                    </div>
+                    <DatabaseStatusIndicator
+                      snapshot={dbDiagnostics}
+                      checking={dbChecking}
+                      onRefresh={onRefreshDatabaseStatus}
+                      variant="banner"
+                    />
+                  </Card>
+                </div>
+              ) : null}
+              <AdminGovernanceSystemView
+                mode={currentId as 'audit_logs' | 'notifications' | 'settings'}
+                isSuperAdmin={isSuperAdmin}
+                onNotificationsChanged={loadPermissions}
+              />
+            </div>
           ) : null}
         </div>
       </div>
 
-      {/* Mobile 5-Item Bottom Navigation for Enterprise Admin */}
+      {/* Grouped Mobile Menu Sheet ("Menu") */}
+      {mobileMenuOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex flex-col justify-end lg:hidden no-print bg-black/45 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={bi('Menu Pusat Kendali', 'Control Center Menu')}
+        >
+          <div className="max-h-[86vh] flex flex-col rounded-t-[24px] bg-[#F8FAF8] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[#E7EBE8] bg-[#FFFFFF] px-4 py-3.5">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#171A18]">
+                  {bi('Semua Menu Pusat Kendali', 'All Control Center Menus')}
+                </h2>
+                <p className="text-[11px] text-[#68716B]">
+                  {bi('Menu dikelompokkan agar cepat ditemukan dari ponsel.', 'Menus are grouped cleanly for mobile navigation.')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label={bi('Tutup menu', 'Close menu')}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#FFFFFF] px-4 py-2.5 border-b border-[#E7EBE8]">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]" />
+                <input
+                  type="search"
+                  value={mobileMenuSearch}
+                  onChange={(e) => setMobileMenuSearch(e.target.value)}
+                  placeholder={bi('Cari menu atau modul...', 'Filter menus...')}
+                  className="min-h-[40px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] pl-9 pr-3 text-sm text-[#171A18] focus:border-[#174B3D] focus:bg-[#FFFFFF] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {groups.map((group) => {
+                const q = mobileMenuSearch.trim().toLowerCase();
+                const groupItems = visibleNavItems.filter((item) => {
+                  if (item.group !== group) return false;
+                  if (!q) return true;
+                  return getItemLabel(item.id, item.label).toLowerCase().includes(q);
+                });
+                if (groupItems.length === 0) return null;
+                return (
+                  <section
+                    key={group}
+                    className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-3.5 shadow-[0_2px_10px_rgba(23,75,61,0.04)]"
+                  >
+                    <p className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-[#174B3D]">
+                      {formatSidebarGroupLabel(group, language)}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {groupItems.map((item) => {
+                        const Icon = SECTION_ICONS[item.id] ?? LayoutDashboard;
+                        const active = currentId === item.id;
+                        const itemLabel = getItemLabel(item.id, item.label);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => selectSection(item.id)}
+                            className={`flex min-h-[48px] items-center gap-2.5 rounded-[12px] border px-3 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'border-[#174B3D] bg-[#EAF6E5] text-[#174B3D]'
+                                : 'border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] hover:border-[#8FD85B]'
+                            }`}
+                          >
+                            <Icon className="h-4 w-4 shrink-0 text-[#174B3D]" aria-hidden="true" />
+                            <span className="line-clamp-2 leading-snug">{itemLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Account Sheet ("Akun") */}
+      {mobileAccountOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center no-print bg-black/45 backdrop-blur-[1px] p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={bi('Akun Admin', 'Admin Account')}
+        >
+          <div className="w-full sm:max-w-md rounded-t-[24px] sm:rounded-[22px] bg-[#FFFFFF] border border-[#E7EBE8] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E7EBE8] pb-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#174B3D] text-base font-bold text-[#FFFFFF]">
+                  {initials}
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate font-display text-base font-bold text-[#171A18]">
+                    {user.fullName}
+                  </p>
+                  <p className="truncate text-xs text-[#68716B]">{user.email}</p>
+                  <span className="mt-1 inline-block rounded-full bg-[#EAF6E5] px-2.5 py-0.5 text-[11px] font-bold text-[#174B3D]">
+                    {formatRoleLabel(user.roleCode, user.roleLabel, language)}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileAccountOpen(false)}
+                aria-label={bi('Tutup panel akun', 'Close account panel')}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#171A18]">
+                <Globe className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+                {bi('Bahasa Antarmuka', 'Display Language')}
+              </span>
+              <div className="inline-flex rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setLanguage('id')}
+                  className={`rounded-[7px] px-2.5 py-1 cursor-pointer ${
+                    language === 'id' ? 'bg-[#174B3D] text-[#FFFFFF]' : 'text-[#68716B]'
+                  }`}
+                >
+                  Indonesia
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguage('en')}
+                  className={`rounded-[7px] px-2.5 py-1 cursor-pointer ${
+                    language === 'en' ? 'bg-[#174B3D] text-[#FFFFFF]' : 'text-[#68716B]'
+                  }`}
+                >
+                  English
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <PWAInstallButton fullWidth variant="secondary" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileAccountOpen(false);
+                  onNavigate('portal');
+                }}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-4 text-sm font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+              >
+                <UserCheck className="h-4 w-4" aria-hidden="true" />
+                <span>{bi('Buka Portal Member', 'Open Member Portal')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileAccountOpen(false);
+                  void onLogout();
+                }}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[12px] border border-[#F4CCD1] bg-[#FCEEEF] px-4 text-sm font-semibold text-[#9F303F] hover:bg-[#F9DDE1] cursor-pointer"
+              >
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <span>{bi('Keluar Akun', 'Sign Out')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Mobile 4-Item Bottom Navigation (Beranda, Menu, Notifikasi, Akun) */}
       <nav
         aria-label={bi('Navigasi seluler admin', 'Enterprise mobile navigation')}
-        className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-[#DCE8D0] bg-[#FFFFFF]/95 backdrop-blur-md shadow-[0_-4px_18px_rgba(23,75,61,0.08)] no-print"
+        className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-[#E7EBE8] bg-[#FFFFFF]/95 backdrop-blur-md shadow-[0_-4px_18px_rgba(23,75,61,0.08)] no-print"
       >
-        <div className="mx-auto grid h-[60px] max-w-lg grid-cols-5 items-center px-1.5">
+        <div className="mx-auto grid h-[64px] max-w-lg grid-cols-4 items-center px-2">
           {[
             {
-              key: 'overview',
-              label: bi('Ringkasan', 'Summary'),
-              active: currentId === 'overview',
+              key: 'beranda',
+              label: bi('Beranda', 'Home'),
+              active: currentId === 'overview' && !mobileMenuOpen && !mobileAccountOpen,
               onClick: () => selectSection('overview'),
-              Icon: LayoutDashboard,
-            },
-            {
-              key: 'orders',
-              label: bi('Pesanan', 'Orders'),
-              active: currentId === 'orders' || currentId === 'fulfillment',
-              onClick: () => selectSection('orders'),
-              Icon: ShoppingCart,
-            },
-            {
-              key: 'pricing',
-              label: bi('Harga', 'Pricing'),
-              active: currentId.startsWith('pricing_') || currentId === 'products',
-              onClick: () =>
-                selectSection(canDo('pricing_management', 'view') ? 'pricing_master' : 'products'),
-              Icon: Tag,
-            },
-            {
-              key: 'finance',
-              label: bi('Keuangan', 'Finance'),
-              active:
-                currentId === 'finance' ||
-                currentId === 'commissions' ||
-                currentId === 'settlements',
-              onClick: () =>
-                selectSection(canDo('finance', 'view') ? 'finance' : 'reports'),
-              Icon: Wallet,
+              Icon: Home,
+              badge: 0,
             },
             {
               key: 'menu',
               label: bi('Menu', 'Menu'),
-              active: mobileDrawerOpen,
-              onClick: () => setMobileDrawerOpen(true),
-              Icon: Menu,
+              active:
+                mobileMenuOpen ||
+                (!mobileAccountOpen && currentId !== 'overview' && currentId !== 'notifications'),
+              onClick: () => {
+                setMobileAccountOpen(false);
+                setMobileMenuOpen((v) => !v);
+              },
+              Icon: LayoutGrid,
+              badge: 0,
             },
-          ].map(({ key, label, active, onClick, Icon }) => (
+            {
+              key: 'notifikasi',
+              label: bi('Notifikasi', 'Notifications'),
+              active: currentId === 'notifications' && !mobileMenuOpen && !mobileAccountOpen,
+              onClick: () => selectSection('notifications'),
+              Icon: Bell,
+              badge: unreadCount,
+            },
+            {
+              key: 'akun',
+              label: bi('Akun', 'Account'),
+              active: mobileAccountOpen,
+              onClick: () => {
+                setMobileMenuOpen(false);
+                setMobileAccountOpen((v) => !v);
+              },
+              Icon: User,
+              badge: 0,
+            },
+          ].map(({ key, label, active, onClick, Icon, badge }) => (
             <button
               key={key}
               type="button"
               onClick={onClick}
               aria-current={active ? 'page' : undefined}
-              className={`flex h-12 flex-col items-center justify-center gap-0.5 rounded-[12px] px-1 text-[11px] transition-colors cursor-pointer ${
+              className={`relative flex h-14 flex-col items-center justify-center gap-1 rounded-[12px] px-1 text-[11px] transition-colors cursor-pointer ${
                 active
-                  ? 'bg-[#EAF6E5] text-[#174B3D] font-bold'
-                  : 'text-[#5A695E] hover:bg-[#FAFFF4] font-medium'
+                  ? 'text-[#174B3D] font-bold'
+                  : 'text-[#68716B] hover:bg-[#F8FAF8] font-medium'
               }`}
             >
-              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+              <span className="relative inline-flex items-center justify-center">
+                <Icon className="h-[20px] w-[20px]" aria-hidden="true" />
+                {badge > 0 ? (
+                  <span className="absolute -right-2.5 -top-1.5 inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#DC2626] px-1 text-[9px] font-bold text-[#FFFFFF]">
+                    {badge > 99 ? '99+' : badge}
+                  </span>
+                ) : null}
+              </span>
               <span className="truncate max-w-full leading-none">{label}</span>
+              {active ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-0.5 h-[3px] w-10 rounded-full bg-[#174B3D]"
+                />
+              ) : null}
             </button>
           ))}
         </div>

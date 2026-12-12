@@ -1092,7 +1092,7 @@ export function formatModuleLabel(
       activity_logs: 'Activity Monitoring',
       communications: 'Communication Center',
       hub_package_settings: 'DGOINKS HUB Package Settings',
-      pricing_master: 'Master Products',
+      pricing_master: 'Products & Pricing',
       pricing_categories: 'Product Categories',
       pricing_hpp: 'COGS (HPP) & Product Costs',
       pricing_calculator: 'Price & Margin Calculator',
@@ -1108,11 +1108,11 @@ export function formatModuleLabel(
     return mapEn[idOrKey] ?? fallback;
   }
   const mapId: Record<string, string> = {
-    overview: 'Ringkasan Eksekutif',
-    dashboard: 'Ringkasan Eksekutif',
+    overview: 'Beranda',
+    dashboard: 'Beranda',
     bi_analytics: 'Business Intelligence',
-    pricing_management: 'Manajemen Produk & Harga',
-    pricing_master: 'Master Produk',
+    pricing_management: 'Produk dan Harga',
+    pricing_master: 'Produk dan Harga',
     pricing_categories: 'Kategori Produk',
     pricing_hpp: 'HPP dan Biaya Produk',
     pricing_calculator: 'Kalkulator Harga',

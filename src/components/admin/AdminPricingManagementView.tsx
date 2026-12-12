@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PricingSubmenuId } from '../../shared/centralPricing';
 import { apiFetch } from '../../utils/sessionClient';
 import { Card } from '../ui/Card';
@@ -33,6 +33,14 @@ export function AdminPricingManagementView({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    const activeTab = tabRefs.current[submenuId];
+    if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+      activeTab.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [submenuId]);
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
@@ -84,31 +92,29 @@ export function AdminPricingManagementView({
   return (
     <div className="space-y-5">
       {/* Header Summary + Compact 12-Submenu Quick Switcher */}
-      <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3.5">
+      <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3 shadow-[0_2px_10px_rgba(23,75,61,0.04)]">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-[11px] font-semibold text-[#174B3D]">
-              PRODUCT &amp; PRICING MANAGEMENT · PT AINK JAYA SEJAHTERA
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#174B3D]">
+              MANAJEMEN PRODUK &amp; HARGA · PT AINK JAYA SEJAHTERA
             </p>
-            <h2 className="font-display text-lg font-bold text-[#171A18]">{activeMeta.label}</h2>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#171A18]">{activeMeta.label}</h2>
             <p className="mt-0.5 text-xs text-[#68716B]">{activeMeta.description}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-[#68716B]">
-            <span>
-              Target Margin Hub:{' '}
+          <div className="flex flex-wrap items-center gap-2.5 text-xs tabular-nums text-[#68716B]">
+            <span className="rounded-[8px] bg-[#F8FAF8] border border-[#E7EBE8] px-2.5 py-1">
+              Margin Hub:{' '}
               <strong className="font-mono text-[#174B3D]">
                 {(data.policy.defaultHubMarginTargetBps / 100).toFixed(0)}%
               </strong>
             </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Affiliate:{' '}
+            <span className="rounded-[8px] bg-[#F8FAF8] border border-[#E7EBE8] px-2.5 py-1">
+              Komisi Affiliate:{' '}
               <strong className="font-mono text-[#174B3D]">
                 {(data.policy.defaultAffiliateCommissionBps / 100).toFixed(0)}%
               </strong>
             </span>
-            <span aria-hidden="true">·</span>
-            <span>
+            <span className="rounded-[8px] bg-[#F8FAF8] border border-[#E7EBE8] px-2.5 py-1">
               Antrean:{' '}
               <strong className="font-mono text-[#171A18]">
                 {data.marginSummary.pendingProposalsCount}
@@ -119,15 +125,18 @@ export function AdminPricingManagementView({
 
         {/* Interactive Horizontal Submenu Bar */}
         <div
-          className="flex gap-1.5 overflow-x-auto pb-1"
+          className="flex gap-1.5 overflow-x-auto pb-1 pr-2 scroll-smooth"
           role="tablist"
-          aria-label="Submenu Product & Pricing Management"
+          aria-label="Submenu Produk dan Harga"
         >
           {PRICING_SUBMENU_META.map((item) => {
             const active = item.id === submenuId;
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabRefs.current[item.id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={active}
@@ -135,7 +144,7 @@ export function AdminPricingManagementView({
                   setFeedback(null);
                   onSelectSubmenu(item.id);
                 }}
-                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-[10px] border px-3 text-xs font-semibold cursor-pointer transition-colors ${
+                className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-[10px] border px-3 text-xs font-semibold cursor-pointer transition-colors ${
                   active
                     ? 'border-[#174B3D] bg-[#174B3D] text-[#FFFFFF]'
                     : 'border-[#E7EBE8] bg-[#F8FAF8] text-[#171A18] hover:border-[#8FD85B]'

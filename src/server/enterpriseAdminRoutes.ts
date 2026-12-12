@@ -20,6 +20,7 @@ import {
   partnerApprovalHistory,
   partnerProfiles,
   payments,
+  pricingChangeProposals,
   productCategories,
   products,
   productVariants,
@@ -278,6 +279,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           allOrders,
           allPayments,
           allOrderItems,
+          pendingPricingRows,
         ] = await Promise.all([
           db
             .select({
@@ -367,6 +369,15 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               lineTotalAmount: orderItems.lineTotalAmount,
             })
             .from(orderItems),
+          db
+            .select({ total: sql<number>`COUNT(*)` })
+            .from(pricingChangeProposals)
+            .where(
+              inArray(pricingChangeProposals.status, [
+                'PENDING_FINANCE_REVIEW',
+                'PENDING_SUPER_ADMIN_APPROVAL',
+              ])
+            ),
         ]);
 
         const ordersInWindow = allOrders.filter(
@@ -431,6 +442,19 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           )
         ).length;
 
+        const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+        const nowWib = new Date(Date.now() + WIB_OFFSET_MS);
+        const todayWibKey = nowWib.toISOString().slice(0, 10);
+        const yesterdayWibKey = new Date(nowWib.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const toWibDay = (iso: string) => {
+          const ms = Date.parse(iso);
+          return Number.isFinite(ms) ? new Date(ms + WIB_OFFSET_MS).toISOString().slice(0, 10) : iso.slice(0, 10);
+        };
+        const todayOrdersCount = allOrders.filter((o) => toWibDay(o.createdAt) === todayWibKey).length;
+        const yesterdayOrdersCount = allOrders.filter((o) => toWibDay(o.createdAt) === yesterdayWibKey).length;
+        const openPartnerApplicationsCount = Number(openAppRows[0]?.total ?? 0);
+        const pendingPricingApprovalsCount = Number(pendingPricingRows[0]?.total ?? 0);
+
         return res.json({
           ok: true,
           window: windowBounds,
@@ -446,9 +470,13 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             totalProducts: productRows.length,
             activeProducts: productRows.filter((p) => p.status === 'active').length,
             totalOrders: allOrders.length,
+            todayOrdersCount,
+            yesterdayOrdersCount,
             pendingOrders: pendingOrdersCount,
             warehousesCount: warehouseRows.filter((w) => w.status === 'active').length,
-            openPartnerApplications: Number(openAppRows[0]?.total ?? 0),
+            openPartnerApplications: openPartnerApplicationsCount,
+            pendingPricingApprovalsCount,
+            totalPendingApprovalsCount: openPartnerApplicationsCount + pendingPricingApprovalsCount,
             lowStockCount: lowStockRows.length,
             unreadNotifications: Number(unreadNotifRows[0]?.total ?? 0),
           },
@@ -569,7 +597,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               id: pr.id,
               title: pr.name,
               subtitle: `SKU: ${pr.sku ?? '—'} · ${pr.status}`,
-              targetSection: 'products',
+              targetSection: canView('pricing_management') ? 'pricing_master' : 'products',
             });
           }
           if (results.length >= 25) break;

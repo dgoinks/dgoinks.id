@@ -1,9 +1,21 @@
-import { Calculator, FolderPlus, Layers, PackagePlus, Save, ShieldAlert } from 'lucide-react';
+import {
+  Calculator,
+  Edit3,
+  Eye,
+  FolderPlus,
+  Layers,
+  Package,
+  PackagePlus,
+  Search,
+  ShieldAlert,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { calculateProductHppFromBreakdown, simulateCentralPricing, type RoundingMode } from '../../../shared/centralPricing';
 import { apiFetch } from '../../../utils/sessionClient';
 import { Button } from '../../ui/Button';
 import { formatPct, formatRp, type PricingCategoryRow, type PricingProductRow, type PricingWorkspacePayload } from './AdminPricingTypes';
+import { ProductDetailSheet } from './ProductDetailSheet';
+import { ProductWizardModal } from './ProductWizardModal';
 
 interface CatalogHppProps {
   mode: 'pricing_master' | 'pricing_categories' | 'pricing_hpp' | 'pricing_calculator';
@@ -25,26 +37,11 @@ export function AdminPricingCatalogHppPanels({
   onFeedback,
 }: CatalogHppProps) {
   const [search, setSearch] = useState('');
-  const [editingProd, setEditingProd] = useState<PricingProductRow | null>(null);
-  const [showNewProdForm, setShowNewProdForm] = useState(false);
-
-  // Master Product Form State
-  const [prodName, setProdName] = useState('');
-  const [prodSlug, setProdSlug] = useState('');
-  const [prodSku, setProdSku] = useState('');
-  const [prodBarcode, setProdBarcode] = useState('');
-  const [prodCatId, setProdCatId] = useState('');
-  const [prodUnit, setProdUnit] = useState('Botol');
-  const [prodWeight, setProdWeight] = useState('250 ml');
-  const [prodSalesStart, setProdSalesStart] = useState('');
-  const [prodShelfLife, setProdShelfLife] = useState('');
-  const [prodStorage, setProdStorage] = useState('');
-  const [prodPackaging, setProdPackaging] = useState('');
-  const [prodShortDesc, setProdShortDesc] = useState('');
-  const [prodStatus, setProdStatus] = useState('active');
-  const [prodAffEligible, setProdAffEligible] = useState(false);
-  const [prodCommBps, setProdCommBps] = useState('');
-  const [savingProd, setSavingProd] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardEditingProd, setWizardEditingProd] = useState<PricingProductRow | null>(null);
+  const [detailProd, setDetailProd] = useState<PricingProductRow | null>(null);
 
   // Category Form State
   const [catName, setCatName] = useState('');
@@ -142,90 +139,14 @@ export function AdminPricingCatalogHppPanels({
     setTaxCost(String(h.taxAndTransactionFeePerUnit));
   }, [selectedHppProd?.id, selectedHppProd?.activeHppProfile?.id]);
 
-  const loadProductToEditor = (p: PricingProductRow) => {
-    setEditingProd(p);
-    setShowNewProdForm(true);
-    setProdName(p.name);
-    setProdSlug(p.slug);
-    setProdSku(p.sku ?? '');
-    setProdBarcode(p.barcode ?? '');
-    setProdCatId(p.categoryId ?? '');
-    setProdUnit(p.unitLabel ?? 'Botol');
-    setProdWeight(p.weightVolumeLabel ?? '');
-    setProdSalesStart(p.salesStartDate ?? '');
-    setProdShelfLife(p.shelfLifeInfo ?? '');
-    setProdStorage(p.storageInstructions ?? '');
-    setProdPackaging(p.packagingInfo ?? '');
-    setProdShortDesc(p.shortDescription ?? '');
-    setProdStatus(p.status);
-    setProdAffEligible(Boolean(p.affiliateEligible));
-    setProdCommBps(p.commissionRateBps != null ? String(p.commissionRateBps) : '');
+  const openCreateWizard = () => {
+    setWizardEditingProd(null);
+    setWizardOpen(true);
   };
 
-  const resetProdForm = () => {
-    setEditingProd(null);
-    setProdName('');
-    setProdSlug('');
-    setProdSku('');
-    setProdBarcode('');
-    setProdCatId(data.categories[0]?.id ?? '');
-    setProdUnit('Botol');
-    setProdWeight('');
-    setProdSalesStart('');
-    setProdShelfLife('');
-    setProdStorage('');
-    setProdPackaging('');
-    setProdShortDesc('');
-    setProdStatus('draft');
-    setProdAffEligible(false);
-    setProdCommBps('');
-  };
-
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingProd(true);
-    try {
-      const url = editingProd
-        ? `/api/admin/pricing/products/${encodeURIComponent(editingProd.id)}`
-        : '/api/admin/pricing/products';
-      const method = editingProd ? 'PATCH' : 'POST';
-      const payload: Record<string, unknown> = {
-        name: prodName.trim(),
-        slug: prodSlug.trim() || prodName.trim(),
-        sku: prodSku.trim() || null,
-        barcode: prodBarcode.trim() || null,
-        categoryId: prodCatId || null,
-        unitLabel: prodUnit.trim() || null,
-        weightVolumeLabel: prodWeight.trim() || null,
-        salesStartDate: prodSalesStart || null,
-        shelfLifeInfo: prodShelfLife.trim() || null,
-        storageInstructions: prodStorage.trim() || null,
-        packagingInfo: prodPackaging.trim() || null,
-        shortDescription: prodShortDesc.trim() || null,
-        status: prodStatus,
-      };
-      if (editingProd) {
-        payload.affiliateEligible = prodAffEligible;
-        payload.commissionRateBps = prodCommBps.trim() ? Number(prodCommBps) : null;
-      }
-      const res = await apiFetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        onFeedback('error', json.message ?? 'Gagal menyimpan master produk.');
-        return;
-      }
-      onFeedback('success', json.message ?? 'Master produk tersimpan.');
-      setShowNewProdForm(false);
-      resetProdForm();
-      await onRefresh();
-    } finally {
-      setSavingProd(false);
-    }
+  const openEditWizard = (p: PricingProductRow) => {
+    setWizardEditingProd(p);
+    setWizardOpen(true);
   };
 
   const handleSaveCategory = async (e: React.FormEvent) => {
@@ -370,6 +291,12 @@ export function AdminPricingCatalogHppPanels({
 
   if (mode === 'pricing_master') {
     const filtered = data.products.filter((p) => {
+      if (categoryFilter !== 'all' && p.categoryId !== categoryFilter) {
+        return false;
+      }
+      if (statusFilter !== 'all' && p.status !== statusFilter) {
+        return false;
+      }
       const q = search.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -380,296 +307,254 @@ export function AdminPricingCatalogHppPanels({
       );
     });
 
+    const statusBadge = (status: string) => {
+      if (status === 'active') {
+        return { text: 'Aktif', cls: 'bg-[#EAF6E5] text-[#174B3D] border-[#B9DBA0]' };
+      }
+      if (status === 'draft') {
+        return { text: 'Draf', cls: 'bg-[#FEF7E0] text-[#9A5B00] border-[#F6D58E]' };
+      }
+      if (status === 'archived') {
+        return { text: 'Arsip', cls: 'bg-[#FCEEEF] text-[#9F303F] border-[#F4CCD1]' };
+      }
+      return { text: 'Nonaktif', cls: 'bg-[#F1F3F2] text-[#68716B] border-[#E7EBE8]' };
+    };
+
     return (
       <div className="space-y-4">
-        <div className="flex flex-col gap-3 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <input
-            type="search"
-            aria-label="Cari produk berdasarkan nama, SKU, atau barcode"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari nama produk, SKU, barcode, atau kategori..."
-            className="min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs sm:max-w-sm"
-          />
-          {canCreate ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              className="whitespace-nowrap shrink-0"
-              onClick={() => {
-                if (showNewProdForm && !editingProd) {
-                  setShowNewProdForm(false);
-                } else {
-                  resetProdForm();
-                  setShowNewProdForm(true);
-                }
-              }}
-            >
-              <PackagePlus className="h-4 w-4" aria-hidden="true" />
-              <span>{showNewProdForm && !editingProd ? 'Tutup Form' : 'Tambah Produk Master'}</span>
-            </Button>
-          ) : null}
+        {/* Toolbar: Search, Filters & Single Add Product CTA */}
+        <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3 shadow-[0_2px_10px_rgba(23,75,61,0.04)]">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative flex-1 sm:max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]" />
+              <input
+                type="search"
+                aria-label="Cari produk berdasarkan nama, SKU, atau barcode"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama produk, SKU, atau barcode..."
+                className="min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] pl-9 pr-3 text-sm text-[#171A18] focus:border-[#174B3D] focus:bg-[#FFFFFF] focus:outline-none"
+              />
+            </div>
+
+            {canCreate ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                className="min-h-[44px] whitespace-nowrap shrink-0"
+                onClick={openCreateWizard}
+              >
+                <PackagePlus className="h-4 w-4" aria-hidden="true" />
+                <span>Tambah Produk Baru</span>
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+              <select
+                aria-label="Filter kategori produk"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-medium text-[#171A18]"
+              >
+                <option value="all">Semua Kategori</option>
+                {data.categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter status produk"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-medium text-[#171A18]"
+              >
+                <option value="all">Semua Status</option>
+                <option value="active">Aktif</option>
+                <option value="draft">Draf</option>
+                <option value="inactive">Nonaktif</option>
+                <option value="archived">Arsip</option>
+              </select>
+            </div>
+
+            <p className="text-xs font-medium text-[#68716B] tabular-nums">
+              Menampilkan <strong className="text-[#171A18]">{filtered.length}</strong> dari{' '}
+              <strong className="text-[#171A18]">{data.products.length}</strong> produk
+            </p>
+          </div>
         </div>
 
-        {showNewProdForm ? (
-          <form
-            onSubmit={handleSaveProduct}
-            className="rounded-[16px] border border-[#B9DBA0] bg-[#F8FAF8] p-5 space-y-4 text-xs"
-          >
-            <div className="flex items-center justify-between border-b border-[#E7EBE8] pb-3">
-              <h3 className="font-display text-base font-bold text-[#171A18]">
-                {editingProd ? `Edit Master Produk: ${editingProd.name}` : 'Tambah Master Produk Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowNewProdForm(false);
-                  resetProdForm();
-                }}
-                className="text-xs font-semibold text-[#68716B] hover:text-[#171A18] cursor-pointer"
-              >
-                Batal
-              </button>
+        {/* Mobile-First Product Cards Grid */}
+        {filtered.length === 0 ? (
+          <div className="rounded-[18px] border border-dashed border-[#DCE8D0] bg-[#FFFFFF] p-8 text-center space-y-3">
+            <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-[#EAF6E5] text-[#174B3D]">
+              <Package className="h-6 w-6" aria-hidden="true" />
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <label htmlFor="mp-name" className="block font-semibold text-[#171A18]">
-                  Nama Produk *
-                </label>
-                <input
-                  id="mp-name"
-                  required
-                  value={prodName}
-                  onChange={(e) => setProdName(e.target.value)}
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
-                />
-              </div>
-              <div>
-                <label htmlFor="mp-sku" className="block font-semibold text-[#171A18]">
-                  Kode SKU
-                </label>
-                <input
-                  id="mp-sku"
-                  value={prodSku}
-                  onChange={(e) => setProdSku(e.target.value.toUpperCase())}
-                  placeholder="DGO-HERBAL-250"
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono"
-                />
-              </div>
-              <div>
-                <label htmlFor="mp-barcode" className="block font-semibold text-[#171A18]">
-                  Barcode (EAN / QR)
-                </label>
-                <input
-                  id="mp-barcode"
-                  value={prodBarcode}
-                  onChange={(e) => setProdBarcode(e.target.value)}
-                  placeholder="8991234567890"
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono"
-                />
-              </div>
-              <div>
-                <label htmlFor="mp-cat" className="block font-semibold text-[#171A18]">
-                  Kategori Produk
-                </label>
-                <select
-                  id="mp-cat"
-                  value={prodCatId}
-                  onChange={(e) => setProdCatId(e.target.value)}
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
+            <div>
+              <p className="font-display text-base font-bold text-[#171A18]">
+                Tidak ada produk yang sesuai filter
+              </p>
+              <p className="mt-1 text-xs text-[#68716B]">
+                Coba ubah kata kunci pencarian atau tambahkan produk baru ke satu katalog resmi DGOINKS.
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {(search || categoryFilter !== 'all' || statusFilter !== 'all') ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearch('');
+                    setCategoryFilter('all');
+                    setStatusFilter('all');
+                  }}
                 >
-                  <option value="">-- Pilih Kategori --</option>
-                  {data.categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="mp-unit" className="block font-semibold text-[#171A18]">
-                  Satuan & Isi Kemasan
-                </label>
-                <div className="mt-1 grid grid-cols-2 gap-2">
-                  <input
-                    id="mp-unit"
-                    value={prodUnit}
-                    onChange={(e) => setProdUnit(e.target.value)}
-                    placeholder="Botol"
-                    className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
-                  />
-                  <input
-                    aria-label="Isi atau ukuran kemasan"
-                    value={prodWeight}
-                    onChange={(e) => setProdWeight(e.target.value)}
-                    placeholder="250 ml"
-                    className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5"
-                  />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="mp-start" className="block font-semibold text-[#171A18]">
-                  Tanggal Mulai Dijual
-                </label>
-                <input
-                  id="mp-start"
-                  type="date"
-                  value={prodSalesStart}
-                  onChange={(e) => setProdSalesStart(e.target.value)}
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
-                />
-              </div>
-              <div>
-                <label htmlFor="mp-shelf" className="block font-semibold text-[#171A18]">
-                  Umur Simpan / Shelf Life
-                </label>
-                <input
-                  id="mp-shelf"
-                  value={prodShelfLife}
-                  onChange={(e) => setProdShelfLife(e.target.value)}
-                  placeholder="12 bulan tersegel"
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
-                />
-              </div>
-              <div>
-                <label htmlFor="mp-storage" className="block font-semibold text-[#171A18]">
-                  Informasi Penyimpanan
-                </label>
-                <input
-                  id="mp-storage"
-                  value={prodStorage}
-                  onChange={(e) => setProdStorage(e.target.value)}
-                  placeholder="Simpan di tempat sejuk & kering"
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
-                />
-              </div>
-              <div>
-                <label htmlFor="mp-status" className="block font-semibold text-[#171A18]">
-                  Status Master
-                </label>
-                <select
-                  id="mp-status"
-                  value={prodStatus}
-                  onChange={(e) => setProdStatus(e.target.value)}
-                  className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3"
-                >
-                  <option value="draft">Draft</option>
-                  <option value="active">Aktif</option>
-                  <option value="inactive">Nonaktif</option>
-                  <option value="archived">Arsip</option>
-                </select>
-              </div>
-              {editingProd ? (
-                <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-4 rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] p-3">
-                  <label className="flex items-center gap-2 font-semibold text-[#171A18] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={prodAffEligible}
-                      onChange={(e) => setProdAffEligible(e.target.checked)}
-                      className="h-4 w-4 accent-[#174B3D]"
-                    />
-                    <span>Aktifkan Komisi Affiliate (memerlukan HPP & Harga Jual terisi)</span>
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <label htmlFor="mp-comm" className="text-[#68716B]">
-                      Override Rate (bps, kosongkan = default {data.policy.defaultAffiliateCommissionBps} bps):
-                    </label>
-                    <input
-                      id="mp-comm"
-                      type="number"
-                      value={prodCommBps}
-                      onChange={(e) => setProdCommBps(e.target.value)}
-                      placeholder="500"
-                      className="min-h-[36px] w-24 rounded-[8px] border border-[#E7EBE8] px-2 font-mono"
-                    />
-                  </div>
-                </div>
+                  Atur Ulang Filter
+                </Button>
+              ) : null}
+              {canCreate ? (
+                <Button type="button" variant="primary" size="sm" onClick={openCreateWizard}>
+                  Tambah Produk Baru
+                </Button>
               ) : null}
             </div>
-            <div className="flex justify-end gap-2">
-              <Button type="submit" variant="primary" size="sm" disabled={savingProd}>
-                <Save className="h-4 w-4" aria-hidden="true" />
-                <span>{savingProd ? 'Menyimpan...' : editingProd ? 'Simpan Perubahan' : 'Buat Master Produk'}</span>
-              </Button>
-            </div>
-          </form>
-        ) : null}
-
-        <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
-              <tr>
-                <th className="px-3.5 py-2.5 font-semibold">SKU / Barcode</th>
-                <th className="px-3.5 py-2.5 font-semibold">Produk & Kemasan</th>
-                <th className="px-3.5 py-2.5 font-semibold">Status HPP</th>
-                <th className="px-3.5 py-2.5 text-right font-semibold">Harga Hub</th>
-                <th className="px-3.5 py-2.5 text-right font-semibold">Harga Jual Resmi</th>
-                <th className="px-3.5 py-2.5 font-semibold">Status & Affiliate</th>
-                <th className="px-3.5 py-2.5 text-right font-semibold">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E7EBE8] tabular-nums">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-[#68716B]">
-                    Tidak ada produk master yang sesuai filter.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((p) => (
-                  <tr key={p.id} className="hover:bg-[#F8FAF8]">
-                    <td className="px-3.5 py-2.5 font-mono">
-                      <p className="font-bold text-[#171A18]">{p.sku || '-'}</p>
-                      <p className="text-[11px] text-[#68716B]">{p.barcode || 'Tanpa barcode'}</p>
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <p className="font-semibold text-[#171A18]">{p.name}</p>
-                      <p className="text-[11px] text-[#68716B]">
-                        {[p.categoryName || 'Umum', p.unitLabel, p.weightVolumeLabel].filter(Boolean).join(' · ')}
-                      </p>
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      {p.hppStatus === 'BELUM DIISI' ? (
-                        <span className="font-bold text-[#9F303F]">BELUM DIISI</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {filtered.map((p) => {
+              const badge = statusBadge(p.status);
+              return (
+                <article
+                  key={p.id}
+                  data-testid={`product-card-${p.id}`}
+                  className="flex flex-col justify-between rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 shadow-[0_2px_10px_rgba(23,75,61,0.04)] space-y-3.5"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="h-16 w-16 shrink-0 rounded-[14px] border border-[#E7EBE8] bg-[#EAF6E5] overflow-hidden flex items-center justify-center">
+                      {p.imageUrl ? (
+                        <img
+                          src={p.imageUrl}
+                          alt={p.name}
+                          className="h-full w-full object-cover"
+                        />
                       ) : (
-                        <span className="font-mono font-semibold text-[#174B3D]">
-                          {formatRp(p.hppUnitAmount)}
-                        </span>
+                        <Package className="h-7 w-7 text-[#174B3D]/65" aria-hidden="true" />
                       )}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right font-mono font-semibold text-[#171A18]">
-                      {formatRp(p.hubPrice)}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right font-mono font-bold text-[#174B3D]">
-                      {formatRp(p.retailPrice)}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-[11px] text-[#68716B]">
-                      <span className="font-semibold text-[#171A18]">{p.status.toUpperCase()}</span>
-                      <span aria-hidden="true"> · </span>
-                      <span>
-                        {p.affiliateEligible
-                          ? `Affiliate ${(Number(p.commissionRateBps ?? data.policy.defaultAffiliateCommissionBps) / 100).toFixed(1)}%`
-                          : 'Affiliate Nonaktif'}
-                      </span>
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right">
-                      {canUpdate ? (
-                        <button
-                          type="button"
-                          onClick={() => loadProductToEditor(p)}
-                          className="rounded-[8px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5 py-1.5 font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}
                         >
-                          Edit
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                          {badge.text}
+                        </span>
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                            p.hppStatus === 'SET'
+                              ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                              : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                          }`}
+                        >
+                          {p.hppStatus === 'SET' ? 'HPP Terisi' : 'HPP Kosong'}
+                        </span>
+                      </div>
+
+                      <h3 className="font-display text-sm font-bold text-[#171A18] line-clamp-2 leading-snug">
+                        {p.name}
+                      </h3>
+
+                      <p className="text-[11px] text-[#68716B] truncate">
+                        <span className="font-mono font-semibold text-[#171A18]">
+                          {p.sku || 'Tanpa SKU'}
+                        </span>
+                        {' · '}
+                        {p.categoryName || 'Umum'}
+                        {p.weightVolumeLabel ? ` · ${p.weightVolumeLabel}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Key Metrics Grid */}
+                  <div className="grid grid-cols-3 gap-2 rounded-[12px] bg-[#F8FAF8] border border-[#E7EBE8] p-2.5 text-[11px] tabular-nums">
+                    <div>
+                      <p className="text-[#68716B]">Harga Jual</p>
+                      <p className="mt-0.5 font-mono font-bold text-[#174B3D] truncate">
+                        {p.retailPrice != null ? formatRp(p.retailPrice) : 'Belum diisi'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[#68716B]">Harga Hub</p>
+                      <p className="mt-0.5 font-mono font-semibold text-[#171A18] truncate">
+                        {p.hubPrice != null ? formatRp(p.hubPrice) : 'Belum diisi'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[#68716B]">Stok Pusat</p>
+                      <p className="mt-0.5 font-mono font-bold text-[#171A18] truncate">
+                        {p.availableStock ?? 0} {p.unitLabel || 'unit'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Touch Actions */}
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setDetailProd(p)}
+                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-semibold text-[#171A18] hover:bg-[#EAF6E5] cursor-pointer"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-[#174B3D]" aria-hidden="true" />
+                      <span>Lihat</span>
+                    </button>
+
+                    {canUpdate ? (
+                      <button
+                        type="button"
+                        onClick={() => openEditWizard(p)}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[12px] border border-[#174B3D] bg-[#EAF6E5] px-3 text-xs font-bold text-[#174B3D] hover:bg-[#DCF0D4] cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex min-h-[42px] items-center justify-center rounded-[12px] border border-[#E7EBE8] bg-[#F1F3F2] px-3 text-[11px] font-medium text-[#68716B]">
+                        Hanya Baca
+                      </span>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        <ProductDetailSheet
+          product={detailProd}
+          canEdit={canUpdate}
+          onClose={() => setDetailProd(null)}
+          onEdit={(prod) => openEditWizard(prod)}
+        />
+
+        <ProductWizardModal
+          open={wizardOpen}
+          editingProduct={wizardEditingProd}
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          onClose={() => {
+            setWizardOpen(false);
+            setWizardEditingProd(null);
+          }}
+          onSaved={async (msg) => {
+            onFeedback('success', msg);
+            await onRefresh();
+          }}
+        />
       </div>
     );
   }

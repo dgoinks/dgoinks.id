@@ -10428,7 +10428,8 @@ function registerEnterpriseAdminRoutes(app) {
           unreadNotifRows,
           allOrders,
           allPayments,
-          allOrderItems
+          allOrderItems,
+          pendingPricingRows
         ] = await Promise.all([
           db.select({
             id: users.id,
@@ -10487,7 +10488,13 @@ function registerEnterpriseAdminRoutes(app) {
             productNameSnapshot: orderItems.productNameSnapshot,
             quantity: orderItems.quantity,
             lineTotalAmount: orderItems.lineTotalAmount
-          }).from(orderItems)
+          }).from(orderItems),
+          db.select({ total: sql3`COUNT(*)` }).from(pricingChangeProposals).where(
+            inArray6(pricingChangeProposals.status, [
+              "PENDING_FINANCE_REVIEW",
+              "PENDING_SUPER_ADMIN_APPROVAL"
+            ])
+          )
         ]);
         const ordersInWindow = allOrders.filter(
           (o) => o.createdAt >= windowBounds.startIso && o.createdAt <= windowBounds.endIso
@@ -10538,6 +10545,18 @@ function registerEnterpriseAdminRoutes(app) {
             o.orderStatus
           )
         ).length;
+        const WIB_OFFSET_MS = 7 * 60 * 60 * 1e3;
+        const nowWib = new Date(Date.now() + WIB_OFFSET_MS);
+        const todayWibKey = nowWib.toISOString().slice(0, 10);
+        const yesterdayWibKey = new Date(nowWib.getTime() - 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
+        const toWibDay = (iso) => {
+          const ms = Date.parse(iso);
+          return Number.isFinite(ms) ? new Date(ms + WIB_OFFSET_MS).toISOString().slice(0, 10) : iso.slice(0, 10);
+        };
+        const todayOrdersCount = allOrders.filter((o) => toWibDay(o.createdAt) === todayWibKey).length;
+        const yesterdayOrdersCount = allOrders.filter((o) => toWibDay(o.createdAt) === yesterdayWibKey).length;
+        const openPartnerApplicationsCount = Number(openAppRows[0]?.total ?? 0);
+        const pendingPricingApprovalsCount = Number(pendingPricingRows[0]?.total ?? 0);
         return res.json({
           ok: true,
           window: windowBounds,
@@ -10553,9 +10572,13 @@ function registerEnterpriseAdminRoutes(app) {
             totalProducts: productRows.length,
             activeProducts: productRows.filter((p) => p.status === "active").length,
             totalOrders: allOrders.length,
+            todayOrdersCount,
+            yesterdayOrdersCount,
             pendingOrders: pendingOrdersCount,
             warehousesCount: warehouseRows.filter((w) => w.status === "active").length,
-            openPartnerApplications: Number(openAppRows[0]?.total ?? 0),
+            openPartnerApplications: openPartnerApplicationsCount,
+            pendingPricingApprovalsCount,
+            totalPendingApprovalsCount: openPartnerApplicationsCount + pendingPricingApprovalsCount,
             lowStockCount: lowStockRows.length,
             unreadNotifications: Number(unreadNotifRows[0]?.total ?? 0)
           },
@@ -10645,7 +10668,7 @@ function registerEnterpriseAdminRoutes(app) {
               id: pr.id,
               title: pr.name,
               subtitle: `SKU: ${pr.sku ?? "\u2014"} \xB7 ${pr.status}`,
-              targetSection: "products"
+              targetSection: canView("pricing_management") ? "pricing_master" : "products"
             });
           }
           if (results.length >= 25) break;
@@ -46519,12 +46542,54 @@ init_schema();
 init_centralPricing();
 init_commissionWallet();
 init_operations();
+import crypto30 from "node:crypto";
+import { and as and21, asc as asc13, desc as desc22, eq as eq24, inArray as inArray21, ne as ne3 } from "drizzle-orm";
+
+// src/shared/productWizard.ts
+init_centralPricing();
+init_operations();
+function slugifyIndonesianProductName(raw) {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 80);
+}
+function detectProductDuplicates(params) {
+  const cleanName = params.name.trim().toLowerCase().replace(/\s+/g, " ");
+  const cleanSku = params.sku.trim().toUpperCase();
+  const cleanSlug = slugifyIndonesianProductName(params.slug?.trim() || params.name);
+  const cleanBarcode = (params.barcode ?? "").trim();
+  const others = params.existingProducts.filter((p) => p.id !== params.editingProductId);
+  const messages = [];
+  const skuMatch = cleanSku ? others.find((p) => String(p.sku ?? "").trim().toUpperCase() === cleanSku) : void 0;
+  const slugMatch = cleanSlug ? others.find((p) => String(p.slug ?? "").trim().toLowerCase() === cleanSlug) : void 0;
+  const nameMatch = cleanName.length >= 3 ? others.find((p) => p.name.trim().toLowerCase().replace(/\s+/g, " ") === cleanName) : void 0;
+  const barcodeMatch = cleanBarcode.length >= 4 ? others.find((p) => String(p.barcode ?? "").trim() === cleanBarcode) : void 0;
+  if (skuMatch) {
+    messages.push(`Kode SKU "${cleanSku}" sudah dipakai oleh produk "${skuMatch.name}".`);
+  }
+  if (slugMatch) {
+    messages.push(`Alamat tautan (slug) "${cleanSlug}" sudah dipakai oleh "${slugMatch.name}".`);
+  }
+  if (nameMatch) {
+    messages.push(`Nama produk "${nameMatch.name}" sudah terdaftar di katalog. Pastikan bukan data ganda.`);
+  }
+  if (barcodeMatch) {
+    messages.push(`Barcode "${cleanBarcode}" juga tercatat pada "${barcodeMatch.name}".`);
+  }
+  return {
+    hasBlockingDuplicate: Boolean(skuMatch || slugMatch),
+    skuDuplicate: Boolean(skuMatch),
+    slugDuplicate: Boolean(slugMatch),
+    nameDuplicateWarning: Boolean(nameMatch),
+    barcodeDuplicateWarning: Boolean(barcodeMatch),
+    messages
+  };
+}
+
+// src/server/centralPricingRoutes.ts
 init_auth();
 init_centralPricingHelpers();
 init_enterpriseAdminRoutes();
+init_enterpriseNotifications();
 init_stage2Routes();
-import crypto30 from "node:crypto";
-import { and as and21, asc as asc13, desc as desc22, eq as eq24, inArray as inArray21, ne as ne3 } from "drizzle-orm";
 function requireSuperAdminOnly(req, res, next) {
   const user = req.authUser;
   if (!user) {
@@ -46755,7 +46820,11 @@ function registerCentralPricingRoutes(app) {
         bundleItems,
         proposals,
         logs,
-        userRows
+        userRows,
+        imgRows,
+        balRows,
+        whRows,
+        stockFallbackRows
       ] = await Promise.all([
         db.select().from(productCategories).orderBy(asc13(productCategories.sortOrder), asc13(productCategories.name)),
         db.select().from(products).orderBy(desc22(products.createdAt), asc13(products.name)),
@@ -46768,10 +46837,15 @@ function registerCentralPricingRoutes(app) {
         db.select().from(pricingBundleItems),
         db.select().from(pricingChangeProposals).orderBy(desc22(pricingChangeProposals.createdAt)),
         db.select().from(pricingChangeLogs).orderBy(desc22(pricingChangeLogs.createdAt)).limit(200),
-        db.select({ id: users.id, email: users.email, fullName: users.fullName }).from(users)
+        db.select({ id: users.id, email: users.email, fullName: users.fullName }).from(users),
+        db.select().from(productImages).orderBy(desc22(productImages.isPrimary), asc13(productImages.sortOrder)),
+        db.select().from(inventoryBalances),
+        db.select().from(warehouses).orderBy(asc13(warehouses.warehouseType), asc13(warehouses.name)),
+        db.select().from(inventoryStocks)
       ]);
       const catMap = new Map(cats.map((c) => [c.id, c]));
       const userMap = new Map(userRows.map((u) => [u.id, u]));
+      const whMap = new Map(whRows.map((w) => [w.id, w]));
       const allCandidates = [
         ...schedPrices.map((s) => ({
           id: s.id,
@@ -46850,8 +46924,16 @@ function registerCentralPricingRoutes(app) {
           minCentralContributionAmount: policy.minCentralContributionAmount,
           affiliateCalculationRule: policy.promoAffiliateCalculationRule
         });
+        const prodImages = imgRows.filter((im) => im.productId === p.id);
+        const primaryImage = prodImages.find((im) => im.isPrimary)?.imageUrl ?? prodImages[0]?.imageUrl ?? p.imageUrl ?? null;
+        const prodBalances = balRows.filter((b) => b.productId === p.id);
+        const totalAvailBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityAvailable ?? 0), 0);
+        const totalReservedBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityReserved ?? 0), 0);
+        const totalIncomingBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityIncoming ?? 0), 0);
+        const fallbackAvail = stockFallbackRows.filter((s) => s.productId === p.id).reduce((sum, s) => sum + Number(s.quantityAvailable ?? 0), 0);
         return {
           ...p,
+          imageUrl: primaryImage,
           isFeatured: Boolean(p.isFeatured),
           affiliateEligible: Boolean(p.affiliateEligible),
           categoryName: p.categoryId ? catMap.get(p.categoryId)?.name ?? null : null,
@@ -46865,6 +46947,18 @@ function registerCentralPricingRoutes(app) {
           hubPrice,
           variants: vars.filter((v) => v.productId === p.id),
           schedules: schedPrices.filter((s) => s.productId === p.id),
+          images: prodImages,
+          availableStock: prodBalances.length > 0 ? totalAvailBal : fallbackAvail,
+          reservedStock: totalReservedBal,
+          incomingStock: totalIncomingBal,
+          stockByWarehouse: prodBalances.map((b) => ({
+            warehouseId: b.warehouseId,
+            warehouseName: whMap.get(b.warehouseId)?.name ?? b.warehouseId,
+            warehouseType: whMap.get(b.warehouseId)?.warehouseType ?? "main",
+            quantityAvailable: Number(b.quantityAvailable ?? 0),
+            quantityReserved: Number(b.quantityReserved ?? 0),
+            reorderThreshold: Number(b.reorderThreshold ?? 10)
+          })),
           simulation
         };
       });
@@ -46890,6 +46984,7 @@ function registerCentralPricingRoutes(app) {
         ok: true,
         policy,
         categories: cats,
+        warehouses: whRows.filter((w) => w.status === "active"),
         products: enrichedProducts,
         marginSummary,
         promotions: promos,
@@ -47075,6 +47170,489 @@ function registerCentralPricingRoutes(app) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : "Gagal memperbarui Master Produk."
+        });
+      }
+    }
+  );
+  app.get("/api/admin/pricing/check-duplicate", canViewPricing, async (req, res) => {
+    const db = getDb();
+    const name = String(req.query.name ?? "").trim();
+    const sku = String(req.query.sku ?? "").trim();
+    const slug = String(req.query.slug ?? "").trim();
+    const barcode = String(req.query.barcode ?? "").trim();
+    const excludeProductId = String(req.query.excludeProductId ?? "").trim() || null;
+    try {
+      const existingProducts = await db.select({
+        id: products.id,
+        name: products.name,
+        sku: products.sku,
+        slug: products.slug,
+        barcode: products.barcode
+      }).from(products);
+      const dup = detectProductDuplicates({
+        name,
+        sku,
+        slug,
+        barcode,
+        editingProductId: excludeProductId,
+        existingProducts
+      });
+      return res.json({ ok: true, ...dup });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memeriksa duplikasi produk."
+      });
+    }
+  });
+  app.post(
+    "/api/admin/pricing/wizard-save",
+    requireSameOriginForCookieMutation,
+    canCreatePricing,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const rolesSet = /* @__PURE__ */ new Set([actor.roleCode, ...actor.secondaryRoles ?? []]);
+      const isSuperAdmin = rolesSet.has("super_admin");
+      const policy = await getCentralPricingPolicy(db);
+      const editingProductId = String(req.body?.editingProductId ?? "").trim() || null;
+      const modeRaw = String(req.body?.mode ?? "draft").trim();
+      const mode = modeRaw === "publish" || modeRaw === "submit_approval" ? modeRaw : "draft";
+      if (mode === "publish" && !isSuperAdmin) {
+        return res.status(403).json({
+          ok: false,
+          message: "Hanya Super Admin PT AINK JAYA SEJAHTERA yang dapat menerbitkan produk & harga secara langsung."
+        });
+      }
+      const name = String(req.body?.name ?? "").trim();
+      const rawSlug = String(req.body?.slug ?? "").trim() || slugifyIndonesianProductName(name);
+      const slug = normalizeSlug(rawSlug || name);
+      if (name.length < 2 || !slug) {
+        return res.status(400).json({ ok: false, message: "Nama produk (min. 2 karakter) dan slug valid wajib diisi." });
+      }
+      const rawSku = String(req.body?.sku ?? "").trim();
+      let cleanSku = null;
+      if (rawSku) {
+        const chk = validateSkuCode(rawSku);
+        if (!chk.valid) {
+          return res.status(400).json({ ok: false, message: "Format SKU tidak valid (gunakan huruf besar, angka, atau tanda hubung)." });
+        }
+        cleanSku = chk.normalized;
+      }
+      const barcode = String(req.body?.barcode ?? "").trim() || null;
+      try {
+        const allProducts = await db.select({
+          id: products.id,
+          name: products.name,
+          sku: products.sku,
+          slug: products.slug,
+          barcode: products.barcode
+        }).from(products);
+        const dup = detectProductDuplicates({
+          name,
+          sku: cleanSku ?? "",
+          slug,
+          barcode: barcode ?? "",
+          editingProductId,
+          existingProducts: allProducts
+        });
+        if (dup.hasBlockingDuplicate) {
+          return res.status(409).json({
+            ok: false,
+            message: dup.messages[0] ?? "Kode SKU atau slug produk sudah terdaftar."
+          });
+        }
+        if (cleanSku && await isSkuUsedElsewhere(db, cleanSku, editingProductId ?? void 0)) {
+          return res.status(409).json({
+            ok: false,
+            message: `Kode SKU "${cleanSku}" sudah digunakan produk atau varian lain.`
+          });
+        }
+        const existingRows = editingProductId ? await db.select().from(products).where(eq24(products.id, editingProductId)).limit(1) : [];
+        if (editingProductId && existingRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Produk yang akan diperbarui tidak ditemukan." });
+        }
+        const existingProd = existingRows[0] ?? null;
+        const hasHppInput = Boolean(req.body?.hpp && typeof req.body.hpp === "object" && req.body.hpp.enabled);
+        let hppCalc = null;
+        if (hasHppInput) {
+          const h = req.body.hpp;
+          hppCalc = calculateProductHppFromBreakdown({
+            rawMaterialMainCost: Number(h.rawMaterialMainCost ?? 0),
+            rawMaterialAuxCost: Number(h.rawMaterialAuxCost ?? 0),
+            packagingPrimaryCost: Number(h.packagingPrimaryCost ?? 0),
+            packagingSecondaryLabelCost: Number(h.packagingSecondaryLabelCost ?? 0),
+            directLaborCost: Number(h.directLaborCost ?? 0),
+            productionUtilitiesCost: Number(h.productionUtilitiesCost ?? 0),
+            equipmentDepreciationCost: Number(h.equipmentDepreciationCost ?? 0),
+            qualityControlCost: Number(h.qualityControlCost ?? 0),
+            productionWasteCost: Number(h.productionWasteCost ?? 0),
+            otherProductionCost: Number(h.otherProductionCost ?? 0),
+            batchOutputUnits: Number(h.batchOutputUnits ?? 0),
+            sellableUnits: Number(h.sellableUnits ?? 0),
+            companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
+            hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
+            taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0)
+          });
+          if (!hppCalc.valid) {
+            return res.status(400).json({ ok: false, message: hppCalc.error ?? "Perhitungan HPP belum valid." });
+          }
+        }
+        const effectiveHppAmount = mode === "publish" && hppCalc?.valid ? hppCalc.unitHppAmount : existingProd?.verifiedHppAmount ?? (hppCalc?.valid ? hppCalc.unitHppAmount : null);
+        const pricingObj = req.body?.pricing && typeof req.body.pricing === "object" ? req.body.pricing : {};
+        const parseOptPrice = (val) => {
+          if (val == null || String(val).trim() === "") return null;
+          const n = Math.round(Number(val));
+          return Number.isFinite(n) && n > 0 ? n : -1;
+        };
+        const retailAmount = parseOptPrice(pricingObj.retailPrice);
+        const memberAmount = parseOptPrice(pricingObj.memberPrice);
+        const resellerAmount = parseOptPrice(pricingObj.resellerPrice);
+        const hubAmount = parseOptPrice(pricingObj.hubPrice);
+        for (const [label, v] of [
+          ["Harga Jual Resmi", retailAmount],
+          ["Harga Member", memberAmount],
+          ["Harga Reseller", resellerAmount],
+          ["Harga Pengadaan Hub", hubAmount]
+        ]) {
+          if (v === -1) {
+            return res.status(400).json({ ok: false, message: `${label} harus berupa angka lebih dari Rp 0.` });
+          }
+        }
+        if (mode === "publish") {
+          if (!effectiveHppAmount || effectiveHppAmount <= 0) {
+            return res.status(400).json({
+              ok: false,
+              message: "Produk tidak dapat diterbitkan sebelum HPP produksi per unit diisi dengan lengkap."
+            });
+          }
+          if (!retailAmount || !hubAmount) {
+            return res.status(400).json({
+              ok: false,
+              message: "Harga Jual Resmi dan Harga Pengadaan DGOINKS HUB wajib diisi sebelum diterbitkan."
+            });
+          }
+          const sim = simulateCentralPricing({
+            hppUnitAmount: effectiveHppAmount,
+            retailPriceAmount: retailAmount,
+            hubPriceAmount: hubAmount,
+            companyOpsCostPerUnit: Number(req.body?.hpp?.companyOpsCostPerUnit ?? 0),
+            hubDistributionCostPerUnit: Number(req.body?.hpp?.hubDistributionCostPerUnit ?? 0),
+            taxAndTransactionFeePerUnit: Number(req.body?.hpp?.taxAndTransactionFeePerUnit ?? 0),
+            hubMarginTargetBps: policy.defaultHubMarginTargetBps,
+            affiliateCommissionBps: pricingObj.commissionRateBps ? Number(pricingObj.commissionRateBps) : policy.defaultAffiliateCommissionBps,
+            roundingMode: policy.roundingMode,
+            minCentralContributionAmount: policy.minCentralContributionAmount,
+            affiliateCalculationRule: policy.promoAffiliateCalculationRule
+          });
+          const blockingWarning = sim.warnings.find((w) => w.severity === "critical");
+          if (blockingWarning) {
+            return res.status(400).json({ ok: false, message: blockingWarning.message });
+          }
+        }
+        const requestedStatus = String(req.body?.status ?? "draft").trim();
+        const finalStatus = mode === "publish" ? "active" : mode === "submit_approval" ? existingProd?.status === "active" ? "active" : "draft" : PRODUCT_STATUSES.includes(requestedStatus) ? requestedStatus === "active" && !isSuperAdmin && (!effectiveHppAmount || !retailAmount) ? "draft" : requestedStatus : "draft";
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const productId = editingProductId ?? crypto30.randomUUID();
+        const primaryImageUrl = String(req.body?.imageUrl ?? "").trim() || null;
+        const rawGallery = Array.isArray(req.body?.galleryUrls) ? req.body.galleryUrls.map((u) => String(u ?? "").trim()).filter(Boolean) : [];
+        const uniqueImages = Array.from(
+          new Set([primaryImageUrl, ...rawGallery].filter((u) => Boolean(u)))
+        );
+        const affiliateEligibleRequested = Boolean(pricingObj.affiliateEligible);
+        const commBpsRaw = pricingObj.commissionRateBps;
+        const commissionRateBps = commBpsRaw != null && String(commBpsRaw).trim() !== "" ? Math.round(Number(commBpsRaw)) : null;
+        let affiliateEligible = false;
+        let commissionEligibilityStatus = existingProd?.commissionEligibilityStatus ?? "not_configured";
+        if (affiliateEligibleRequested && effectiveHppAmount && retailAmount) {
+          const affCheck = validateProductAffiliateEligibility({
+            priceAmount: retailAmount,
+            verifiedHppAmount: effectiveHppAmount,
+            affiliateEligible: true,
+            commissionRateBps,
+            defaultRateBps: policy.defaultAffiliateCommissionBps
+          });
+          if (affCheck.valid) {
+            affiliateEligible = true;
+            commissionEligibilityStatus = affCheck.eligibilityStatus;
+          }
+        }
+        if (existingProd) {
+          await db.update(products).set({
+            categoryId: String(req.body?.categoryId ?? "").trim() || null,
+            slug,
+            sku: cleanSku,
+            barcode,
+            name,
+            shortDescription: String(req.body?.shortDescription ?? "").trim() || null,
+            description: String(req.body?.description ?? "").trim() || null,
+            naturalIngredients: String(req.body?.naturalIngredients ?? "").trim() || null,
+            nutritionInfo: String(req.body?.nutritionInfo ?? "").trim() || null,
+            verifiedBenefits: String(req.body?.verifiedBenefits ?? "").trim() || null,
+            intendedUse: String(req.body?.intendedUse ?? "").trim() || null,
+            packagingInfo: String(req.body?.packagingInfo ?? "").trim() || null,
+            storageInstructions: String(req.body?.storageInstructions ?? "").trim() || null,
+            originInfo: String(req.body?.originInfo ?? "").trim() || null,
+            halalReference: String(req.body?.halalReference ?? "").trim() || null,
+            unitLabel: String(req.body?.unitLabel ?? "").trim() || null,
+            weightVolumeLabel: String(req.body?.weightVolumeLabel ?? "").trim() || null,
+            salesStartDate: String(req.body?.salesStartDate ?? "").trim() || null,
+            shelfLifeInfo: String(req.body?.shelfLifeInfo ?? "").trim() || null,
+            imageUrl: primaryImageUrl ?? uniqueImages[0] ?? null,
+            galleryImagesJson: uniqueImages.length > 0 ? JSON.stringify(uniqueImages) : null,
+            isFeatured: Boolean(req.body?.isFeatured),
+            status: finalStatus,
+            affiliateEligible,
+            commissionRateBps,
+            commissionEligibilityStatus,
+            archivedAt: finalStatus === "archived" ? nowIso : null,
+            updatedAt: nowIso
+          }).where(eq24(products.id, productId));
+        } else {
+          await db.insert(products).values({
+            id: productId,
+            categoryId: String(req.body?.categoryId ?? "").trim() || null,
+            slug,
+            sku: cleanSku,
+            barcode,
+            name,
+            shortDescription: String(req.body?.shortDescription ?? "").trim() || null,
+            description: String(req.body?.description ?? "").trim() || null,
+            naturalIngredients: String(req.body?.naturalIngredients ?? "").trim() || null,
+            nutritionInfo: String(req.body?.nutritionInfo ?? "").trim() || null,
+            verifiedBenefits: String(req.body?.verifiedBenefits ?? "").trim() || null,
+            intendedUse: String(req.body?.intendedUse ?? "").trim() || null,
+            packagingInfo: String(req.body?.packagingInfo ?? "").trim() || null,
+            storageInstructions: String(req.body?.storageInstructions ?? "").trim() || null,
+            originInfo: String(req.body?.originInfo ?? "").trim() || null,
+            halalReference: String(req.body?.halalReference ?? "").trim() || null,
+            unitLabel: String(req.body?.unitLabel ?? "").trim() || null,
+            weightVolumeLabel: String(req.body?.weightVolumeLabel ?? "").trim() || null,
+            salesStartDate: String(req.body?.salesStartDate ?? "").trim() || null,
+            shelfLifeInfo: String(req.body?.shelfLifeInfo ?? "").trim() || null,
+            imageUrl: primaryImageUrl ?? uniqueImages[0] ?? null,
+            galleryImagesJson: uniqueImages.length > 0 ? JSON.stringify(uniqueImages) : null,
+            isFeatured: Boolean(req.body?.isFeatured),
+            status: finalStatus,
+            priceAmount: null,
+            verifiedHppAmount: null,
+            affiliateEligible: false,
+            commissionEligibilityStatus: "not_configured",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+        }
+        if (uniqueImages.length > 0) {
+          await db.delete(productImages).where(eq24(productImages.productId, productId));
+          for (let i = 0; i < uniqueImages.length; i += 1) {
+            const url = uniqueImages[i];
+            await db.insert(productImages).values({
+              id: crypto30.randomUUID(),
+              productId,
+              variantId: null,
+              imageUrl: url,
+              storagePath: url.startsWith("/uploads/") ? url : null,
+              altText: name,
+              isPrimary: i === 0,
+              sortOrder: i
+            });
+          }
+        }
+        const createdProposalNumbers = [];
+        const hppSubmitDirect = mode === "publish" && isSuperAdmin;
+        if (hppCalc?.valid && (mode === "publish" || mode === "submit_approval")) {
+          const h = req.body.hpp;
+          const proposalId = crypto30.randomUUID();
+          const proposalNumber = generateOperationalCode("HPP", crypto30.randomBytes(3).toString("hex"));
+          const hppPayloadJson = JSON.stringify({
+            ...hppCalc.breakdown,
+            batchOutputUnits: hppCalc.batchOutputUnits,
+            sellableUnits: hppCalc.sellableUnits,
+            totalProductionCost: hppCalc.totalProductionCost,
+            unitHppAmount: hppCalc.unitHppAmount,
+            companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
+            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
+            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0)))
+          });
+          await db.insert(pricingChangeProposals).values({
+            id: proposalId,
+            proposalNumber,
+            proposalType: "hpp",
+            productId,
+            variantId: null,
+            variantKey: "__BASE__",
+            targetPriceType: "hpp",
+            oldAmount: existingProd?.verifiedHppAmount ?? null,
+            proposedAmount: hppCalc.unitHppAmount,
+            oldValueJson: existingProd?.verifiedHppAmount != null ? JSON.stringify({ unitHppAmount: existingProd.verifiedHppAmount }) : null,
+            newValueJson: hppPayloadJson,
+            effectiveFrom: nowIso,
+            changeReason: String(h.changeReason ?? "Penetapan HPP melalui Formulir Produk Terpadu").trim(),
+            status: hppSubmitDirect ? "APPROVED" : "PENDING_FINANCE_REVIEW",
+            proposedByUserId: actor.id,
+            proposedByRole: actor.roleCode,
+            financeReviewedByUserId: hppSubmitDirect ? actor.id : null,
+            financeReviewedAt: hppSubmitDirect ? nowIso : null,
+            approvedByUserId: hppSubmitDirect ? actor.id : null,
+            approvedAt: hppSubmitDirect ? nowIso : null
+          });
+          if (hppSubmitDirect) {
+            await applyApprovedProposalToCatalog(db, proposalId, nowIso);
+          } else {
+            createdProposalNumbers.push(proposalNumber);
+          }
+        }
+        if (mode === "publish" || mode === "submit_approval") {
+          const priceEntries = [
+            { type: "hub", amount: hubAmount },
+            { type: "retail", amount: retailAmount },
+            { type: "member", amount: memberAmount },
+            { type: "reseller", amount: resellerAmount }
+          ];
+          const priceReason = String(pricingObj.priceChangeReason ?? "Penetapan harga resmi melalui Formulir Produk Terpadu").trim();
+          for (const entry of priceEntries) {
+            if (!entry.amount || entry.amount <= 0) continue;
+            const roundedAmount = applyPriceRounding(entry.amount, policy.roundingMode);
+            const propId = crypto30.randomUUID();
+            const propNo = generateOperationalCode("PRC", crypto30.randomBytes(3).toString("hex"));
+            const directApply = mode === "publish" && isSuperAdmin;
+            const initialStatus = directApply ? "APPROVED" : policy.requireFinanceReviewBeforeSuperAdmin ? "PENDING_FINANCE_REVIEW" : "PENDING_SUPER_ADMIN_APPROVAL";
+            await db.insert(pricingChangeProposals).values({
+              id: propId,
+              proposalNumber: propNo,
+              proposalType: entry.type === "hub" ? "hub_price" : "retail_price",
+              productId,
+              variantId: null,
+              variantKey: "__BASE__",
+              targetPriceType: entry.type,
+              regionCode: null,
+              oldAmount: null,
+              proposedAmount: roundedAmount,
+              oldValueJson: JSON.stringify({ amount: null }),
+              newValueJson: JSON.stringify({ amount: roundedAmount, targetPriceType: entry.type }),
+              effectiveFrom: nowIso,
+              changeReason: priceReason,
+              status: initialStatus,
+              proposedByUserId: actor.id,
+              proposedByRole: actor.roleCode,
+              financeReviewedByUserId: directApply ? actor.id : null,
+              financeReviewedAt: directApply ? nowIso : null,
+              approvedByUserId: directApply ? actor.id : null,
+              approvedAt: directApply ? nowIso : null
+            });
+            if (directApply) {
+              await applyApprovedProposalToCatalog(db, propId, nowIso);
+            } else {
+              createdProposalNumbers.push(propNo);
+            }
+          }
+        }
+        const invObj = req.body?.inventory && typeof req.body.inventory === "object" ? req.body.inventory : {};
+        const qtyDelta = Math.max(0, Math.floor(Number(invObj.initialStock ?? 0)));
+        const reorderThreshold = Math.max(0, Math.floor(Number(invObj.reorderThreshold ?? 10)));
+        const warehouseId = String(invObj.warehouseId ?? "wh-main-central").trim() || "wh-main-central";
+        if (qtyDelta > 0) {
+          const whRows = await db.select().from(warehouses).where(eq24(warehouses.id, warehouseId)).limit(1);
+          const whName = whRows[0]?.name ?? "Gudang Pusat";
+          const existingBal = await db.select().from(inventoryBalances).where(
+            and21(
+              eq24(inventoryBalances.productId, productId),
+              eq24(inventoryBalances.variantKey, "__BASE__"),
+              eq24(inventoryBalances.warehouseId, warehouseId)
+            )
+          ).limit(1);
+          const beforeQty = Number(existingBal[0]?.quantityAvailable ?? 0);
+          const afterQty = beforeQty + qtyDelta;
+          if (existingBal.length > 0) {
+            await db.update(inventoryBalances).set({
+              quantityAvailable: afterQty,
+              reorderThreshold,
+              updatedAt: nowIso
+            }).where(eq24(inventoryBalances.id, existingBal[0].id));
+          } else {
+            await db.insert(inventoryBalances).values({
+              id: crypto30.randomUUID(),
+              productId,
+              variantId: null,
+              variantKey: "__BASE__",
+              warehouseId,
+              quantityAvailable: afterQty,
+              quantityReserved: 0,
+              quantityIncoming: 0,
+              quantityOutgoing: 0,
+              reorderThreshold
+            });
+          }
+          const existingStockSummary = await db.select().from(inventoryStocks).where(eq24(inventoryStocks.productId, productId)).limit(1);
+          if (existingStockSummary.length > 0) {
+            await db.update(inventoryStocks).set({
+              quantityAvailable: Number(existingStockSummary[0].quantityAvailable ?? 0) + qtyDelta,
+              updatedAt: nowIso
+            }).where(eq24(inventoryStocks.id, existingStockSummary[0].id));
+          } else {
+            await db.insert(inventoryStocks).values({
+              id: crypto30.randomUUID(),
+              productId,
+              partnerProfileId: null,
+              locationLabel: whName,
+              quantityAvailable: qtyDelta,
+              quantityReserved: 0
+            });
+          }
+          await db.insert(inventoryMovements).values({
+            id: crypto30.randomUUID(),
+            productId,
+            variantId: null,
+            warehouseId,
+            movementType: "adjustment_increase",
+            quantityDelta: qtyDelta,
+            quantityBefore: beforeQty,
+            quantityAfter: afterQty,
+            referenceType: "manual_adjustment",
+            referenceId: productId,
+            stockOwnerType: "company",
+            reason: String(invObj.stockNote ?? "").trim() || (editingProductId ? "Penambahan stok dari edit produk" : "Stok awal produk baru"),
+            actorUserId: actor.id,
+            createdAt: nowIso
+          });
+        }
+        await writeAuditLog(
+          db,
+          actor.id,
+          editingProductId ? "central_product_wizard_updated" : "central_product_wizard_created",
+          "products",
+          productId,
+          {
+            mode,
+            name,
+            sku: cleanSku,
+            status: finalStatus,
+            qtyDelta,
+            proposalsCreated: createdProposalNumbers
+          }
+        );
+        if (mode === "publish" || mode === "submit_approval") {
+          await emitAdminNotification(db, {
+            category: "governance",
+            title: mode === "publish" ? `Produk diterbitkan: ${name}` : `Pengajuan produk & harga baru: ${name}`,
+            message: mode === "publish" ? `${name} (${cleanSku ?? slug}) aktif di Website, POS DGOINKS HUB, dan Inventori.` : `${actor.fullName} mengajukan persetujuan HPP/harga untuk ${name} (${createdProposalNumbers.join(", ")}).`,
+            severity: mode === "submit_approval" ? "warning" : "info",
+            targetEntity: "products",
+            targetId: productId,
+            createdByUserId: actor.id
+          });
+        }
+        return res.status(editingProductId ? 200 : 201).json({
+          ok: true,
+          id: productId,
+          status: finalStatus,
+          proposalsCreated: createdProposalNumbers,
+          message: mode === "publish" ? `Produk "${name}" berhasil diterbitkan dan tersinkron ke Website, POS Hub, dan Persediaan.` : mode === "submit_approval" ? `Produk "${name}" disimpan dan usulan HPP/harga (${createdProposalNumbers.length} pengajuan) dikirim ke antrean persetujuan.` : `Produk "${name}" berhasil disimpan sebagai draf.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan formulir produk terpadu."
         });
       }
     }

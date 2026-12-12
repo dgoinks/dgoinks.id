@@ -68,7 +68,20 @@ export interface PricingProductRow {
   shelfLifeInfo: string | null;
   storageInstructions: string | null;
   packagingInfo: string | null;
+  naturalIngredients?: string | null;
+  nutritionInfo?: string | null;
+  verifiedBenefits?: string | null;
+  intendedUse?: string | null;
+  originInfo?: string | null;
+  halalReference?: string | null;
+  isFeatured?: boolean;
   imageUrl: string | null;
+  images?: Array<{
+    id: string;
+    imageUrl: string;
+    isPrimary: boolean;
+    sortOrder: number;
+  }>;
   status: string;
   priceAmount: number | null;
   verifiedHppAmount: number | null;
@@ -83,6 +96,17 @@ export interface PricingProductRow {
   memberPrice: number | null;
   resellerPrice: number | null;
   hubPrice: number | null;
+  availableStock?: number;
+  reservedStock?: number;
+  incomingStock?: number;
+  stockByWarehouse?: Array<{
+    warehouseId: string;
+    warehouseName: string;
+    warehouseType: string;
+    quantityAvailable: number;
+    quantityReserved: number;
+    reorderThreshold: number;
+  }>;
   schedules: PricingScheduleRow[];
   simulation: PricingSimulationResult;
 }
@@ -178,10 +202,20 @@ export interface PricingLogRow {
   createdAt: string;
 }
 
+export interface PricingWarehouseRow {
+  id: string;
+  code: string;
+  name: string;
+  warehouseType: string;
+  cityProvince: string | null;
+  status: string;
+}
+
 export interface PricingWorkspacePayload {
   ok: boolean;
   policy: CentralPricingPolicy;
   categories: PricingCategoryRow[];
+  warehouses: PricingWarehouseRow[];
   products: PricingProductRow[];
   marginSummary: {
     totalActiveProducts: number;
@@ -207,9 +241,9 @@ export const PRICING_SUBMENU_META: Array<{
 }> = [
   {
     id: 'pricing_master',
-    label: 'Master Produk',
-    shortLabel: 'Master Produk',
-    description: 'Satu sumber data master SKU, barcode, satuan kemasan, dan aktivasi affiliate.',
+    label: 'Produk dan Harga',
+    shortLabel: 'Produk',
+    description: 'Satu sumber data katalog DGOINKS untuk website, POS DGOINKS HUB, dan persediaan pusat.',
   },
   {
     id: 'pricing_categories',

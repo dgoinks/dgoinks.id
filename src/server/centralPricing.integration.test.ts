@@ -832,4 +832,99 @@ describe('CENTRALIZED PRODUCT PRICING MANAGEMENT — Full 13-Scenario Integratio
     const prodNow = (await apiJson('/api/products')).data.items.find((x: any) => x.id === createdProductId);
     assert.equal(prodNow.priceAmount, 125000);
   });
+
+  test('12. Unified Product Wizard (/check-duplicate, /wizard-save, enriched workspace & overview KPIs)', async () => {
+    // 1. Check duplicate detects existing SKU cleanly
+    const dupRes = await apiJson(
+      `/api/admin/pricing/check-duplicate?sku=${encodeURIComponent('DGO-KNY-250')}`,
+      { cookie: superAdminCookie }
+    );
+    assert.equal(dupRes.status, 200);
+    assert.equal(dupRes.data.skuDuplicate, true);
+    assert.equal(dupRes.data.hasBlockingDuplicate, true);
+
+    // 2. Publish guard blocks publish when HPP is missing
+    const blockedWiz = await apiJson('/api/admin/pricing/wizard-save', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        mode: 'publish',
+        name: 'Produk Uji Tanpa HPP',
+        sku: 'DGO-NOHPP-001',
+        pricing: { retailPrice: 100000, hubPrice: 80000 },
+      },
+    });
+    assert.equal(blockedWiz.status, 400);
+    assert.match(blockedWiz.data.message, /HPP/);
+
+    // 3. Full 6-step publish creates product + images + HPP + pricing tiers + initial warehouse stock
+    const wizRes = await apiJson('/api/admin/pricing/wizard-save', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        mode: 'publish',
+        name: 'DGOINKS Teh Herbal Daun Kelor',
+        sku: 'DGO-KELOR-002',
+        unitLabel: 'Kotak',
+        weightVolumeLabel: '20 Kantong',
+        shortDescription: 'Teh herbal daun kelor alami siap seduh.',
+        naturalIngredients: 'Daun kelor organik pilihan, daun pandan.',
+        verifiedBenefits: 'Membantu menjaga kebugaran tubuh.',
+        imageUrl: 'https://dgoinks.id/assets/kelor-tea.png',
+        hpp: {
+          enabled: true,
+          rawMaterialMainCost: 1800000,
+          rawMaterialAuxCost: 200000,
+          packagingPrimaryCost: 400000,
+          packagingSecondaryLabelCost: 150000,
+          directLaborCost: 300000,
+          productionUtilitiesCost: 100000,
+          equipmentDepreciationCost: 50000,
+          qualityControlCost: 50000,
+          productionWasteCost: 25000,
+          otherProductionCost: 25000,
+          batchOutputUnits: 100,
+          sellableUnits: 100,
+          companyOpsCostPerUnit: 2000,
+          hubDistributionCostPerUnit: 1500,
+          taxAndTransactionFeePerUnit: 1000,
+        },
+        pricing: {
+          retailPrice: 80000,
+          hubPrice: 64000,
+          memberPrice: 76000,
+          resellerPrice: 72000,
+          affiliateEligible: true,
+        },
+        inventory: {
+          warehouseId: 'wh-main-central',
+          initialStock: 120,
+          reorderThreshold: 15,
+          stockNote: 'Stok perdana wizard 6 langkah',
+        },
+      },
+    });
+    assert.equal(wizRes.status, 201, JSON.stringify(wizRes.data));
+    assert.equal(wizRes.data.status, 'active');
+    const wizProdId = wizRes.data.id;
+
+    // 4. Workspace includes enriched warehouses, availableStock & pricing
+    const ws = await apiJson('/api/admin/pricing/workspace', { cookie: superAdminCookie });
+    assert.equal(ws.status, 200);
+    assert.ok(Array.isArray(ws.data.warehouses) && ws.data.warehouses.length > 0);
+    const createdWizProd = ws.data.products.find((p: any) => p.id === wizProdId);
+    assert.ok(createdWizProd);
+    assert.equal(createdWizProd.hppStatus, 'SET');
+    assert.equal(createdWizProd.hppUnitAmount, 31000);
+    assert.equal(createdWizProd.retailPrice, 80000);
+    assert.equal(createdWizProd.hubPrice, 64000);
+    assert.equal(createdWizProd.availableStock, 120);
+    assert.equal(createdWizProd.stockByWarehouse.length, 1);
+
+    // 5. Enterprise overview includes todayOrdersCount & pendingPricingApprovalsCount
+    const ov = await apiJson('/api/enterprise/overview?period=month', { cookie: superAdminCookie });
+    assert.equal(ov.status, 200);
+    assert.equal(typeof ov.data.kpis.todayOrdersCount, 'number');
+    assert.equal(typeof ov.data.kpis.pendingPricingApprovalsCount, 'number');
+  });
 });
