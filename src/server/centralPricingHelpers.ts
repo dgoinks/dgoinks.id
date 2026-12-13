@@ -15,10 +15,13 @@ import {
 } from '../db/schema';
 import {
   DEFAULT_CENTRAL_PRICING_POLICY,
+  evaluatePricingEligibility,
   evaluatePromotionForOrderLines,
   resolveScheduledEffectiveTierPrice,
   type CentralPricingPolicy,
+  type HppCompletenessStatus,
   type PriceRecordCandidate,
+  type ProductSourceType,
   type PromotionRuleSpec,
 } from '../shared/centralPricing';
 import type { DbInstance } from './stage2Routes';
@@ -139,11 +142,39 @@ export async function applyApprovedProposalToCatalog(
         );
 
       const hppProfileId = crypto.randomUUID();
+      const sourceType = String(parsedNew.sourceType ?? 'SELF_PRODUCED');
+      const hppCompletenessStatus = String(parsedNew.hppCompletenessStatus ?? 'VERIFIED');
+      const nullableInt = (val: unknown): number | null => {
+        if (val === null || val === undefined || val === '') return null;
+        const n = Math.round(Number(val));
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+
       await tx.insert(productHppProfiles).values({
         id: hppProfileId,
         productId: prop.productId,
         variantId,
         variantKey,
+        sourceType,
+        hppCompletenessStatus,
+        supplierId: parsedNew.supplierId ? String(parsedNew.supplierId) : null,
+        supplierOrUmkmName: parsedNew.supplierOrUmkmName ? String(parsedNew.supplierOrUmkmName) : null,
+        purchaseUnitLabel: parsedNew.purchaseUnitLabel ? String(parsedNew.purchaseUnitLabel) : null,
+        unitsPerPurchasePack: Math.max(1, Math.floor(Number(parsedNew.unitsPerPurchasePack ?? 1))),
+        purchasePricePerUnit:
+          parsedNew.purchasePricePerUnit != null ? Math.round(Number(parsedNew.purchasePricePerUnit)) : 0,
+        purchaseQty: Math.max(1, Math.floor(Number(parsedNew.purchaseQty ?? 1))),
+        purchaseDiscountAmount: Math.max(0, Math.round(Number(parsedNew.purchaseDiscountAmount ?? 0))),
+        freightCost: nullableInt(parsedNew.freightCost),
+        repackagingCost: nullableInt(parsedNew.repackagingCost),
+        handlingCost: nullableInt(parsedNew.handlingCost),
+        otherDirectCost: nullableInt(parsedNew.otherDirectCost),
+        purchaseDate: parsedNew.purchaseDate ? String(parsedNew.purchaseDate) : null,
+        proofUrl: parsedNew.proofUrl ? String(parsedNew.proofUrl) : null,
+        agreementNotes: parsedNew.agreementNotes ? String(parsedNew.agreementNotes) : null,
+        unknownCostFieldsJson: Array.isArray(parsedNew.unknownCostFields)
+          ? JSON.stringify(parsedNew.unknownCostFields)
+          : null,
         rawMaterialMainCost: Number(parsedNew.rawMaterialMainCost ?? 0),
         rawMaterialAuxCost: Number(parsedNew.rawMaterialAuxCost ?? 0),
         packagingPrimaryCost: Number(parsedNew.packagingPrimaryCost ?? 0),
@@ -171,15 +202,23 @@ export async function applyApprovedProposalToCatalog(
       });
 
       if (!variantId) {
-        await tx
-          .update(products)
-          .set({
-            verifiedHppAmount: prop.proposedAmount,
-            marginReviewedByUserId: prop.approvedByUserId ?? prop.financeReviewedByUserId,
-            marginReviewedAt: nowIso,
-            updatedAt: nowIso,
-          })
-          .where(eq(products.id, prop.productId));
+        const prodUpdate: Record<string, unknown> = {
+          verifiedHppAmount: prop.proposedAmount,
+          sourceType,
+          hppCompletenessStatus,
+          marginReviewedByUserId: prop.approvedByUserId ?? prop.financeReviewedByUserId,
+          marginReviewedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        if (parsedNew.supplierId !== undefined) {
+          prodUpdate.supplierId = parsedNew.supplierId ? String(parsedNew.supplierId) : null;
+        }
+        if (parsedNew.supplierOrUmkmName !== undefined) {
+          prodUpdate.supplierOrUmkmName = parsedNew.supplierOrUmkmName
+            ? String(parsedNew.supplierOrUmkmName)
+            : null;
+        }
+        await tx.update(products).set(prodUpdate).where(eq(products.id, prop.productId));
       }
     } else if (prop.productId && prop.targetPriceType && prop.targetPriceType !== 'hpp') {
       const priceType = prop.targetPriceType;
@@ -277,6 +316,81 @@ export async function applyApprovedProposalToCatalog(
       actorRole: 'super_admin',
     });
   });
+
+  if (prop.productId && !variantId) {
+    try {
+      const [prodRows, hppRows, priceRows, policy] = await Promise.all([
+        db.select().from(products).where(eq(products.id, prop.productId)).limit(1),
+        db
+          .select()
+          .from(productHppProfiles)
+          .where(
+            and(
+              eq(productHppProfiles.productId, prop.productId),
+              eq(productHppProfiles.variantKey, '__BASE__'),
+              eq(productHppProfiles.status, 'active')
+            )
+          )
+          .limit(1),
+        db
+          .select()
+          .from(productPrices)
+          .where(
+            and(
+              eq(productPrices.productId, prop.productId),
+              eq(productPrices.variantKey, '__BASE__'),
+              eq(productPrices.isActive, true)
+            )
+          ),
+        getCentralPricingPolicy(db),
+      ]);
+      const prod = prodRows[0];
+      if (prod) {
+        const activeHpp = hppRows[0] ?? null;
+        const retailRow = priceRows.find((r) => r.priceType === 'retail');
+        const hubRow = priceRows.find((r) => r.priceType === 'hub');
+        let unknownFields: string[] = [];
+        if (activeHpp?.unknownCostFieldsJson) {
+          try {
+            unknownFields = JSON.parse(activeHpp.unknownCostFieldsJson);
+          } catch {
+            unknownFields = [];
+          }
+        }
+        const hppAmount = activeHpp?.unitHppAmount ?? prod.verifiedHppAmount ?? null;
+        const elig = evaluatePricingEligibility({
+          hppUnitAmount: hppAmount,
+          hppCompletenessStatus:
+            hppAmount && hppAmount > 0
+              ? ((activeHpp?.hppCompletenessStatus ??
+                  prod.hppCompletenessStatus ??
+                  'VERIFIED') as HppCompletenessStatus)
+              : 'BELUM_DIISI',
+          sourceType: (activeHpp?.sourceType ?? prod.sourceType ?? 'SELF_PRODUCED') as ProductSourceType,
+          unknownCostFields: unknownFields,
+          retailPriceAmount: retailRow?.amount ?? prod.priceAmount ?? null,
+          hubPriceAmount: hubRow?.amount ?? null,
+          companyOpsCostPerUnit: activeHpp?.companyOpsCostPerUnit ?? 0,
+          hubDistributionCostPerUnit: activeHpp?.hubDistributionCostPerUnit ?? 0,
+          taxAndTransactionFeePerUnit: activeHpp?.taxAndTransactionFeePerUnit ?? 0,
+          hubMarginTargetBps: policy.defaultHubMarginTargetBps,
+          affiliateCommissionBps: prod.commissionRateBps ?? policy.defaultAffiliateCommissionBps,
+          roundingMode: policy.roundingMode,
+          minCentralContributionAmount: policy.minCentralContributionAmount,
+          affiliateCalculationRule: policy.promoAffiliateCalculationRule,
+        });
+        await db
+          .update(products)
+          .set({
+            pricingEligibilityStatus: elig.status,
+            updatedAt: nowIso,
+          })
+          .where(eq(products.id, prod.id));
+      }
+    } catch {
+      // Non-fatal eligibility status sync
+    }
+  }
 }
 
 export async function loadActivePricingContext(

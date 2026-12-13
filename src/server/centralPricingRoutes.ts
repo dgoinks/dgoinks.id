@@ -19,21 +19,28 @@ import {
   productPrices,
   products,
   productVariants,
+  suppliers,
   systemSettings,
   users,
   warehouses,
 } from '../db/schema';
 import {
   applyPriceRounding,
+  calculateProcurementOrUmkmHpp,
   calculateProductHppFromBreakdown,
   canTransitionPriceProposal,
   DEFAULT_CENTRAL_PRICING_POLICY,
+  evaluatePricingEligibility,
   evaluatePromotionForOrderLines,
+  HPP_COMPLETENESS_STATUSES,
+  PRODUCT_SOURCE_TYPES,
   ROUNDING_MODES,
   simulateCentralPricing,
   validatePromotionMarginGuard,
   type CentralPricingPolicy,
+  type HppCompletenessStatus,
   type PriceProposalStatus,
+  type ProductSourceType,
   type RoundingMode,
 } from '../shared/centralPricing';
 import {
@@ -374,6 +381,7 @@ export function registerCentralPricingRoutes(app: Express) {
         balRows,
         whRows,
         stockFallbackRows,
+        supplierRows,
       ] = await Promise.all([
         db.select().from(productCategories).orderBy(asc(productCategories.sortOrder), asc(productCategories.name)),
         db.select().from(products).orderBy(desc(products.createdAt), asc(products.name)),
@@ -391,11 +399,13 @@ export function registerCentralPricingRoutes(app: Express) {
         db.select().from(inventoryBalances),
         db.select().from(warehouses).orderBy(asc(warehouses.warehouseType), asc(warehouses.name)),
         db.select().from(inventoryStocks),
+        db.select().from(suppliers).orderBy(asc(suppliers.name)),
       ]);
 
       const catMap = new Map(cats.map((c) => [c.id, c]));
       const userMap = new Map(userRows.map((u) => [u.id, u]));
       const whMap = new Map(whRows.map((w) => [w.id, w]));
+      const supplierMap = new Map(supplierRows.map((s) => [s.id, s]));
 
       const allCandidates = [
         ...schedPrices.map((s) => ({
@@ -431,6 +441,27 @@ export function registerCentralPricingRoutes(app: Express) {
           (h) => h.productId === p.id && h.variantKey === '__BASE__' && h.status === 'active'
         );
         const hppUnitAmount = activeHpp?.unitHppAmount ?? p.verifiedHppAmount ?? null;
+        const sourceType = ((p.sourceType ?? activeHpp?.sourceType ?? 'SELF_PRODUCED') as ProductSourceType);
+        const supplierRecord = p.supplierId ? supplierMap.get(p.supplierId) ?? null : null;
+        const supplierOrUmkmName =
+          p.supplierOrUmkmName ?? activeHpp?.supplierOrUmkmName ?? supplierRecord?.name ?? null;
+
+        let unknownCostFields: string[] = [];
+        if (activeHpp?.unknownCostFieldsJson) {
+          try {
+            const parsedUnknown = JSON.parse(activeHpp.unknownCostFieldsJson);
+            if (Array.isArray(parsedUnknown)) {
+              unknownCostFields = parsedUnknown.map((x) => String(x));
+            }
+          } catch {
+            unknownCostFields = [];
+          }
+        }
+        const hppCompletenessStatus: HppCompletenessStatus =
+          hppUnitAmount != null && hppUnitAmount > 0
+            ? ((activeHpp?.hppCompletenessStatus ?? p.hppCompletenessStatus ?? 'VERIFIED') as HppCompletenessStatus)
+            : 'BELUM_DIISI';
+
         const retailPrice = resolveProductTierWithContext({
           candidates: allCandidates,
           policy,
@@ -464,8 +495,11 @@ export function registerCentralPricingRoutes(app: Express) {
           atIso: nowIso,
         });
 
-        const simulation = simulateCentralPricing({
+        const eligibility = evaluatePricingEligibility({
           hppUnitAmount,
+          hppCompletenessStatus,
+          sourceType,
+          unknownCostFields,
           retailPriceAmount: retailPrice,
           hubPriceAmount: hubPrice,
           companyOpsCostPerUnit: activeHpp?.companyOpsCostPerUnit ?? 0,
@@ -477,6 +511,7 @@ export function registerCentralPricingRoutes(app: Express) {
           minCentralContributionAmount: policy.minCentralContributionAmount,
           affiliateCalculationRule: policy.promoAffiliateCalculationRule,
         });
+        const simulation = eligibility.simulation;
 
         const prodImages = imgRows.filter((im) => im.productId === p.id);
         const primaryImage =
@@ -491,6 +526,12 @@ export function registerCentralPricingRoutes(app: Express) {
 
         return {
           ...p,
+          sourceType,
+          supplierId: p.supplierId ?? activeHpp?.supplierId ?? null,
+          supplierOrUmkmName,
+          hppCompletenessStatus,
+          pricingEligibilityStatus: eligibility.status,
+          unknownCostFields,
           imageUrl: primaryImage,
           isFeatured: Boolean(p.isFeatured),
           affiliateEligible: Boolean(p.affiliateEligible),
@@ -518,6 +559,7 @@ export function registerCentralPricingRoutes(app: Express) {
             reorderThreshold: Number(b.reorderThreshold ?? 10),
           })),
           simulation,
+          eligibility,
         };
       });
 
@@ -525,6 +567,15 @@ export function registerCentralPricingRoutes(app: Express) {
       const marginSummary = {
         totalActiveProducts: activeList.length,
         missingHppCount: activeList.filter((p) => p.hppStatus === 'BELUM DIISI').length,
+        provisionalHppCount: enrichedProducts.filter(
+          (p) => p.hppCompletenessStatus === 'PROVISIONAL' || p.hppCompletenessStatus === 'NEEDS_UPDATE'
+        ).length,
+        selfProducedCount: enrichedProducts.filter((p) => p.sourceType === 'SELF_PRODUCED').length,
+        supplierProductsCount: enrichedProducts.filter((p) => p.sourceType === 'SUPPLIER_PURCHASED').length,
+        umkmProductsCount: enrichedProducts.filter((p) => p.sourceType === 'UMKM_LOCAL').length,
+        layakCount: enrichedProducts.filter((p) => p.eligibility.status === 'LAYAK').length,
+        perluTinjauanCount: enrichedProducts.filter((p) => p.eligibility.status === 'PERLU_TINJAUAN').length,
+        tidakLayakCount: enrichedProducts.filter((p) => p.eligibility.status === 'TIDAK_LAYAK').length,
         missingHubPriceCount: activeList.filter((p) => p.hubPrice == null || p.hubPrice <= 0).length,
         missingRetailPriceCount: activeList.filter((p) => p.retailPrice == null || p.retailPrice <= 0).length,
         hubMarginBelowTargetCount: activeList.filter(
@@ -547,6 +598,7 @@ export function registerCentralPricingRoutes(app: Express) {
         ok: true,
         policy,
         categories: cats,
+        suppliers: supplierRows.map((s) => ({ ...s, city: s.cityProvince })),
         warehouses: whRows.filter((w) => w.status === 'active'),
         products: enrichedProducts,
         marginSummary,
@@ -884,37 +936,166 @@ export function registerCentralPricingRoutes(app: Express) {
         }
         const existingProd = existingRows[0] ?? null;
 
-        // Parse HPP section if provided
+        const sourceTypeRaw = String(req.body?.sourceType ?? existingProd?.sourceType ?? 'SELF_PRODUCED').trim();
+        const sourceType: ProductSourceType = PRODUCT_SOURCE_TYPES.includes(sourceTypeRaw as any)
+          ? (sourceTypeRaw as ProductSourceType)
+          : 'SELF_PRODUCED';
+        const supplierIdRaw =
+          req.body?.supplierId !== undefined
+            ? String(req.body.supplierId ?? '').trim() || null
+            : existingProd?.supplierId ?? null;
+        let supplierOrUmkmName =
+          req.body?.supplierOrUmkmName !== undefined
+            ? String(req.body.supplierOrUmkmName ?? '').trim() || null
+            : existingProd?.supplierOrUmkmName ?? null;
+        if (supplierIdRaw && !supplierOrUmkmName) {
+          const sRows = await db
+            .select({ name: suppliers.name })
+            .from(suppliers)
+            .where(eq(suppliers.id, supplierIdRaw))
+            .limit(1);
+          if (sRows[0]?.name) supplierOrUmkmName = sRows[0].name;
+        }
+
+        // Parse source-aware HPP section if provided
         const hasHppInput = Boolean(req.body?.hpp && typeof req.body.hpp === 'object' && req.body.hpp.enabled);
-        let hppCalc: ReturnType<typeof calculateProductHppFromBreakdown> | null = null;
+        let parsedUnitHpp: number | null = null;
+        let parsedTotalCost = 0;
+        let parsedBatchUnits = 1;
+        let parsedSellableUnits = 1;
+        let parsedCompleteness: HppCompletenessStatus =
+          existingProd?.verifiedHppAmount && existingProd.verifiedHppAmount > 0
+            ? ((existingProd.hppCompletenessStatus as HppCompletenessStatus) ?? 'VERIFIED')
+            : 'BELUM_DIISI';
+        let parsedUnknownCostFields: string[] = [];
+        let hppPayloadObject: Record<string, unknown> | null = null;
+
+        const parseNullableCostBody = (v: unknown): number | null => {
+          if (v === null || v === undefined || String(v).trim() === '') return null;
+          const n = Math.round(Number(v));
+          return Number.isFinite(n) ? n : null;
+        };
+
         if (hasHppInput) {
           const h = req.body.hpp;
-          hppCalc = calculateProductHppFromBreakdown({
-            rawMaterialMainCost: Number(h.rawMaterialMainCost ?? 0),
-            rawMaterialAuxCost: Number(h.rawMaterialAuxCost ?? 0),
-            packagingPrimaryCost: Number(h.packagingPrimaryCost ?? 0),
-            packagingSecondaryLabelCost: Number(h.packagingSecondaryLabelCost ?? 0),
-            directLaborCost: Number(h.directLaborCost ?? 0),
-            productionUtilitiesCost: Number(h.productionUtilitiesCost ?? 0),
-            equipmentDepreciationCost: Number(h.equipmentDepreciationCost ?? 0),
-            qualityControlCost: Number(h.qualityControlCost ?? 0),
-            productionWasteCost: Number(h.productionWasteCost ?? 0),
-            otherProductionCost: Number(h.otherProductionCost ?? 0),
-            batchOutputUnits: Number(h.batchOutputUnits ?? 0),
-            sellableUnits: Number(h.sellableUnits ?? 0),
-            companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
-            hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
-            taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0),
-          });
-          if (!hppCalc.valid) {
-            return res.status(400).json({ ok: false, message: hppCalc.error ?? 'Perhitungan HPP belum valid.' });
+          const hSourceRaw = String(h.sourceType ?? sourceType).trim();
+          const hSourceType: ProductSourceType = PRODUCT_SOURCE_TYPES.includes(hSourceRaw as any)
+            ? (hSourceRaw as ProductSourceType)
+            : sourceType;
+
+          if (hSourceType === 'SUPPLIER_PURCHASED' || hSourceType === 'UMKM_LOCAL') {
+            const procCalc = calculateProcurementOrUmkmHpp({
+              sourceType: hSourceType,
+              purchasePricePerUnit: Number(h.purchasePricePerUnit ?? 0),
+              purchaseUnitLabel: String(h.purchaseUnitLabel ?? req.body?.unitLabel ?? 'Unit'),
+              unitsPerPurchasePack: Number(h.unitsPerPurchasePack ?? 1),
+              purchaseQty: Number(h.purchaseQty ?? 1),
+              purchaseDiscountAmount: Number(h.purchaseDiscountAmount ?? 0),
+              freightCost: parseNullableCostBody(h.freightCost),
+              repackagingCost: parseNullableCostBody(h.repackagingCost),
+              handlingCost: parseNullableCostBody(h.handlingCost),
+              otherDirectCost: parseNullableCostBody(h.otherDirectCost),
+              companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
+              hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
+              taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0),
+              requestedCompletenessStatus: HPP_COMPLETENESS_STATUSES.includes(h.requestedCompletenessStatus)
+                ? h.requestedCompletenessStatus
+                : undefined,
+            });
+            if (!procCalc.valid) {
+              return res.status(400).json({ ok: false, message: procCalc.error ?? 'Perhitungan modal/HPP belum valid.' });
+            }
+            parsedUnitHpp = procCalc.unitHppAmount;
+            parsedTotalCost = procCalc.netPurchaseTotal + procCalc.knownDirectCostsTotal;
+            parsedBatchUnits = procCalc.totalSellableUnits;
+            parsedSellableUnits = procCalc.totalSellableUnits;
+            parsedCompleteness = procCalc.hppCompletenessStatus;
+            parsedUnknownCostFields = procCalc.unknownCostFields;
+            hppPayloadObject = {
+              sourceType: hSourceType,
+              hppCompletenessStatus: procCalc.hppCompletenessStatus,
+              supplierId: supplierIdRaw,
+              supplierOrUmkmName,
+              purchaseUnitLabel: procCalc.purchaseUnitLabel,
+              unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
+              purchasePricePerUnit: Math.round(Number(h.purchasePricePerUnit ?? 0)),
+              purchaseQty: procCalc.purchaseQty,
+              purchaseDiscountAmount: procCalc.purchaseDiscountAmount,
+              freightCost: procCalc.freightCost,
+              repackagingCost: procCalc.repackagingCost,
+              handlingCost: procCalc.handlingCost,
+              otherDirectCost: procCalc.otherDirectCost,
+              purchaseDate: h.purchaseDate ? String(h.purchaseDate).trim() : null,
+              proofUrl: h.proofUrl ? String(h.proofUrl).trim() : null,
+              agreementNotes: h.agreementNotes ? String(h.agreementNotes).trim() : null,
+              unknownCostFields: procCalc.unknownCostFields,
+              rawMaterialMainCost: procCalc.netPurchaseTotal,
+              rawMaterialAuxCost: 0,
+              packagingPrimaryCost: procCalc.repackagingCost ?? 0,
+              packagingSecondaryLabelCost: 0,
+              directLaborCost: 0,
+              productionUtilitiesCost: 0,
+              equipmentDepreciationCost: 0,
+              qualityControlCost: procCalc.handlingCost ?? 0,
+              productionWasteCost: 0,
+              otherProductionCost: (procCalc.freightCost ?? 0) + (procCalc.otherDirectCost ?? 0),
+              batchOutputUnits: parsedBatchUnits,
+              sellableUnits: parsedSellableUnits,
+              totalProductionCost: parsedTotalCost,
+              unitHppAmount: parsedUnitHpp,
+              companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
+              hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
+              taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0))),
+            };
+          } else {
+            const selfCalc = calculateProductHppFromBreakdown({
+              rawMaterialMainCost: Number(h.rawMaterialMainCost ?? 0),
+              rawMaterialAuxCost: Number(h.rawMaterialAuxCost ?? 0),
+              packagingPrimaryCost: Number(h.packagingPrimaryCost ?? 0),
+              packagingSecondaryLabelCost: Number(h.packagingSecondaryLabelCost ?? 0),
+              directLaborCost: Number(h.directLaborCost ?? 0),
+              productionUtilitiesCost: Number(h.productionUtilitiesCost ?? 0),
+              equipmentDepreciationCost: Number(h.equipmentDepreciationCost ?? 0),
+              qualityControlCost: Number(h.qualityControlCost ?? 0),
+              productionWasteCost: Number(h.productionWasteCost ?? 0),
+              otherProductionCost: Number(h.otherProductionCost ?? 0),
+              batchOutputUnits: Number(h.batchOutputUnits ?? 0),
+              sellableUnits: Number(h.sellableUnits ?? 0),
+              companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
+              hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
+              taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0),
+            });
+            if (!selfCalc.valid) {
+              return res.status(400).json({ ok: false, message: selfCalc.error ?? 'Perhitungan HPP belum valid.' });
+            }
+            parsedUnitHpp = selfCalc.unitHppAmount;
+            parsedTotalCost = selfCalc.totalProductionCost;
+            parsedBatchUnits = selfCalc.batchOutputUnits;
+            parsedSellableUnits = selfCalc.sellableUnits;
+            parsedCompleteness =
+              h.requestedCompletenessStatus === 'PROVISIONAL' || h.requestedCompletenessStatus === 'NEEDS_UPDATE'
+                ? h.requestedCompletenessStatus
+                : 'VERIFIED';
+            hppPayloadObject = {
+              sourceType: 'SELF_PRODUCED',
+              hppCompletenessStatus: parsedCompleteness,
+              unknownCostFields: [],
+              ...selfCalc.breakdown,
+              batchOutputUnits: selfCalc.batchOutputUnits,
+              sellableUnits: selfCalc.sellableUnits,
+              totalProductionCost: selfCalc.totalProductionCost,
+              unitHppAmount: selfCalc.unitHppAmount,
+              companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
+              hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
+              taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0))),
+            };
           }
         }
 
         const effectiveHppAmount =
-          mode === 'publish' && hppCalc?.valid
-            ? hppCalc.unitHppAmount
-            : existingProd?.verifiedHppAmount ?? (hppCalc?.valid ? hppCalc.unitHppAmount : null);
+          mode === 'publish' && parsedUnitHpp != null
+            ? parsedUnitHpp
+            : existingProd?.verifiedHppAmount ?? parsedUnitHpp;
 
         // Parse Pricing section
         const pricingObj = req.body?.pricing && typeof req.body.pricing === 'object' ? req.body.pricing : {};
@@ -940,12 +1121,31 @@ export function registerCentralPricingRoutes(app: Express) {
           }
         }
 
-        // Publish guard: never allow publish with missing HPP or missing retail/hub price or negative contribution
+        const eligibility = evaluatePricingEligibility({
+          hppUnitAmount: effectiveHppAmount,
+          hppCompletenessStatus: effectiveHppAmount && effectiveHppAmount > 0 ? parsedCompleteness : 'BELUM_DIISI',
+          sourceType,
+          unknownCostFields: parsedUnknownCostFields,
+          retailPriceAmount: retailAmount,
+          hubPriceAmount: hubAmount,
+          companyOpsCostPerUnit: Number(req.body?.hpp?.companyOpsCostPerUnit ?? 0),
+          hubDistributionCostPerUnit: Number(req.body?.hpp?.hubDistributionCostPerUnit ?? 0),
+          taxAndTransactionFeePerUnit: Number(req.body?.hpp?.taxAndTransactionFeePerUnit ?? 0),
+          hubMarginTargetBps: policy.defaultHubMarginTargetBps,
+          affiliateCommissionBps: pricingObj.commissionRateBps
+            ? Number(pricingObj.commissionRateBps)
+            : policy.defaultAffiliateCommissionBps,
+          roundingMode: policy.roundingMode,
+          minCentralContributionAmount: policy.minCentralContributionAmount,
+          affiliateCalculationRule: policy.promoAffiliateCalculationRule,
+        });
+
+        // Publish guard: never allow publish with missing HPP or missing retail/hub price or TIDAK_LAYAK feasibility
         if (mode === 'publish') {
           if (!effectiveHppAmount || effectiveHppAmount <= 0) {
             return res.status(400).json({
               ok: false,
-              message: 'Produk tidak dapat diterbitkan sebelum HPP produksi per unit diisi dengan lengkap.',
+              message: 'Produk tidak dapat diterbitkan sebelum HPP atau modal beli per unit diisi.',
             });
           }
           if (!retailAmount || !hubAmount) {
@@ -954,24 +1154,12 @@ export function registerCentralPricingRoutes(app: Express) {
               message: 'Harga Jual Resmi dan Harga Pengadaan DGOINKS HUB wajib diisi sebelum diterbitkan.',
             });
           }
-          const sim = simulateCentralPricing({
-            hppUnitAmount: effectiveHppAmount,
-            retailPriceAmount: retailAmount,
-            hubPriceAmount: hubAmount,
-            companyOpsCostPerUnit: Number(req.body?.hpp?.companyOpsCostPerUnit ?? 0),
-            hubDistributionCostPerUnit: Number(req.body?.hpp?.hubDistributionCostPerUnit ?? 0),
-            taxAndTransactionFeePerUnit: Number(req.body?.hpp?.taxAndTransactionFeePerUnit ?? 0),
-            hubMarginTargetBps: policy.defaultHubMarginTargetBps,
-            affiliateCommissionBps: pricingObj.commissionRateBps
-              ? Number(pricingObj.commissionRateBps)
-              : policy.defaultAffiliateCommissionBps,
-            roundingMode: policy.roundingMode,
-            minCentralContributionAmount: policy.minCentralContributionAmount,
-            affiliateCalculationRule: policy.promoAffiliateCalculationRule,
-          });
-          const blockingWarning = sim.warnings.find((w) => w.severity === 'critical');
-          if (blockingWarning) {
-            return res.status(400).json({ ok: false, message: blockingWarning.message });
+          if (eligibility.status === 'TIDAK_LAYAK') {
+            const firstCritical = eligibility.checks.find((c) => c.severity === 'critical');
+            return res.status(400).json({
+              ok: false,
+              message: firstCritical?.detail ?? 'Struktur harga belum memenuhi syarat kelayakan perusahaan.',
+            });
           }
         }
 
@@ -1026,6 +1214,11 @@ export function registerCentralPricingRoutes(app: Express) {
             .update(products)
             .set({
               categoryId: String(req.body?.categoryId ?? '').trim() || null,
+              sourceType,
+              supplierId: supplierIdRaw,
+              supplierOrUmkmName,
+              hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : existingProd.hppCompletenessStatus,
+              pricingEligibilityStatus: eligibility.status,
               slug,
               sku: cleanSku,
               barcode,
@@ -1059,6 +1252,11 @@ export function registerCentralPricingRoutes(app: Express) {
           await db.insert(products).values({
             id: productId,
             categoryId: String(req.body?.categoryId ?? '').trim() || null,
+            sourceType,
+            supplierId: supplierIdRaw,
+            supplierOrUmkmName,
+            hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : 'BELUM_DIISI',
+            pricingEligibilityStatus: eligibility.status,
             slug,
             sku: cleanSku,
             barcode,
@@ -1111,20 +1309,11 @@ export function registerCentralPricingRoutes(app: Express) {
         // Step 3: Submit / Apply HPP if supplied
         const createdProposalNumbers: string[] = [];
         const hppSubmitDirect = mode === 'publish' && isSuperAdmin;
-        if (hppCalc?.valid && (mode === 'publish' || mode === 'submit_approval')) {
+        if (parsedUnitHpp != null && hppPayloadObject && (mode === 'publish' || mode === 'submit_approval')) {
           const h = req.body.hpp;
           const proposalId = crypto.randomUUID();
           const proposalNumber = generateOperationalCode('HPP', crypto.randomBytes(3).toString('hex'));
-          const hppPayloadJson = JSON.stringify({
-            ...hppCalc.breakdown,
-            batchOutputUnits: hppCalc.batchOutputUnits,
-            sellableUnits: hppCalc.sellableUnits,
-            totalProductionCost: hppCalc.totalProductionCost,
-            unitHppAmount: hppCalc.unitHppAmount,
-            companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
-            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
-            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0))),
-          });
+          const hppPayloadJson = JSON.stringify(hppPayloadObject);
 
           await db.insert(pricingChangeProposals).values({
             id: proposalId,
@@ -1135,7 +1324,7 @@ export function registerCentralPricingRoutes(app: Express) {
             variantKey: '__BASE__',
             targetPriceType: 'hpp',
             oldAmount: existingProd?.verifiedHppAmount ?? null,
-            proposedAmount: hppCalc.unitHppAmount,
+            proposedAmount: parsedUnitHpp,
             oldValueJson:
               existingProd?.verifiedHppAmount != null
                 ? JSON.stringify({ unitHppAmount: existingProd.verifiedHppAmount })
@@ -1341,6 +1530,9 @@ export function registerCentralPricingRoutes(app: Express) {
           ok: true,
           id: productId,
           status: finalStatus,
+          sourceType,
+          hppCompletenessStatus: parsedCompleteness,
+          pricingEligibilityStatus: eligibility.status,
           proposalsCreated: createdProposalNumbers,
           message:
             mode === 'publish'
@@ -1446,7 +1638,133 @@ export function registerCentralPricingRoutes(app: Express) {
   );
 
   // ---------------------------------------------------------------------------
-  // 4. HPP 10-Component Entry (Propose or Super Admin Immediate Apply)
+  // 3C. Suppliers & UMKM Mitra Lokal Registry (Reuses single `suppliers` table)
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/pricing/suppliers', canViewPricing, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const rows = await db.select().from(suppliers).orderBy(asc(suppliers.name));
+      return res.json({
+        ok: true,
+        suppliers: rows.map((s) => ({ ...s, city: s.cityProvince })),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memuat data pemasok & UMKM.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/admin/pricing/suppliers',
+    requireSameOriginForCookieMutation,
+    canCreatePricing,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const name = String(req.body?.name ?? '').trim();
+      const partnerKindRaw = String(req.body?.partnerKind ?? 'pemasok').trim().toLowerCase();
+      const partnerKind = ['pemasok', 'umkm', 'produsen'].includes(partnerKindRaw)
+        ? partnerKindRaw
+        : 'pemasok';
+      if (name.length < 2) {
+        return res.status(400).json({ ok: false, message: 'Nama pemasok atau UMKM minimal 2 karakter.' });
+      }
+      const code =
+        String(req.body?.code ?? '').trim().toUpperCase() ||
+        generateOperationalCode(partnerKind === 'umkm' ? 'UMK' : 'SUP', crypto.randomBytes(2).toString('hex'));
+
+      try {
+        const id = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+        const cityProvince =
+          String(req.body?.cityProvince ?? req.body?.city ?? '').trim() || 'Indonesia';
+        await db.insert(suppliers).values({
+          id,
+          code,
+          name,
+          partnerKind,
+          contactPerson: String(req.body?.contactPerson ?? '').trim() || '-',
+          phone: String(req.body?.phone ?? '').trim() || '-',
+          email: String(req.body?.email ?? '').trim() || null,
+          cityProvince,
+          address: String(req.body?.address ?? '').trim() || null,
+          bankAccountInfo: String(req.body?.bankAccountInfo ?? '').trim() || null,
+          notes: String(req.body?.notes ?? '').trim() || null,
+          status: 'active',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await writeAuditLog(db, actor.id, 'central_supplier_umkm_created', 'suppliers', id, {
+          name,
+          code,
+          partnerKind,
+        });
+        return res.status(201).json({
+          ok: true,
+          id,
+          code,
+          message: `Data ${partnerKind === 'umkm' ? 'Mitra UMKM' : 'Pemasok'} "${name}" berhasil disimpan.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menyimpan data pemasok / UMKM.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/admin/pricing/suppliers/:id',
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '').trim();
+      try {
+        const existing = await db.select().from(suppliers).where(eq(suppliers.id, id)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Data pemasok / UMKM tidak ditemukan.' });
+        }
+        const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+        if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
+          updates.name = req.body.name.trim();
+        }
+        if (typeof req.body?.partnerKind === 'string' && ['pemasok', 'umkm', 'produsen'].includes(req.body.partnerKind)) {
+          updates.partnerKind = req.body.partnerKind;
+        }
+        if (req.body?.contactPerson !== undefined) {
+          updates.contactPerson = String(req.body.contactPerson ?? '').trim() || '-';
+        }
+        if (req.body?.phone !== undefined) {
+          updates.phone = String(req.body.phone ?? '').trim() || '-';
+        }
+        if (req.body?.cityProvince !== undefined || req.body?.city !== undefined) {
+          updates.cityProvince =
+            String(req.body?.cityProvince ?? req.body?.city ?? '').trim() || 'Indonesia';
+        }
+        for (const f of ['email', 'address', 'bankAccountInfo', 'notes', 'status'] as const) {
+          if (req.body?.[f] !== undefined) {
+            updates[f] = String(req.body[f] ?? '').trim() || null;
+          }
+        }
+        await db.update(suppliers).set(updates).where(eq(suppliers.id, id));
+        await writeAuditLog(db, actor.id, 'central_supplier_umkm_updated', 'suppliers', id, updates);
+        return res.json({ ok: true, message: 'Data pemasok / UMKM berhasil diperbarui.' });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui data pemasok / UMKM.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 4. HPP Source-Aware Entry (Self-Produced, Supplier, or Simple UMKM Modal)
   // ---------------------------------------------------------------------------
   app.post(
     '/api/admin/pricing/hpp',
@@ -1463,33 +1781,11 @@ export function registerCentralPricingRoutes(app: Express) {
       const variantKey = variantId || '__BASE__';
       const effectiveFrom = String(req.body?.effectiveFrom ?? '').trim() || new Date().toISOString();
       const changeReason =
-        String(req.body?.changeReason ?? '').trim() || 'Pembaruan struktur komponen HPP & biaya produk';
+        String(req.body?.changeReason ?? '').trim() || 'Pembaruan struktur HPP / modal produk';
       const applyImmediately = Boolean(req.body?.applyImmediately) && isSuperAdmin;
 
       if (!productId) {
         return res.status(400).json({ ok: false, message: 'Product ID wajib dipilih.' });
-      }
-
-      const hppCalc = calculateProductHppFromBreakdown({
-        rawMaterialMainCost: Number(req.body?.rawMaterialMainCost ?? 0),
-        rawMaterialAuxCost: Number(req.body?.rawMaterialAuxCost ?? 0),
-        packagingPrimaryCost: Number(req.body?.packagingPrimaryCost ?? 0),
-        packagingSecondaryLabelCost: Number(req.body?.packagingSecondaryLabelCost ?? 0),
-        directLaborCost: Number(req.body?.directLaborCost ?? 0),
-        productionUtilitiesCost: Number(req.body?.productionUtilitiesCost ?? 0),
-        equipmentDepreciationCost: Number(req.body?.equipmentDepreciationCost ?? 0),
-        qualityControlCost: Number(req.body?.qualityControlCost ?? 0),
-        productionWasteCost: Number(req.body?.productionWasteCost ?? 0),
-        otherProductionCost: Number(req.body?.otherProductionCost ?? 0),
-        batchOutputUnits: Number(req.body?.batchOutputUnits ?? 0),
-        sellableUnits: Number(req.body?.sellableUnits ?? 0),
-        companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
-        hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
-        taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
-      });
-
-      if (!hppCalc.valid) {
-        return res.status(400).json({ ok: false, message: hppCalc.error });
       }
 
       try {
@@ -1498,26 +1794,140 @@ export function registerCentralPricingRoutes(app: Express) {
           return res.status(404).json({ ok: false, message: 'Produk tidak ditemukan.' });
         }
         const prod = prodRows[0];
+
+        const sourceTypeRaw = String(req.body?.sourceType ?? prod.sourceType ?? 'SELF_PRODUCED').trim();
+        const sourceType: ProductSourceType = PRODUCT_SOURCE_TYPES.includes(sourceTypeRaw as any)
+          ? (sourceTypeRaw as ProductSourceType)
+          : 'SELF_PRODUCED';
+
+        const parseNullable = (v: unknown): number | null => {
+          if (v === null || v === undefined || String(v).trim() === '') return null;
+          const n = Math.round(Number(v));
+          return Number.isFinite(n) ? n : null;
+        };
+
+        let unitHppAmount = 0;
+        let totalCost = 0;
+        let payloadObj: Record<string, unknown> = {};
+        let hppCompletenessStatus: HppCompletenessStatus = 'VERIFIED';
+
+        if (sourceType === 'SUPPLIER_PURCHASED' || sourceType === 'UMKM_LOCAL') {
+          const supplierId = req.body?.supplierId !== undefined ? String(req.body.supplierId ?? '').trim() || null : prod.supplierId;
+          let supplierOrUmkmName =
+            req.body?.supplierOrUmkmName !== undefined
+              ? String(req.body.supplierOrUmkmName ?? '').trim() || null
+              : prod.supplierOrUmkmName;
+          if (supplierId && !supplierOrUmkmName) {
+            const sr = await db.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+            if (sr[0]?.name) supplierOrUmkmName = sr[0].name;
+          }
+
+          const procCalc = calculateProcurementOrUmkmHpp({
+            sourceType,
+            purchasePricePerUnit: Number(req.body?.purchasePricePerUnit ?? 0),
+            purchaseUnitLabel: String(req.body?.purchaseUnitLabel ?? prod.unitLabel ?? 'Unit'),
+            unitsPerPurchasePack: Number(req.body?.unitsPerPurchasePack ?? 1),
+            purchaseQty: Number(req.body?.purchaseQty ?? 1),
+            purchaseDiscountAmount: Number(req.body?.purchaseDiscountAmount ?? 0),
+            freightCost: parseNullable(req.body?.freightCost),
+            repackagingCost: parseNullable(req.body?.repackagingCost),
+            handlingCost: parseNullable(req.body?.handlingCost),
+            otherDirectCost: parseNullable(req.body?.otherDirectCost),
+            companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+            hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+            taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+            requestedCompletenessStatus: HPP_COMPLETENESS_STATUSES.includes(req.body?.requestedCompletenessStatus)
+              ? req.body.requestedCompletenessStatus
+              : undefined,
+          });
+          if (!procCalc.valid) {
+            return res.status(400).json({ ok: false, message: procCalc.error });
+          }
+          unitHppAmount = procCalc.unitHppAmount;
+          totalCost = procCalc.netPurchaseTotal + procCalc.knownDirectCostsTotal;
+          hppCompletenessStatus = procCalc.hppCompletenessStatus;
+          payloadObj = {
+            sourceType,
+            hppCompletenessStatus,
+            supplierId,
+            supplierOrUmkmName,
+            purchaseUnitLabel: procCalc.purchaseUnitLabel,
+            unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
+            purchasePricePerUnit: Math.round(Number(req.body?.purchasePricePerUnit ?? 0)),
+            purchaseQty: procCalc.purchaseQty,
+            purchaseDiscountAmount: procCalc.purchaseDiscountAmount,
+            freightCost: procCalc.freightCost,
+            repackagingCost: procCalc.repackagingCost,
+            handlingCost: procCalc.handlingCost,
+            otherDirectCost: procCalc.otherDirectCost,
+            purchaseDate: req.body?.purchaseDate ? String(req.body.purchaseDate).trim() : null,
+            proofUrl: req.body?.proofUrl ? String(req.body.proofUrl).trim() : null,
+            agreementNotes: req.body?.agreementNotes ? String(req.body.agreementNotes).trim() : null,
+            unknownCostFields: procCalc.unknownCostFields,
+            rawMaterialMainCost: procCalc.netPurchaseTotal,
+            rawMaterialAuxCost: 0,
+            packagingPrimaryCost: procCalc.repackagingCost ?? 0,
+            packagingSecondaryLabelCost: 0,
+            directLaborCost: 0,
+            productionUtilitiesCost: 0,
+            equipmentDepreciationCost: 0,
+            qualityControlCost: procCalc.handlingCost ?? 0,
+            productionWasteCost: 0,
+            otherProductionCost: (procCalc.freightCost ?? 0) + (procCalc.otherDirectCost ?? 0),
+            batchOutputUnits: procCalc.totalSellableUnits,
+            sellableUnits: procCalc.totalSellableUnits,
+            totalProductionCost: totalCost,
+            unitHppAmount,
+            companyOpsCostPerUnit: Math.max(0, Math.round(Number(req.body?.companyOpsCostPerUnit ?? 0))),
+            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(req.body?.hubDistributionCostPerUnit ?? 0))),
+            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(req.body?.taxAndTransactionFeePerUnit ?? 0))),
+          };
+        } else {
+          const hppCalc = calculateProductHppFromBreakdown({
+            rawMaterialMainCost: Number(req.body?.rawMaterialMainCost ?? 0),
+            rawMaterialAuxCost: Number(req.body?.rawMaterialAuxCost ?? 0),
+            packagingPrimaryCost: Number(req.body?.packagingPrimaryCost ?? 0),
+            packagingSecondaryLabelCost: Number(req.body?.packagingSecondaryLabelCost ?? 0),
+            directLaborCost: Number(req.body?.directLaborCost ?? 0),
+            productionUtilitiesCost: Number(req.body?.productionUtilitiesCost ?? 0),
+            equipmentDepreciationCost: Number(req.body?.equipmentDepreciationCost ?? 0),
+            qualityControlCost: Number(req.body?.qualityControlCost ?? 0),
+            productionWasteCost: Number(req.body?.productionWasteCost ?? 0),
+            otherProductionCost: Number(req.body?.otherProductionCost ?? 0),
+            batchOutputUnits: Number(req.body?.batchOutputUnits ?? 0),
+            sellableUnits: Number(req.body?.sellableUnits ?? 0),
+            companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+            hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+            taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+          });
+          if (!hppCalc.valid) {
+            return res.status(400).json({ ok: false, message: hppCalc.error });
+          }
+          unitHppAmount = hppCalc.unitHppAmount;
+          totalCost = hppCalc.totalProductionCost;
+          hppCompletenessStatus =
+            req.body?.requestedCompletenessStatus === 'PROVISIONAL' ||
+            req.body?.requestedCompletenessStatus === 'NEEDS_UPDATE'
+              ? req.body.requestedCompletenessStatus
+              : 'VERIFIED';
+          payloadObj = {
+            sourceType: 'SELF_PRODUCED',
+            hppCompletenessStatus,
+            unknownCostFields: [],
+            ...hppCalc.breakdown,
+            batchOutputUnits: hppCalc.batchOutputUnits,
+            sellableUnits: hppCalc.sellableUnits,
+            totalProductionCost: hppCalc.totalProductionCost,
+            unitHppAmount,
+            companyOpsCostPerUnit: Math.max(0, Math.round(Number(req.body?.companyOpsCostPerUnit ?? 0))),
+            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(req.body?.hubDistributionCostPerUnit ?? 0))),
+            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(req.body?.taxAndTransactionFeePerUnit ?? 0))),
+          };
+        }
+
         const nowIso = new Date().toISOString();
         const proposalId = crypto.randomUUID();
         const proposalNumber = generateOperationalCode('HPP', crypto.randomBytes(3).toString('hex'));
-
-        const payloadJson = JSON.stringify({
-          ...hppCalc.breakdown,
-          batchOutputUnits: hppCalc.batchOutputUnits,
-          sellableUnits: hppCalc.sellableUnits,
-          totalProductionCost: hppCalc.totalProductionCost,
-          unitHppAmount: hppCalc.unitHppAmount,
-          companyOpsCostPerUnit: Math.max(0, Math.round(Number(req.body?.companyOpsCostPerUnit ?? 0))),
-          hubDistributionCostPerUnit: Math.max(
-            0,
-            Math.round(Number(req.body?.hubDistributionCostPerUnit ?? 0))
-          ),
-          taxAndTransactionFeePerUnit: Math.max(
-            0,
-            Math.round(Number(req.body?.taxAndTransactionFeePerUnit ?? 0))
-          ),
-        });
 
         await db.insert(pricingChangeProposals).values({
           id: proposalId,
@@ -1528,9 +1938,9 @@ export function registerCentralPricingRoutes(app: Express) {
           variantKey,
           targetPriceType: 'hpp',
           oldAmount: prod.verifiedHppAmount ?? null,
-          proposedAmount: hppCalc.unitHppAmount,
+          proposedAmount: unitHppAmount,
           oldValueJson: prod.verifiedHppAmount != null ? JSON.stringify({ unitHppAmount: prod.verifiedHppAmount }) : null,
-          newValueJson: payloadJson,
+          newValueJson: JSON.stringify(payloadObj),
           effectiveFrom,
           changeReason,
           status: applyImmediately ? 'APPROVED' : 'PENDING_FINANCE_REVIEW',
@@ -1548,7 +1958,9 @@ export function registerCentralPricingRoutes(app: Express) {
 
         await writeAuditLog(db, actor.id, 'central_hpp_submitted', 'pricing_change_proposals', proposalId, {
           productId,
-          unitHppAmount: hppCalc.unitHppAmount,
+          sourceType,
+          hppCompletenessStatus,
+          unitHppAmount,
           applyImmediately,
         });
 
@@ -1556,12 +1968,14 @@ export function registerCentralPricingRoutes(app: Express) {
           ok: true,
           proposalId,
           proposalNumber,
-          unitHppAmount: hppCalc.unitHppAmount,
-          totalProductionCost: hppCalc.totalProductionCost,
+          sourceType,
+          hppCompletenessStatus,
+          unitHppAmount,
+          totalProductionCost: totalCost,
           status: applyImmediately ? 'APPLIED' : 'PENDING_FINANCE_REVIEW',
           message: applyImmediately
-            ? `HPP per unit Rp${hppCalc.unitHppAmount.toLocaleString('id-ID')} langsung diaktifkan & dicatat ke riwayat.`
-            : `Usulan HPP ${proposalNumber} (Rp${hppCalc.unitHppAmount.toLocaleString('id-ID')}/unit) dikirim ke antrean verifikasi Admin Keuangan.`,
+            ? `HPP per unit Rp${unitHppAmount.toLocaleString('id-ID')} (${hppCompletenessStatus}) langsung diaktifkan.`
+            : `Usulan HPP ${proposalNumber} (Rp${unitHppAmount.toLocaleString('id-ID')}/unit) dikirim ke antrean verifikasi Admin Keuangan.`,
         });
       } catch (err) {
         return res.status(500).json({
@@ -1573,7 +1987,7 @@ export function registerCentralPricingRoutes(app: Express) {
   );
 
   // ---------------------------------------------------------------------------
-  // 5. Interactive Price & Margin Calculator Simulation
+  // 5. Interactive Price, Margin & 7-Point Feasibility Simulator
   // ---------------------------------------------------------------------------
   app.post('/api/admin/pricing/calculator/simulate', canViewPricing, async (req: AuthedRequest, res: Response) => {
     const db = getDb()!;
@@ -1597,6 +2011,33 @@ export function registerCentralPricingRoutes(app: Express) {
       affiliateCalculationRule: policy.promoAffiliateCalculationRule,
     });
     return res.json({ ok: true, simulation: result });
+  });
+
+  app.post('/api/admin/pricing/feasibility/evaluate', canViewPricing, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const policy = await getCentralPricingPolicy(db);
+    const eligibility = evaluatePricingEligibility({
+      hppUnitAmount: req.body?.hppUnitAmount != null ? Number(req.body.hppUnitAmount) : null,
+      hppCompletenessStatus: req.body?.hppCompletenessStatus ?? null,
+      sourceType: req.body?.sourceType ?? 'SELF_PRODUCED',
+      unknownCostFields: Array.isArray(req.body?.unknownCostFields) ? req.body.unknownCostFields : [],
+      retailPriceAmount:
+        req.body?.retailPriceAmount != null ? Number(req.body.retailPriceAmount) : null,
+      hubPriceAmount: req.body?.hubPriceAmount != null ? Number(req.body.hubPriceAmount) : null,
+      companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+      hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+      taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+      promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
+      promoBorneBy: req.body?.promoBorneBy === 'hub' ? 'hub' : 'company',
+      hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
+      affiliateCommissionBps: Number(
+        req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
+      ),
+      roundingMode: (req.body?.roundingMode as RoundingMode) ?? policy.roundingMode,
+      minCentralContributionAmount: policy.minCentralContributionAmount,
+      affiliateCalculationRule: policy.promoAffiliateCalculationRule,
+    });
+    return res.json({ ok: true, eligibility });
   });
 
   // ---------------------------------------------------------------------------

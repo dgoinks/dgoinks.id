@@ -1,6 +1,11 @@
 import { CheckCircle2, FileClock, Save, Settings2, ShieldAlert, TrendingUp, XCircle } from 'lucide-react';
 import { useState } from 'react';
-import type { RoundingMode } from '../../../shared/centralPricing';
+import {
+  formatHppCompletenessLabel,
+  formatPricingEligibilityLabel,
+  formatProductSourceTypeLabel,
+  type RoundingMode,
+} from '../../../shared/centralPricing';
 import { apiFetch } from '../../../utils/sessionClient';
 import { Button } from '../../ui/Button';
 import { formatPct, formatRp, type PricingWorkspacePayload } from './AdminPricingTypes';
@@ -22,7 +27,7 @@ export function AdminPricingGovernancePanels({
   onRefresh,
   onFeedback,
 }: GovernanceProps) {
-  const [marginFilter, setMarginFilter] = useState<'all' | 'missing_hpp' | 'low_margin' | 'low_contrib'>('all');
+  const [marginFilter, setMarginFilter] = useState<'all' | 'missing_hpp' | 'low_margin' | 'low_contrib' | 'provisional'>('all');
   const [logSearch, setLogSearch] = useState('');
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -54,6 +59,9 @@ export function AdminPricingGovernancePanels({
     const s = data.marginSummary;
     const rows = data.products.filter((p) => {
       if (marginFilter === 'missing_hpp') return p.hppStatus === 'BELUM DIISI';
+      if (marginFilter === 'provisional') {
+        return p.hppCompletenessStatus === 'PROVISIONAL' || p.hppCompletenessStatus === 'NEEDS_UPDATE';
+      }
       if (marginFilter === 'low_margin') {
         return p.simulation.hubGrossMarginPct != null && !p.simulation.hubMarginMeetsTarget;
       }
@@ -75,11 +83,11 @@ export function AdminPricingGovernancePanels({
             <p className="mt-0.5 text-[11px] text-[#68716B]">Promo aktif: {s.activePromosCount}</p>
           </div>
           <div className="rounded-[14px] border border-[#E7EBE8] bg-[#FFFFFF] p-4">
-            <p className="text-[11px] text-[#68716B]">HPP Belum Diisi</p>
+            <p className="text-[11px] text-[#68716B]">HPP Belum Diisi / Sementara</p>
             <p className={`mt-1 font-display text-2xl font-bold ${s.missingHppCount > 0 ? 'text-[#9F303F]' : 'text-[#174B3D]'}`}>
-              {s.missingHppCount}
+              {s.missingHppCount} / {s.provisionalHppCount}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#68716B]">Wajib dilengkapi sebelum rilis harga</p>
+            <p className="mt-0.5 text-[11px] text-[#68716B]">Kosong: {s.missingHppCount} · Sementara: {s.provisionalHppCount}</p>
           </div>
           <div className="rounded-[14px] border border-[#E7EBE8] bg-[#FFFFFF] p-4">
             <p className="text-[11px] text-[#68716B]">Margin Hub &lt; {(data.policy.defaultHubMarginTargetBps / 100).toFixed(0)}%</p>
@@ -102,6 +110,7 @@ export function AdminPricingGovernancePanels({
             [
               ['all', 'Semua SKU'],
               ['missing_hpp', 'HPP Belum Diisi'],
+              ['provisional', 'HPP Sementara'],
               ['low_margin', 'Margin Hub Rendah'],
               ['low_contrib', 'Kontribusi Pusat Kurang'],
             ] as const
@@ -121,18 +130,66 @@ export function AdminPricingGovernancePanels({
           ))}
         </div>
 
-        <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
+        {/* Mobile-First Cards (< md) */}
+        <div className="grid grid-cols-1 gap-3 md:hidden tabular-nums">
+          {rows.map((p) => (
+            <div key={p.id} className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-display text-sm font-bold text-[#171A18]">{p.name}</p>
+                  <p className="font-mono text-[11px] text-[#68716B]">
+                    {p.sku || '-'} · {formatProductSourceTypeLabel(p.sourceType)}
+                  </p>
+                </div>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                    p.eligibility.status === 'LAYAK'
+                      ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                      : p.eligibility.status === 'PERLU_TINJAUAN'
+                        ? 'border-[#F6D58E] bg-[#FEF7E0] text-[#9A5B00]'
+                        : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                  }`}
+                >
+                  {formatPricingEligibilityLabel(p.eligibility.status)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 rounded-[12px] bg-[#F8FAF8] p-2.5 text-[11px]">
+                <div>
+                  <span className="text-[#68716B]">HPP ({formatHppCompletenessLabel(p.hppCompletenessStatus)})</span>
+                  <p className="font-mono font-bold text-[#171A18]">{formatRp(p.hppUnitAmount)}</p>
+                </div>
+                <div>
+                  <span className="text-[#68716B]">Margin HUB</span>
+                  <p className="font-mono font-bold text-[#174B3D]">{formatPct(p.simulation.hubGrossMarginPct)}</p>
+                </div>
+                <div>
+                  <span className="text-[#68716B]">Komisi Aff. 5%</span>
+                  <p className="font-mono text-[#68716B]">{formatRp(p.simulation.affiliateCommissionAmount)}</p>
+                </div>
+                <div>
+                  <span className="text-[#68716B]">Kontribusi Setelah Komisi</span>
+                  <p className="font-mono font-bold text-[#171A18]">
+                    {formatRp(p.eligibility.contributionAfterCommission)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop Table (>= md) */}
+        <div className="hidden md:block rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
               <tr>
-                <th className="px-3.5 py-2.5 font-semibold">SKU / Produk</th>
+                <th className="px-3.5 py-2.5 font-semibold">SKU / Produk / Sumber</th>
                 <th className="px-3.5 py-2.5 text-right font-semibold">HPP</th>
                 <th className="px-3.5 py-2.5 text-right font-semibold">Harga Hub</th>
                 <th className="px-3.5 py-2.5 text-right font-semibold">Harga Resmi</th>
                 <th className="px-3.5 py-2.5 text-right font-semibold">Margin Hub</th>
-                <th className="px-3.5 py-2.5 text-right font-semibold">Laba Kotor Pusat</th>
+                <th className="px-3.5 py-2.5 text-right font-semibold">Sblm Komisi</th>
                 <th className="px-3.5 py-2.5 text-right font-semibold">Komisi Aff. 5%</th>
-                <th className="px-3.5 py-2.5 text-right font-semibold">Kontribusi Bersih</th>
+                <th className="px-3.5 py-2.5 text-right font-semibold">Stlh Komisi</th>
                 <th className="px-3.5 py-2.5 font-semibold">Kelayakan</th>
               </tr>
             </thead>
@@ -141,13 +198,18 @@ export function AdminPricingGovernancePanels({
                 <tr key={p.id} className="hover:bg-[#F8FAF8]">
                   <td className="px-3.5 py-2.5">
                     <p className="font-semibold text-[#171A18]">{p.name}</p>
-                    <p className="font-mono text-[11px] text-[#68716B]">{p.sku || '-'}</p>
+                    <p className="font-mono text-[11px] text-[#68716B]">
+                      {p.sku || '-'} · {formatProductSourceTypeLabel(p.sourceType)}
+                    </p>
                   </td>
                   <td className="px-3.5 py-2.5 text-right font-mono">
                     {p.hppStatus === 'BELUM DIISI' ? (
                       <span className="font-bold text-[#9F303F]">BELUM DIISI</span>
                     ) : (
-                      formatRp(p.hppUnitAmount)
+                      <div>
+                        <p className="font-semibold text-[#171A18]">{formatRp(p.hppUnitAmount)}</p>
+                        <p className="text-[10px] text-[#68716B]">{formatHppCompletenessLabel(p.hppCompletenessStatus)}</p>
+                      </div>
                     )}
                   </td>
                   <td className="px-3.5 py-2.5 text-right font-mono">{formatRp(p.hubPrice)}</td>
@@ -177,11 +239,15 @@ export function AdminPricingGovernancePanels({
                   </td>
                   <td className="px-3.5 py-2.5">
                     <span
-                      className={`font-semibold ${
-                        p.simulation.financiallyViable ? 'text-[#174B3D]' : 'text-[#9F303F]'
+                      className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        p.eligibility.status === 'LAYAK'
+                          ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                          : p.eligibility.status === 'PERLU_TINJAUAN'
+                            ? 'border-[#F6D58E] bg-[#FEF7E0] text-[#9A5B00]'
+                            : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
                       }`}
                     >
-                      {p.simulation.financiallyViable ? 'Layak' : p.simulation.warnings[0]?.code ?? 'Cek Ulang'}
+                      {formatPricingEligibilityLabel(p.eligibility.status)}
                     </span>
                   </td>
                 </tr>
@@ -194,7 +260,7 @@ export function AdminPricingGovernancePanels({
   }
 
   if (mode === 'pricing_history') {
-    const filteredLogs = data.historyLogs.filter((l) => {
+    const filteredLogs = (data.historyLogs ?? []).filter((l) => {
       const q = logSearch.trim().toLowerCase();
       if (!q) return true;
       return (

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyPriceRounding,
+  calculateProcurementOrUmkmHpp,
   calculateProductHppFromBreakdown,
   canTransitionPriceProposal,
   DEFAULT_CENTRAL_PRICING_POLICY,
+  evaluatePricingEligibility,
   evaluatePromotionForOrderLines,
   resolveScheduledEffectiveTierPrice,
   simulateCentralPricing,
@@ -263,4 +265,83 @@ test('Multi-step approval transitions enforce Draft -> Finance -> Super Admin fl
   assert.equal(canTransitionPriceProposal('PENDING_FINANCE_REVIEW', 'PENDING_SUPER_ADMIN_APPROVAL'), true);
   assert.equal(canTransitionPriceProposal('PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED'), true);
   assert.equal(canTransitionPriceProposal('REJECTED', 'APPROVED'), false);
+});
+
+test('Procurement HPP supports unit pack conversion, purchase discount, and known extra costs', () => {
+  const res = calculateProcurementOrUmkmHpp({
+    sourceType: 'SUPPLIER_PURCHASED',
+    purchasePricePerUnit: 120_000, // per karton
+    purchaseUnitLabel: 'Karton',
+    unitsPerPurchasePack: 10, // 10 pcs per karton
+    purchaseQty: 5, // 5 karton = 50 pcs
+    purchaseDiscountAmount: 25_000, // net purchase = 575_000 -> 11_500/pc
+    freightCost: 50_000,
+    repackagingCost: 0,
+    handlingCost: 0,
+    otherDirectCost: 0, // allocated direct = 50_000 / 50 = 1_000/pc
+  });
+
+  assert.equal(res.valid, true);
+  assert.equal(res.totalSellableUnits, 50);
+  assert.equal(res.netModalPerUnit, 11_500);
+  assert.equal(res.allocatedDirectCostPerUnit, 1_000);
+  assert.equal(res.unitHppAmount, 12_500);
+  assert.equal(res.unknownCostFields.length, 0);
+  assert.equal(res.hppCompletenessStatus, 'VERIFIED');
+});
+
+test('UMKM modal-only HPP preserves unknown extra costs as null (never fabricated) and sets PROVISIONAL', () => {
+  const res = calculateProcurementOrUmkmHpp({
+    sourceType: 'UMKM_LOCAL',
+    purchasePricePerUnit: 63_000,
+    purchaseUnitLabel: 'Botol',
+    unitsPerPurchasePack: 1,
+    purchaseQty: 1,
+    freightCost: null,
+    repackagingCost: null,
+    handlingCost: null,
+    otherDirectCost: null,
+  });
+
+  assert.equal(res.valid, true);
+  assert.equal(res.unitHppAmount, 63_000);
+  assert.equal(res.freightCost, null);
+  assert.equal(res.unknownCostFields.length, 4);
+  assert.equal(res.hppCompletenessStatus, 'PROVISIONAL');
+});
+
+test('evaluatePricingEligibility runs all 7 checks and distinguishes LAYAK, PERLU_TINJAUAN, and TIDAK_LAYAK', () => {
+  const layak = evaluatePricingEligibility({
+    hppUnitAmount: 63_000,
+    hppCompletenessStatus: 'VERIFIED',
+    retailPriceAmount: 100_000,
+    hubPriceAmount: 80_000,
+  });
+  assert.equal(layak.status, 'LAYAK');
+  assert.equal(layak.canPublishDirectly, true);
+  assert.equal(layak.hubMarginPct, 20);
+  assert.equal(layak.contributionBeforeCommission, 17_000);
+  assert.equal(layak.affiliateCommissionAmount, 5_000);
+  assert.equal(layak.contributionAfterCommission, 12_000);
+  assert.equal(layak.checks.length, 7);
+  assert.equal(layak.checks.every((c) => c.passed), true);
+
+  const provisionalUmkm = evaluatePricingEligibility({
+    hppUnitAmount: 63_000,
+    hppCompletenessStatus: 'PROVISIONAL',
+    unknownCostFields: ['Biaya kirim dari pemasok/UMKM'],
+    retailPriceAmount: 100_000,
+    hubPriceAmount: 80_000,
+  });
+  assert.equal(provisionalUmkm.status, 'PERLU_TINJAUAN');
+  assert.equal(provisionalUmkm.canPublishDirectly, true);
+
+  const komisibesar = evaluatePricingEligibility({
+    hppUnitAmount: 78_000,
+    hppCompletenessStatus: 'VERIFIED',
+    retailPriceAmount: 100_000,
+    hubPriceAmount: 80_000,
+  });
+  assert.equal(komisibesar.status, 'TIDAK_LAYAK');
+  assert.equal(komisibesar.canPublishDirectly, false);
 });

@@ -146,7 +146,7 @@ export function AdminPricingChannelPromoPanels({
     return (
       <div className="space-y-5 text-xs">
         <div className="grid gap-5 lg:grid-cols-12">
-          <div className="lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3.5 self-start">
+          <div className="min-w-0 lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3.5 self-start">
             <h3 className="font-display text-sm font-bold text-[#171A18] flex items-center gap-2 border-b border-[#E7EBE8] pb-2.5">
               {isHubMode ? (
                 <Store className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
@@ -379,7 +379,7 @@ export function AdminPricingChannelPromoPanels({
           </div>
 
           {/* Right Table */}
-          <div className="lg:col-span-7 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
+          <div className="min-w-0 lg:col-span-7 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
                 <tr>
@@ -512,7 +512,7 @@ export function AdminPricingChannelPromoPanels({
       <div className="grid gap-5 lg:grid-cols-12 text-xs">
         <form
           onSubmit={handleCreatePromo}
-          className="lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3 self-start"
+          className="min-w-0 lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3 self-start"
         >
           <h3 className="font-display text-sm font-bold text-[#171A18] flex items-center gap-2 border-b border-[#E7EBE8] pb-2.5">
             <Percent className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
@@ -763,7 +763,7 @@ export function AdminPricingChannelPromoPanels({
           </Button>
         </form>
 
-        <div className="lg:col-span-7 space-y-3">
+        <div className="min-w-0 lg:col-span-7 space-y-3">
           {data.promotions.length === 0 ? (
             <div className="rounded-[16px] border border-dashed border-[#E7EBE8] bg-[#FFFFFF] p-6 text-center text-[#68716B]">
               Belum ada kampanye promosi terpusat.
@@ -867,7 +867,7 @@ export function AdminPricingChannelPromoPanels({
     <div className="grid gap-5 lg:grid-cols-12 text-xs">
       <form
         onSubmit={handleSaveBundle}
-        className="lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3.5 self-start"
+        className="min-w-0 lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3.5 self-start"
       >
         <h3 className="font-display text-sm font-bold text-[#171A18] flex items-center gap-2 border-b border-[#E7EBE8] pb-2.5">
           <CalendarClock className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
@@ -1024,7 +1024,7 @@ export function AdminPricingChannelPromoPanels({
         </Button>
       </form>
 
-      <div className="lg:col-span-7 space-y-3">
+      <div className="min-w-0 lg:col-span-7 space-y-3">
         {data.bundles.length === 0 ? (
           <div className="rounded-[16px] border border-dashed border-[#E7EBE8] bg-[#FFFFFF] p-6 text-center text-[#68716B]">
             Belum ada paket bundling aktif.

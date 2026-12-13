@@ -927,4 +927,260 @@ describe('CENTRALIZED PRODUCT PRICING MANAGEMENT — Full 13-Scenario Integratio
     assert.equal(typeof ov.data.kpis.todayOrdersCount, 'number');
     assert.equal(typeof ov.data.kpis.pendingPricingApprovalsCount, 'number');
   });
+
+  let umkmSupplierId = '';
+  let umkmProductId = '';
+
+  test('13. Supplier & UMKM Mitra Lokal CRUD & RBAC enforcement', async () => {
+    // Non-admin (Hub) must be rejected
+    const forbidden = await apiJson('/api/admin/pricing/suppliers', {
+      method: 'POST',
+      cookie: hubCookie,
+      body: { name: 'Mitra Illegal', partnerKind: 'umkm' },
+    });
+    assert.equal(forbidden.status, 403);
+
+    // Super Admin creates Mitra UMKM
+    const createRes = await apiJson('/api/admin/pricing/suppliers', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        name: 'Koperasi Tani Maju UMKM',
+        partnerKind: 'umkm',
+        contactPerson: 'Ibu Sari',
+        phone: '08123456789',
+        city: 'Sleman, DIY',
+        notes: 'Pemasok madu hutan & jahe merah UMKM',
+      },
+    });
+    assert.equal(createRes.status, 201, JSON.stringify(createRes.data));
+    umkmSupplierId = createRes.data.id;
+
+    // Patch Mitra UMKM
+    const patchRes = await apiJson(`/api/admin/pricing/suppliers/${umkmSupplierId}`, {
+      method: 'PATCH',
+      cookie: superAdminCookie,
+      body: {
+        city: 'Yogyakarta',
+        notes: 'Terverifikasi rutin',
+      },
+    });
+    assert.equal(patchRes.status, 200);
+
+    const listRes = await apiJson('/api/admin/pricing/suppliers', { cookie: superAdminCookie });
+    assert.equal(listRes.status, 200);
+    const saved = listRes.data.suppliers.find((s: any) => s.id === umkmSupplierId);
+    assert.ok(saved);
+    assert.equal(saved.partnerKind, 'umkm');
+    assert.equal(saved.cityProvince, 'Yogyakarta');
+    assert.equal(saved.city, 'Yogyakarta');
+  });
+
+  test('14. SUPPLIER_PURCHASED pack-to-unit conversion + freight cost calculation', async () => {
+    const supProd = await apiJson('/api/admin/pricing/products', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        name: 'DGOINKS Sari Lemon Murni',
+        sku: 'DGO-LEMON-SUP',
+        sourceType: 'SUPPLIER_PURCHASED',
+        supplierId: umkmSupplierId,
+        unitLabel: 'Botol',
+        status: 'active',
+      },
+    });
+    assert.equal(supProd.status, 201, JSON.stringify(supProd.data));
+
+    // 2 Karton @ Rp 240.000 (isi 10 botol/karton = 20 botol), ongkos kirim Rp 20.000 -> total Rp 500.000 / 20 = Rp 25.000/botol
+    const hppSup = await apiJson('/api/admin/pricing/hpp', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        productId: supProd.data.id,
+        sourceType: 'SUPPLIER_PURCHASED',
+        supplierId: umkmSupplierId,
+        purchasePricePerUnit: 240000,
+        purchaseUnitLabel: 'Karton',
+        unitsPerPurchasePack: 10,
+        purchaseQty: 2,
+        purchaseDiscountAmount: 0,
+        freightCost: 20000,
+        applyImmediately: true,
+        changeReason: 'Pembelian perdana karton dari pemasok',
+      },
+    });
+    assert.equal(hppSup.status, 201, JSON.stringify(hppSup.data));
+    assert.equal(hppSup.data.unitHppAmount, 25000);
+    assert.equal(hppSup.data.sourceType, 'SUPPLIER_PURCHASED');
+  });
+
+  test('15. UMKM_LOCAL simple modal publish (PROVISIONAL + null optional costs) & immutable historical order snapshot', async () => {
+    const umkmWiz = await apiJson('/api/admin/pricing/wizard-save', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        mode: 'publish',
+        name: 'Madu Hutan UMKM Nusantara',
+        sku: 'DGO-MADU-UMKM1',
+        sourceType: 'UMKM_LOCAL',
+        supplierId: umkmSupplierId,
+        supplierOrUmkmName: 'Koperasi Tani Maju UMKM',
+        unitLabel: 'Botol',
+        weightVolumeLabel: '350 g',
+        shortDescription: 'Madu hutan alami dari mitra UMKM lokal terkurasi.',
+        hpp: {
+          enabled: true,
+          sourceType: 'UMKM_LOCAL',
+          purchasePricePerUnit: 35000,
+          purchaseUnitLabel: 'Botol',
+          unitsPerPurchasePack: 1,
+          purchaseQty: 1,
+          purchaseDiscountAmount: 0,
+          // Deliberately leave freightCost, repackagingCost, handlingCost, otherDirectCost null/blank
+          freightCost: null,
+          repackagingCost: null,
+          handlingCost: null,
+          otherDirectCost: null,
+          purchaseDate: '2026-05-01',
+        },
+        pricing: {
+          retailPrice: 65000,
+          hubPrice: 52000, // Hub margin = (65k - 52k)/65k = 20%; HQ = 52k - 35k - 3.25k = 13.75k > 0
+          affiliateEligible: true,
+        },
+        inventory: {
+          warehouseId: hubWarehouseId,
+          initialStock: 15,
+        },
+      },
+    });
+    assert.equal(umkmWiz.status, 201, JSON.stringify(umkmWiz.data));
+    assert.equal(umkmWiz.data.sourceType, 'UMKM_LOCAL');
+    assert.equal(umkmWiz.data.hppCompletenessStatus, 'PROVISIONAL');
+    assert.equal(umkmWiz.data.pricingEligibilityStatus, 'PERLU_TINJAUAN');
+    umkmProductId = umkmWiz.data.id;
+
+    // Verify workspace preserves null optional direct costs and unknownCostFields without fabricating zeros
+    const ws = await apiJson('/api/admin/pricing/workspace', { cookie: superAdminCookie });
+    const umkmRow = ws.data.products.find((p: any) => p.id === umkmProductId);
+    assert.ok(umkmRow);
+    assert.equal(umkmRow.sourceType, 'UMKM_LOCAL');
+    assert.equal(umkmRow.supplierOrUmkmName, 'Koperasi Tani Maju UMKM');
+    assert.equal(umkmRow.hppUnitAmount, 35000);
+    assert.equal(umkmRow.activeHppProfile.freightCost, null);
+    assert.equal(umkmRow.activeHppProfile.repackagingCost, null);
+    assert.equal(umkmRow.unknownCostFields.length, 4);
+    assert.ok(umkmRow.unknownCostFields.includes('Biaya kirim dari pemasok/UMKM'));
+
+    // Place customer order on UMKM product and snapshot HPP = 35,000
+    const umkmOrder = await apiJson('/api/orders', {
+      method: 'POST',
+      cookie: memberCookie,
+      body: {
+        items: [{ productId: umkmProductId, quantity: 1 }],
+        fulfillmentPartnerId: hubPartnerId,
+        deliveryMode: 'pickup',
+        paymentMethod: 'cod',
+        idempotencyKey: 'chk-umkm-snapshot-1',
+      },
+    });
+    assert.equal(umkmOrder.status, 201, JSON.stringify(umkmOrder.data));
+    const umkmOrderId = umkmOrder.data.order.id;
+
+    // Later update UMKM HPP by adding real freightCost = 2000 -> unitHpp becomes 37,000 & VERIFIED
+    const hppUpd = await apiJson('/api/admin/pricing/hpp', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        productId: umkmProductId,
+        sourceType: 'UMKM_LOCAL',
+        supplierId: umkmSupplierId,
+        purchasePricePerUnit: 35000,
+        purchaseUnitLabel: 'Botol',
+        unitsPerPurchasePack: 1,
+        purchaseQty: 1,
+        freightCost: 2000,
+        repackagingCost: 0,
+        handlingCost: 0,
+        otherDirectCost: 0,
+        requestedCompletenessStatus: 'VERIFIED',
+        applyImmediately: true,
+        changeReason: 'Input ongkos kirim aktual batch Mei',
+      },
+    });
+    assert.equal(hppUpd.status, 201, JSON.stringify(hppUpd.data));
+    assert.equal(hppUpd.data.unitHppAmount, 37000);
+    assert.equal(hppUpd.data.hppCompletenessStatus, 'VERIFIED');
+
+    // Past order item HPP snapshot MUST remain 35,000
+    const db = getDb()!;
+    const [snapItem] = await db
+      .select()
+      .from(orderItems)
+      .where(eq(orderItems.orderId, umkmOrderId))
+      .limit(1);
+    assert.ok(snapItem);
+    assert.equal(snapItem.hppSnapshot, 35000);
+  });
+
+  test('16. Feasibility guard blocks TIDAK_LAYAK publish & public/Hub endpoints never leak UMKM/modal data', async () => {
+    // 1. Live 7-point feasibility evaluate detects TIDAK_LAYAK when company contribution after commission is negative
+    const badEval = await apiJson('/api/admin/pricing/feasibility/evaluate', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        hppUnitAmount: 45000,
+        hppCompletenessStatus: 'VERIFIED',
+        sourceType: 'UMKM_LOCAL',
+        retailPriceAmount: 50000,
+        hubPriceAmount: 40000, // 40k - 45k = -5k (underwater!)
+      },
+    });
+    assert.equal(badEval.status, 200);
+    assert.equal(badEval.data.eligibility.status, 'TIDAK_LAYAK');
+    assert.equal(badEval.data.eligibility.canPublishDirectly, false);
+
+    // 2. Publish with underwater pricing via wizard-save must be rejected with 400
+    const blockedWiz = await apiJson('/api/admin/pricing/wizard-save', {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: {
+        mode: 'publish',
+        name: 'Produk Rugi Uji',
+        sku: 'DGO-BAD-001',
+        sourceType: 'UMKM_LOCAL',
+        supplierOrUmkmName: 'Mitra Uji Rugi',
+        hpp: {
+          enabled: true,
+          sourceType: 'UMKM_LOCAL',
+          purchasePricePerUnit: 45000,
+          unitsPerPurchasePack: 1,
+          purchaseQty: 1,
+        },
+        pricing: {
+          retailPrice: 50000,
+          hubPrice: 40000,
+        },
+      },
+    });
+    assert.equal(blockedWiz.status, 400);
+
+    // 3. Strict Confidentiality Check: public & Hub APIs never leak UMKM names, purchase prices, or HPP fields
+    const pubRaw = (await apiJson('/api/products')).rawText;
+    assert.equal(pubRaw.includes('Koperasi Tani Maju UMKM'), false);
+    assert.equal(pubRaw.includes('purchasePricePerUnit'), false);
+    assert.equal(pubRaw.includes('hppCompletenessStatus'), false);
+    assert.equal(pubRaw.includes('freightCost'), false);
+
+    const hubCatRaw = (await apiJson('/api/hub/catalog', { cookie: hubCookie })).rawText;
+    assert.equal(hubCatRaw.includes('Koperasi Tani Maju UMKM'), false);
+    assert.equal(hubCatRaw.includes('purchasePricePerUnit'), false);
+    assert.equal(hubCatRaw.includes('hppCompletenessStatus'), false);
+    assert.equal(hubCatRaw.includes('freightCost'), false);
+
+    const hubPosRaw = (await apiJson('/api/hub/pos/catalog', { cookie: hubCookie })).rawText;
+    assert.equal(hubPosRaw.includes('Koperasi Tani Maju UMKM'), false);
+    assert.equal(hubPosRaw.includes('purchasePricePerUnit'), false);
+    assert.equal(hubPosRaw.includes('verifiedHppAmount'), false);
+  });
 });

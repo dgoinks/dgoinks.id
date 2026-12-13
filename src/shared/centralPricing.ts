@@ -6,6 +6,8 @@ export type RoundingMode = (typeof ROUNDING_MODES)[number];
 
 export const PRICING_SUBMENUS = [
   'pricing_master',
+  'pricing_sources',
+  'pricing_suppliers',
   'pricing_categories',
   'pricing_hpp',
   'pricing_calculator',
@@ -13,12 +15,73 @@ export const PRICING_SUBMENUS = [
   'pricing_retail',
   'pricing_promos',
   'pricing_bundles',
+  'pricing_feasibility',
   'pricing_margins',
   'pricing_history',
   'pricing_approvals',
   'pricing_policy',
 ] as const;
 export type PricingSubmenuId = (typeof PRICING_SUBMENUS)[number];
+
+export const PRODUCT_SOURCE_TYPES = [
+  'SELF_PRODUCED',
+  'SUPPLIER_PURCHASED',
+  'UMKM_LOCAL',
+] as const;
+export type ProductSourceType = (typeof PRODUCT_SOURCE_TYPES)[number];
+
+export const HPP_COMPLETENESS_STATUSES = [
+  'BELUM_DIISI',
+  'PROVISIONAL',
+  'VERIFIED',
+  'NEEDS_UPDATE',
+] as const;
+export type HppCompletenessStatus = (typeof HPP_COMPLETENESS_STATUSES)[number];
+
+export const PRICING_ELIGIBILITY_STATUSES = [
+  'LAYAK',
+  'PERLU_TINJAUAN',
+  'TIDAK_LAYAK',
+] as const;
+export type PricingEligibilityStatus = (typeof PRICING_ELIGIBILITY_STATUSES)[number];
+
+export function formatProductSourceTypeLabel(sourceType: string | null | undefined): string {
+  switch (sourceType) {
+    case 'SUPPLIER_PURCHASED':
+      return 'Pembelian dari Pemasok';
+    case 'UMKM_LOCAL':
+      return 'Produk UMKM / Mitra Lokal';
+    case 'SELF_PRODUCED':
+    default:
+      return 'Produksi Sendiri';
+  }
+}
+
+export function formatHppCompletenessLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'VERIFIED':
+      return 'HPP Terverifikasi';
+    case 'PROVISIONAL':
+      return 'HPP Sementara';
+    case 'NEEDS_UPDATE':
+      return 'Perlu Pembaruan';
+    case 'BELUM_DIISI':
+    default:
+      return 'Belum Diisi';
+  }
+}
+
+export function formatPricingEligibilityLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'LAYAK':
+      return 'Harga Layak';
+    case 'PERLU_TINJAUAN':
+      return 'Perlu Tinjauan';
+    case 'TIDAK_LAYAK':
+    default:
+      return 'Tidak Layak';
+  }
+}
 
 export const APPROVAL_WORKFLOW_STATUSES = [
   'DRAFT',
@@ -226,6 +289,177 @@ export function calculateProductHppFromBreakdown(
     separatedNonHppCostPerUnit,
     totalEconomicCostPerUnit: unitHppAmount + separatedNonHppCostPerUnit,
     breakdown: fields,
+  };
+}
+
+export interface ProcurementOrUmkmHppInput {
+  sourceType: 'SUPPLIER_PURCHASED' | 'UMKM_LOCAL';
+  purchasePricePerUnit: number;
+  purchaseUnitLabel?: string | null;
+  unitsPerPurchasePack?: number;
+  purchaseQty?: number;
+  purchaseDiscountAmount?: number;
+  // Nullable optional costs — null/undefined means unknown/not yet provided (NEVER fabricated as 0)
+  freightCost?: number | null;
+  repackagingCost?: number | null;
+  handlingCost?: number | null;
+  otherDirectCost?: number | null;
+  companyOpsCostPerUnit?: number;
+  hubDistributionCostPerUnit?: number;
+  taxAndTransactionFeePerUnit?: number;
+  markVerified?: boolean;
+  requestedCompletenessStatus?: HppCompletenessStatus | null;
+}
+
+export interface ProcurementOrUmkmHppResult {
+  valid: boolean;
+  error?: string;
+  sourceType: 'SUPPLIER_PURCHASED' | 'UMKM_LOCAL';
+  purchaseUnitLabel: string;
+  unitsPerPurchasePack: number;
+  purchaseQty: number;
+  totalSellableUnits: number;
+  grossPurchaseTotal: number;
+  purchaseDiscountAmount: number;
+  netPurchaseTotal: number;
+  netModalPerUnit: number;
+  freightCost: number | null;
+  repackagingCost: number | null;
+  handlingCost: number | null;
+  otherDirectCost: number | null;
+  knownDirectCostsTotal: number;
+  allocatedDirectCostPerUnit: number;
+  unitHppAmount: number;
+  separatedNonHppCostPerUnit: number;
+  totalEconomicCostPerUnit: number;
+  unknownCostFields: string[];
+  hppCompletenessStatus: HppCompletenessStatus;
+}
+
+function cleanOptionalNullableInt(raw: number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 0) return -1;
+  return n;
+}
+
+export function calculateProcurementOrUmkmHpp(
+  input: ProcurementOrUmkmHppInput
+): ProcurementOrUmkmHppResult {
+  const purchaseUnitLabel = (input.purchaseUnitLabel ?? 'Unit').trim() || 'Unit';
+  const unitsPerPurchasePack = Math.floor(Number(input.unitsPerPurchasePack ?? 1));
+  const purchaseQty = Math.floor(Number(input.purchaseQty ?? 1));
+  const purchasePricePerUnit = Math.round(Number(input.purchasePricePerUnit ?? 0));
+  const purchaseDiscountAmount = Math.max(0, Math.round(Number(input.purchaseDiscountAmount ?? 0)));
+
+  const freightCost = cleanOptionalNullableInt(input.freightCost);
+  const repackagingCost = cleanOptionalNullableInt(input.repackagingCost);
+  const handlingCost = cleanOptionalNullableInt(input.handlingCost);
+  const otherDirectCost = cleanOptionalNullableInt(input.otherDirectCost);
+
+  const companyOps = Math.max(0, Math.round(Number(input.companyOpsCostPerUnit ?? 0)));
+  const hubDist = Math.max(0, Math.round(Number(input.hubDistributionCostPerUnit ?? 0)));
+  const taxFee = Math.max(0, Math.round(Number(input.taxAndTransactionFeePerUnit ?? 0)));
+  const separatedNonHppCostPerUnit = companyOps + hubDist + taxFee;
+
+  const invalidResult = (error: string): ProcurementOrUmkmHppResult => ({
+    valid: false,
+    error,
+    sourceType: input.sourceType,
+    purchaseUnitLabel,
+    unitsPerPurchasePack: Math.max(1, unitsPerPurchasePack || 1),
+    purchaseQty: Math.max(1, purchaseQty || 1),
+    totalSellableUnits: 0,
+    grossPurchaseTotal: 0,
+    purchaseDiscountAmount,
+    netPurchaseTotal: 0,
+    netModalPerUnit: 0,
+    freightCost: freightCost === -1 ? null : freightCost,
+    repackagingCost: repackagingCost === -1 ? null : repackagingCost,
+    handlingCost: handlingCost === -1 ? null : handlingCost,
+    otherDirectCost: otherDirectCost === -1 ? null : otherDirectCost,
+    knownDirectCostsTotal: 0,
+    allocatedDirectCostPerUnit: 0,
+    unitHppAmount: 0,
+    separatedNonHppCostPerUnit,
+    totalEconomicCostPerUnit: separatedNonHppCostPerUnit,
+    unknownCostFields: [],
+    hppCompletenessStatus: 'BELUM_DIISI',
+  });
+
+  if (!Number.isFinite(purchasePricePerUnit) || purchasePricePerUnit <= 0) {
+    return invalidResult('Harga beli modal per satuan harus lebih besar dari Rp 0.');
+  }
+  if (!Number.isFinite(unitsPerPurchasePack) || unitsPerPurchasePack <= 0) {
+    return invalidResult('Konversi jumlah unit jual per satuan beli minimal 1.');
+  }
+  if (!Number.isFinite(purchaseQty) || purchaseQty <= 0) {
+    return invalidResult('Jumlah pembelian minimal 1.');
+  }
+  if (
+    freightCost === -1 ||
+    repackagingCost === -1 ||
+    handlingCost === -1 ||
+    otherDirectCost === -1
+  ) {
+    return invalidResult('Komponen biaya tambahan tidak boleh bernilai negatif.');
+  }
+
+  const grossPurchaseTotal = purchasePricePerUnit * purchaseQty;
+  if (purchaseDiscountAmount >= grossPurchaseTotal) {
+    return invalidResult('Potongan/diskon pembelian tidak boleh mencapai atau melebihi total harga beli.');
+  }
+
+  const netPurchaseTotal = grossPurchaseTotal - purchaseDiscountAmount;
+  const totalSellableUnits = purchaseQty * unitsPerPurchasePack;
+
+  const unknownCostFields: string[] = [];
+  if (freightCost === null) unknownCostFields.push('Biaya kirim dari pemasok/UMKM');
+  if (repackagingCost === null) unknownCostFields.push('Biaya pengemasan ulang');
+  if (handlingCost === null) unknownCostFields.push('Biaya penanganan / QC penerimaan');
+  if (otherDirectCost === null) unknownCostFields.push('Biaya langsung lainnya');
+
+  const knownDirectCostsTotal =
+    (freightCost ?? 0) +
+    (repackagingCost ?? 0) +
+    (handlingCost ?? 0) +
+    (otherDirectCost ?? 0);
+
+  const netModalPerUnit = Math.round(netPurchaseTotal / totalSellableUnits);
+  const allocatedDirectCostPerUnit = Math.round(knownDirectCostsTotal / totalSellableUnits);
+  const unitHppAmount = Math.max(1, Math.round((netPurchaseTotal + knownDirectCostsTotal) / totalSellableUnits));
+
+  let hppCompletenessStatus: HppCompletenessStatus = 'PROVISIONAL';
+  if (input.requestedCompletenessStatus === 'NEEDS_UPDATE') {
+    hppCompletenessStatus = 'NEEDS_UPDATE';
+  } else if (input.requestedCompletenessStatus === 'VERIFIED' || input.markVerified) {
+    hppCompletenessStatus = unknownCostFields.length === 0 ? 'VERIFIED' : 'PROVISIONAL';
+  } else if (input.sourceType === 'SUPPLIER_PURCHASED' && unknownCostFields.length === 0) {
+    hppCompletenessStatus = 'VERIFIED';
+  }
+
+  return {
+    valid: true,
+    sourceType: input.sourceType,
+    purchaseUnitLabel,
+    unitsPerPurchasePack,
+    purchaseQty,
+    totalSellableUnits,
+    grossPurchaseTotal,
+    purchaseDiscountAmount,
+    netPurchaseTotal,
+    netModalPerUnit,
+    freightCost,
+    repackagingCost,
+    handlingCost,
+    otherDirectCost,
+    knownDirectCostsTotal,
+    allocatedDirectCostPerUnit,
+    unitHppAmount,
+    separatedNonHppCostPerUnit,
+    totalEconomicCostPerUnit: unitHppAmount + separatedNonHppCostPerUnit,
+    unknownCostFields,
+    hppCompletenessStatus,
   };
 }
 
@@ -520,6 +754,208 @@ export function simulateCentralPricing(input: PricingSimulationInput): PricingSi
     centralNetContributionAfterAllCosts,
     financiallyViable,
     warnings,
+  };
+}
+
+export interface PricingEligibilityInput extends PricingSimulationInput {
+  hppCompletenessStatus?: HppCompletenessStatus | null;
+  sourceType?: ProductSourceType | null;
+  unknownCostFields?: string[];
+  minCentralContributionAmount?: number;
+}
+
+export interface PricingEligibilityCheckItem {
+  key: string;
+  question: string;
+  passed: boolean;
+  severity: 'ok' | 'warning' | 'critical';
+  detail: string;
+}
+
+export interface PricingEligibilityResult {
+  status: PricingEligibilityStatus;
+  summaryLabel: string;
+  canPublishDirectly: boolean;
+  hppCompletenessStatus: HppCompletenessStatus;
+  hubMarginAmount: number | null;
+  hubMarginPct: number | null;
+  contributionBeforeCommission: number | null;
+  affiliateCommissionAmount: number | null;
+  contributionAfterCommission: number | null;
+  netContributionAfterAllCosts: number | null;
+  checks: PricingEligibilityCheckItem[];
+  simulation: PricingSimulationResult;
+}
+
+export function evaluatePricingEligibility(
+  input: PricingEligibilityInput
+): PricingEligibilityResult {
+  const sim = simulateCentralPricing(input);
+  const targetMarginPct = Number(
+    ((input.hubMarginTargetBps ?? DEFAULT_HUB_MARGIN_TARGET_BPS) / 100).toFixed(2)
+  );
+  const minContribution = Math.round(Number(input.minCentralContributionAmount ?? 0));
+  const completeness: HppCompletenessStatus =
+    input.hppCompletenessStatus ??
+    (sim.hppUnitAmount != null && sim.hppUnitAmount > 0 ? 'VERIFIED' : 'BELUM_DIISI');
+  const unknownCount = input.unknownCostFields?.length ?? 0;
+
+  const hasHpp = sim.hppUnitAmount != null && sim.hppUnitAmount > 0 && completeness !== 'BELUM_DIISI';
+  const hasBothPrices =
+    sim.retailPriceAmount != null &&
+    sim.retailPriceAmount > 0 &&
+    sim.hubPriceAmount != null &&
+    sim.hubPriceAmount > 0;
+  const hubPositiveMargin = (sim.hubGrossMarginPct ?? 0) > 0;
+  const centralGrossPositive = (sim.centralGrossProfitAmount ?? -1) > 0;
+  const coversAffiliate = (sim.centralContributionBeforeNonHppCosts ?? -1) > 0;
+  const netContrib = sim.centralNetContributionAfterAllCosts ?? null;
+  const netContribOk = netContrib != null && netContrib >= minContribution && netContrib > 0;
+
+  const promoDiscount = Math.max(0, Math.round(Number(input.promoDiscountPerUnit ?? 0)));
+  const promoBurden = input.promoBorneBy ?? 'company';
+  const promoHealthy =
+    promoDiscount === 0 ||
+    (netContribOk && (promoBurden === 'company' ? coversAffiliate : hubPositiveMargin));
+
+  const checks: PricingEligibilityCheckItem[] = [
+    {
+      key: 'hpp_filled',
+      question: '1. Apakah HPP atau modal beli sudah diisi?',
+      passed: hasHpp,
+      severity: hasHpp ? 'ok' : 'critical',
+      detail: hasHpp
+        ? `HPP tercatat Rp ${sim.hppUnitAmount!.toLocaleString('id-ID')}/unit.`
+        : 'HPP belum diisi. Produk tidak layak diterbitkan sebelum modal/HPP dicatat.',
+    },
+    {
+      key: 'hpp_freshness',
+      question: '2. Apakah HPP terverifikasi atau masih sementara/perlu pembaruan?',
+      passed: completeness === 'VERIFIED' && unknownCount === 0,
+      severity:
+        !hasHpp
+          ? 'critical'
+          : completeness === 'VERIFIED' && unknownCount === 0
+            ? 'ok'
+            : 'warning',
+      detail:
+        completeness === 'VERIFIED' && unknownCount === 0
+          ? 'HPP Terverifikasi dan komponen biaya lengkap.'
+          : completeness === 'NEEDS_UPDATE'
+            ? 'HPP ditandai perlu pembaruan agar tetap akurat.'
+            : unknownCount > 0
+              ? `HPP Sementara: ${unknownCount} komponen biaya tambahan belum tersedia.`
+              : 'Berstatus HPP Sementara.',
+    },
+    {
+      key: 'hub_margin_target',
+      question: `3. Apakah Harga Pengadaan HUB memberi margin minimal ${targetMarginPct}%?`,
+      passed: hasBothPrices && sim.hubMarginMeetsTarget,
+      severity:
+        !hasBothPrices || !hubPositiveMargin
+          ? 'critical'
+          : sim.hubMarginMeetsTarget
+            ? 'ok'
+            : 'warning',
+      detail:
+        sim.hubGrossMarginPct != null
+          ? sim.hubMarginMeetsTarget
+            ? `Margin HUB ${sim.hubGrossMarginPct}% (Rp ${(sim.hubGrossMarginAmount ?? 0).toLocaleString('id-ID')}) memenuhi target.`
+            : `Margin HUB ${sim.hubGrossMarginPct}% di bawah target ${targetMarginPct}%.`
+          : 'Harga Jual Resmi atau Harga HUB belum lengkap.',
+    },
+    {
+      key: 'commission_coverage',
+      question: '4. Apakah laba perusahaan menutup Komisi Affiliate 5% (anggaran pusat)?',
+      passed: hasHpp && hasBothPrices && centralGrossPositive && coversAffiliate,
+      severity:
+        hasHpp && hasBothPrices && centralGrossPositive && coversAffiliate ? 'ok' : 'critical',
+      detail:
+        sim.centralGrossProfitAmount != null && sim.affiliateCommissionAmount != null
+          ? coversAffiliate
+            ? `Laba Kotor Pusat Rp ${sim.centralGrossProfitAmount.toLocaleString('id-ID')} menutup komisi Rp ${sim.affiliateCommissionAmount.toLocaleString('id-ID')}.`
+            : `Laba Kotor Pusat Rp ${sim.centralGrossProfitAmount.toLocaleString('id-ID')} tidak cukup menutup komisi Rp ${sim.affiliateCommissionAmount.toLocaleString('id-ID')}.`
+          : 'Memerlukan HPP, Harga HUB, dan Harga Jual Resmi.',
+    },
+    {
+      key: 'promo_sustainability',
+      question: '5. Apakah harga tetap layak saat promo atau diskon diterapkan?',
+      passed: promoHealthy,
+      severity: promoHealthy ? 'ok' : 'critical',
+      detail:
+        promoDiscount === 0
+          ? 'Simulasi tanpa diskon tambahan — margin reguler aman.'
+          : promoHealthy
+            ? `Diskon Rp ${promoDiscount.toLocaleString('id-ID')} tetap menghasilkan kontribusi positif.`
+            : `Diskon Rp ${promoDiscount.toLocaleString('id-ID')} membuat margin/kontribusi turun di bawah batas layak.`,
+    },
+    {
+      key: 'promo_burden',
+      question: '6. Siapa penanggung biaya diskon (Perusahaan Pusat vs DGOINKS HUB)?',
+      passed: promoDiscount === 0 || promoHealthy,
+      severity: promoDiscount === 0 ? 'ok' : promoHealthy ? 'ok' : 'warning',
+      detail:
+        promoDiscount === 0
+          ? 'Tidak ada beban promo aktif pada simulasi ini.'
+          : promoBurden === 'company'
+            ? `Ditanggung Perusahaan Pusat (mengurangi kontribusi pusat Rp ${promoDiscount.toLocaleString('id-ID')}).`
+            : `Ditanggung DGOINKS HUB (margin bersih HUB tersisa ${sim.hubGrossMarginPct ?? 0}%).`,
+    },
+    {
+      key: 'net_central_contribution',
+      question: '7. Apakah Kontribusi Bersih Perusahaan tetap positif?',
+      passed: netContribOk,
+      severity: netContribOk ? 'ok' : 'critical',
+      detail:
+        netContrib != null
+          ? netContribOk
+            ? `Kontribusi bersih Rp ${netContrib.toLocaleString('id-ID')}/unit positif dan sehat.`
+            : `Kontribusi bersih Rp ${netContrib.toLocaleString('id-ID')}/unit belum positif (di bawah batas minimum Rp ${minContribution.toLocaleString('id-ID')}).`
+          : 'Belum dapat dihitung karena data HPP/harga belum lengkap.',
+    },
+  ];
+
+  let status: PricingEligibilityStatus = 'LAYAK';
+  if (
+    !hasHpp ||
+    !hasBothPrices ||
+    !hubPositiveMargin ||
+    !centralGrossPositive ||
+    !coversAffiliate ||
+    !netContribOk
+  ) {
+    status = 'TIDAK_LAYAK';
+  } else if (
+    completeness === 'PROVISIONAL' ||
+    completeness === 'NEEDS_UPDATE' ||
+    unknownCount > 0 ||
+    !sim.hubMarginMeetsTarget
+  ) {
+    status = 'PERLU_TINJAUAN';
+  }
+
+  const summaryLabel =
+    status === 'LAYAK'
+      ? `Harga Layak! Margin HUB: ${sim.hubGrossMarginPct ?? 0}%`
+      : status === 'PERLU_TINJAUAN'
+        ? completeness === 'PROVISIONAL'
+          ? 'Perlu Tinjauan (HPP Sementara)'
+          : `Perlu Tinjauan (Margin HUB ${sim.hubGrossMarginPct ?? 0}%)`
+        : 'Tidak Layak Diterbitkan';
+
+  return {
+    status,
+    summaryLabel,
+    canPublishDirectly: status !== 'TIDAK_LAYAK',
+    hppCompletenessStatus: completeness,
+    hubMarginAmount: sim.hubGrossMarginAmount,
+    hubMarginPct: sim.hubGrossMarginPct,
+    contributionBeforeCommission: sim.centralGrossProfitAmount,
+    affiliateCommissionAmount: sim.affiliateCommissionAmount,
+    contributionAfterCommission: sim.centralContributionBeforeNonHppCosts,
+    netContributionAfterAllCosts: sim.centralNetContributionAfterAllCosts,
+    checks,
+    simulation: sim,
   };
 }
 

@@ -164,7 +164,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:pwa_webpush_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:product_sources_umkm_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -315,7 +315,7 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_links`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_payout_requests`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_click_events`/i.test(s)) return 10;
-        if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 11;
+        if (/^CREATE TABLE IF NOT EXISTS\s+/i.test(s)) return 11;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13; // indexes after tables & alter statements
       };

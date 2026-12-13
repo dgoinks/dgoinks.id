@@ -1,10 +1,16 @@
 import {
   applyPriceRounding,
+  calculateProcurementOrUmkmHpp,
   calculateProductHppFromBreakdown,
+  evaluatePricingEligibility,
   simulateCentralPricing,
   type CentralPricingPolicy,
   type HppCalculationResult,
+  type HppCompletenessStatus,
+  type PricingEligibilityResult,
   type PricingSimulationResult,
+  type ProcurementOrUmkmHppResult,
+  type ProductSourceType,
   type RoundingMode,
 } from './centralPricing';
 import { PRODUCT_STATUSES, validateSkuCode, type ProductStatus } from './operations';
@@ -65,6 +71,25 @@ export interface ExistingProductIdentity {
 
 export interface ProductWizardFormState {
   editingProductId: string | null;
+  // Sumber Produk & Mitra Pemasok / UMKM
+  sourceType: ProductSourceType;
+  supplierId: string;
+  supplierOrUmkmName: string;
+  purchaseUnitLabel: string;
+  unitsPerPurchasePack: string;
+  purchasePricePerUnit: string;
+  purchaseQty: string;
+  purchaseDiscountAmount: string;
+  // Nullable optional costs: empty string '' means unknown / belum tersedia
+  freightCost: string;
+  repackagingCost: string;
+  handlingCost: string;
+  otherDirectCost: string;
+  purchaseDate: string;
+  proofUrl: string;
+  agreementNotes: string;
+  hppCompletenessStatus: HppCompletenessStatus;
+
   // Step 1: Identitas
   name: string;
   sku: string;
@@ -130,6 +155,23 @@ export interface ProductWizardFormState {
 export function createEmptyProductWizardState(defaultCategoryId = '', defaultWarehouseId = 'wh-main-central'): ProductWizardFormState {
   return {
     editingProductId: null,
+    sourceType: 'SELF_PRODUCED',
+    supplierId: '',
+    supplierOrUmkmName: '',
+    purchaseUnitLabel: 'Botol',
+    unitsPerPurchasePack: '1',
+    purchasePricePerUnit: '',
+    purchaseQty: '1',
+    purchaseDiscountAmount: '0',
+    freightCost: '',
+    repackagingCost: '',
+    handlingCost: '',
+    otherDirectCost: '',
+    purchaseDate: '',
+    proofUrl: '',
+    agreementNotes: '',
+    hppCompletenessStatus: 'VERIFIED',
+
     name: '',
     sku: '',
     slug: '',
@@ -293,8 +335,66 @@ export function detectProductDuplicates(params: {
   };
 }
 
-export function computeWizardHppPreview(state: ProductWizardFormState): HppCalculationResult | null {
+function parseNullableCostInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+export interface WizardSourceHppPreview {
+  sourceType: ProductSourceType;
+  valid: boolean;
+  error?: string;
+  unitHppAmount: number | null;
+  totalEconomicCostPerUnit: number | null;
+  hppCompletenessStatus: HppCompletenessStatus;
+  unknownCostFields: string[];
+  selfProducedResult?: HppCalculationResult | null;
+  procurementResult?: ProcurementOrUmkmHppResult | null;
+}
+
+export function computeWizardSourceHppPreview(
+  state: ProductWizardFormState
+): WizardSourceHppPreview | null {
   if (state.hppMode === 'skip') return null;
+
+  if (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') {
+    const purchasePrice = Number(state.purchasePricePerUnit || 0);
+    if (!Number.isFinite(purchasePrice) || purchasePrice <= 0) {
+      return null;
+    }
+    const res = calculateProcurementOrUmkmHpp({
+      sourceType: state.sourceType,
+      purchasePricePerUnit: purchasePrice,
+      purchaseUnitLabel: state.purchaseUnitLabel || state.unitLabel,
+      unitsPerPurchasePack: Number(state.unitsPerPurchasePack || 1),
+      purchaseQty: Number(state.purchaseQty || 1),
+      purchaseDiscountAmount: Number(state.purchaseDiscountAmount || 0),
+      freightCost: parseNullableCostInput(state.freightCost),
+      repackagingCost: parseNullableCostInput(state.repackagingCost),
+      handlingCost: parseNullableCostInput(state.handlingCost),
+      otherDirectCost: parseNullableCostInput(state.otherDirectCost),
+      companyOpsCostPerUnit: Number(state.companyOpsCostPerUnit || 0),
+      hubDistributionCostPerUnit: Number(state.hubDistributionCostPerUnit || 0),
+      taxAndTransactionFeePerUnit: Number(state.taxAndTransactionFeePerUnit || 0),
+      requestedCompletenessStatus:
+        state.hppCompletenessStatus === 'VERIFIED' ||
+        state.hppCompletenessStatus === 'NEEDS_UPDATE'
+          ? state.hppCompletenessStatus
+          : undefined,
+    });
+    return {
+      sourceType: state.sourceType,
+      valid: res.valid,
+      error: res.error,
+      unitHppAmount: res.valid ? res.unitHppAmount : null,
+      totalEconomicCostPerUnit: res.valid ? res.totalEconomicCostPerUnit : null,
+      hppCompletenessStatus: res.valid ? res.hppCompletenessStatus : 'BELUM_DIISI',
+      unknownCostFields: res.unknownCostFields,
+      procurementResult: res,
+    };
+  }
 
   const costValues = [
     state.rawMaterialMainCost,
@@ -312,7 +412,7 @@ export function computeWizardHppPreview(state: ProductWizardFormState): HppCalcu
   const hasAnyCostInput = costValues.some((n) => Number.isFinite(n) && n > 0);
   if (!hasAnyCostInput) return null;
 
-  return calculateProductHppFromBreakdown({
+  const selfRes = calculateProductHppFromBreakdown({
     rawMaterialMainCost: costValues[0],
     rawMaterialAuxCost: costValues[1],
     packagingPrimaryCost: costValues[2],
@@ -328,6 +428,103 @@ export function computeWizardHppPreview(state: ProductWizardFormState): HppCalcu
     companyOpsCostPerUnit: Number(state.companyOpsCostPerUnit || 0),
     hubDistributionCostPerUnit: Number(state.hubDistributionCostPerUnit || 0),
     taxAndTransactionFeePerUnit: Number(state.taxAndTransactionFeePerUnit || 0),
+  });
+
+  return {
+    sourceType: 'SELF_PRODUCED',
+    valid: selfRes.valid,
+    error: selfRes.error,
+    unitHppAmount: selfRes.valid ? selfRes.unitHppAmount : null,
+    totalEconomicCostPerUnit: selfRes.valid ? selfRes.totalEconomicCostPerUnit : null,
+    hppCompletenessStatus: selfRes.valid
+      ? state.hppCompletenessStatus === 'PROVISIONAL' || state.hppCompletenessStatus === 'NEEDS_UPDATE'
+        ? state.hppCompletenessStatus
+        : 'VERIFIED'
+      : 'BELUM_DIISI',
+    unknownCostFields: [],
+    selfProducedResult: selfRes,
+  };
+}
+
+export function computeWizardHppPreview(state: ProductWizardFormState): HppCalculationResult | null {
+  const src = computeWizardSourceHppPreview(state);
+  if (!src) return null;
+  if (src.selfProducedResult) return src.selfProducedResult;
+  if (src.procurementResult) {
+    const p = src.procurementResult;
+    return {
+      valid: p.valid,
+      error: p.error,
+      totalProductionCost: p.netPurchaseTotal + p.knownDirectCostsTotal,
+      batchOutputUnits: p.totalSellableUnits,
+      sellableUnits: p.totalSellableUnits,
+      unitHppAmount: p.unitHppAmount,
+      wasteAdjustedYieldRatePct: 100,
+      separatedNonHppCostPerUnit: p.separatedNonHppCostPerUnit,
+      totalEconomicCostPerUnit: p.totalEconomicCostPerUnit,
+      breakdown: {
+        rawMaterialMainCost: p.netPurchaseTotal,
+        rawMaterialAuxCost: 0,
+        packagingPrimaryCost: p.repackagingCost ?? 0,
+        packagingSecondaryLabelCost: 0,
+        directLaborCost: 0,
+        productionUtilitiesCost: 0,
+        equipmentDepreciationCost: 0,
+        qualityControlCost: p.handlingCost ?? 0,
+        productionWasteCost: 0,
+        otherProductionCost: (p.freightCost ?? 0) + (p.otherDirectCost ?? 0),
+      },
+    };
+  }
+  return null;
+}
+
+export function evaluateWizardPricingEligibility(params: {
+  state: ProductWizardFormState;
+  existingHppUnitAmount?: number | null;
+  existingHppCompletenessStatus?: HppCompletenessStatus | null;
+  policy?: CentralPricingPolicy;
+  promoDiscountPerUnit?: number;
+  promoBorneBy?: 'company' | 'hub';
+}): PricingEligibilityResult {
+  const sourcePreview = computeWizardSourceHppPreview(params.state);
+  const effectiveHpp =
+    sourcePreview?.valid && sourcePreview.unitHppAmount != null
+      ? sourcePreview.unitHppAmount
+      : params.existingHppUnitAmount ?? null;
+  const completeness: HppCompletenessStatus =
+    sourcePreview?.valid
+      ? sourcePreview.hppCompletenessStatus
+      : effectiveHpp != null && effectiveHpp > 0
+        ? params.existingHppCompletenessStatus ?? 'VERIFIED'
+        : 'BELUM_DIISI';
+
+  const retailVal = params.state.retailPrice.trim()
+    ? Math.round(Number(params.state.retailPrice))
+    : null;
+  const hubVal = params.state.hubPrice.trim()
+    ? Math.round(Number(params.state.hubPrice))
+    : null;
+
+  return evaluatePricingEligibility({
+    hppUnitAmount: effectiveHpp,
+    hppCompletenessStatus: completeness,
+    sourceType: params.state.sourceType,
+    unknownCostFields: sourcePreview?.unknownCostFields ?? [],
+    retailPriceAmount: retailVal,
+    hubPriceAmount: hubVal,
+    companyOpsCostPerUnit: Number(params.state.companyOpsCostPerUnit || 0),
+    hubDistributionCostPerUnit: Number(params.state.hubDistributionCostPerUnit || 0),
+    taxAndTransactionFeePerUnit: Number(params.state.taxAndTransactionFeePerUnit || 0),
+    promoDiscountPerUnit: params.promoDiscountPerUnit ?? 0,
+    promoBorneBy: params.promoBorneBy ?? 'company',
+    hubMarginTargetBps: params.policy?.defaultHubMarginTargetBps ?? 2000,
+    affiliateCommissionBps: params.state.commissionRateBps.trim()
+      ? Number(params.state.commissionRateBps)
+      : params.policy?.defaultAffiliateCommissionBps ?? 500,
+    roundingMode: params.policy?.roundingMode ?? 'nearest_100',
+    minCentralContributionAmount: params.policy?.minCentralContributionAmount ?? 0,
+    affiliateCalculationRule: params.policy?.promoAffiliateCalculationRule ?? 'after_promo_net',
   });
 }
 
@@ -454,6 +651,17 @@ export function validateProductWizardStep(params: {
     if (!state.categoryId) {
       warnings.push('Kategori produk belum dipilih.');
     }
+    if (
+      (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') &&
+      !state.supplierOrUmkmName.trim() &&
+      !state.supplierId.trim()
+    ) {
+      errors.push(
+        state.sourceType === 'UMKM_LOCAL'
+          ? 'Nama mitra UMKM / produsen lokal wajib diisi.'
+          : 'Nama pemasok produk wajib dipilih atau diisi.'
+      );
+    }
   }
 
   if (step === 2) {
@@ -470,26 +678,46 @@ export function validateProductWizardStep(params: {
 
   if (step === 3) {
     if (state.hppMode === 'breakdown') {
-      const costValues = [
-        state.rawMaterialMainCost,
-        state.rawMaterialAuxCost,
-        state.packagingPrimaryCost,
-        state.packagingSecondaryLabelCost,
-        state.directLaborCost,
-        state.productionUtilitiesCost,
-        state.equipmentDepreciationCost,
-        state.qualityControlCost,
-        state.productionWasteCost,
-        state.otherProductionCost,
-      ].map((v) => Number(v || 0));
-      const hasAnyInput = costValues.some((n) => n > 0);
-      if (hasAnyInput) {
-        const calc = computeWizardHppPreview(state);
-        if (calc && !calc.valid) {
-          errors.push(calc.error ?? 'Perhitungan HPP belum valid.');
+      if (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') {
+        const hasModal = Number(state.purchasePricePerUnit || 0) > 0;
+        if (hasModal) {
+          const preview = computeWizardSourceHppPreview(state);
+          if (preview && !preview.valid) {
+            errors.push(preview.error ?? 'Perhitungan HPP pembelian / UMKM belum valid.');
+          } else if (preview && preview.unknownCostFields.length > 0) {
+            warnings.push(
+              `Status tercatat "HPP Sementara": komponen biaya tambahan (${preview.unknownCostFields.join(', ')}) belum diisi sehingga ditandai Belum tersedia.`
+            );
+          }
+        } else if (!existingHppUnitAmount || existingHppUnitAmount <= 0) {
+          warnings.push(
+            state.sourceType === 'UMKM_LOCAL'
+              ? 'Harga modal beli UMKM belum diisi. Harga jual resmi baru bisa diterbitkan setelah modal beli diisi.'
+              : 'Harga pembelian dari pemasok belum diisi.'
+          );
         }
-      } else if (!existingHppUnitAmount || existingHppUnitAmount <= 0) {
-        warnings.push('HPP produksi belum diisi. Harga jual resmi baru bisa diterbitkan setelah HPP terisi.');
+      } else {
+        const costValues = [
+          state.rawMaterialMainCost,
+          state.rawMaterialAuxCost,
+          state.packagingPrimaryCost,
+          state.packagingSecondaryLabelCost,
+          state.directLaborCost,
+          state.productionUtilitiesCost,
+          state.equipmentDepreciationCost,
+          state.qualityControlCost,
+          state.productionWasteCost,
+          state.otherProductionCost,
+        ].map((v) => Number(v || 0));
+        const hasAnyInput = costValues.some((n) => n > 0);
+        if (hasAnyInput) {
+          const calc = computeWizardHppPreview(state);
+          if (calc && !calc.valid) {
+            errors.push(calc.error ?? 'Perhitungan HPP belum valid.');
+          }
+        } else if (!existingHppUnitAmount || existingHppUnitAmount <= 0) {
+          warnings.push('HPP produksi belum diisi. Harga jual resmi baru bisa diterbitkan setelah HPP terisi.');
+        }
       }
     } else if (!existingHppUnitAmount || existingHppUnitAmount <= 0) {
       warnings.push('Input HPP dilewati. Status HPP akan tercatat "BELUM DIISI" dan tidak bisa menerbitkan harga jual.');
@@ -497,8 +725,11 @@ export function validateProductWizardStep(params: {
   }
 
   if (step === 4) {
-    const hppPreview = computeWizardHppPreview(state);
-    const effectiveHpp = hppPreview?.valid ? hppPreview.unitHppAmount : existingHppUnitAmount;
+    const hppPreview = computeWizardSourceHppPreview(state);
+    const effectiveHpp =
+      hppPreview?.valid && hppPreview.unitHppAmount != null
+        ? hppPreview.unitHppAmount
+        : existingHppUnitAmount;
     const retailVal = state.retailPrice.trim() ? Math.round(Number(state.retailPrice)) : null;
     const hubVal = state.hubPrice.trim() ? Math.round(Number(state.hubPrice)) : null;
     const memberVal = state.memberPrice.trim() ? Math.round(Number(state.memberPrice)) : null;
@@ -527,8 +758,8 @@ export function validateProductWizardStep(params: {
         retailPriceAmount: retailVal,
         hubPriceAmount: hubVal,
         companyOpsCostPerUnit: Number(state.companyOpsCostPerUnit || 0),
-        hubDistributionCostPerUnit: Number(state.hubDistributionCostPerUnit || 0),
-        taxAndTransactionFeePerUnit: Number(state.taxAndTransactionFeePerUnit || 0),
+        hubDistributionCostPerUnit: Number(params.state.hubDistributionCostPerUnit || 0),
+        taxAndTransactionFeePerUnit: Number(params.state.taxAndTransactionFeePerUnit || 0),
         hubMarginTargetBps: policy?.defaultHubMarginTargetBps ?? 2000,
         affiliateCommissionBps: state.commissionRateBps.trim()
           ? Number(state.commissionRateBps)
@@ -595,8 +826,11 @@ export function buildProductCompletenessChecklist(params: {
   existingHubPrice?: number | null;
 }): ProductCompletenessItem[] {
   const { state, existingHppUnitAmount = null, existingRetailPrice = null, existingHubPrice = null } = params;
-  const hppPreview = computeWizardHppPreview(state);
-  const effectiveHpp = hppPreview?.valid ? hppPreview.unitHppAmount : existingHppUnitAmount;
+  const hppPreview = computeWizardSourceHppPreview(state);
+  const effectiveHpp =
+    hppPreview?.valid && hppPreview.unitHppAmount != null
+      ? hppPreview.unitHppAmount
+      : existingHppUnitAmount;
   const retailVal = state.retailPrice.trim() ? Number(state.retailPrice) : existingRetailPrice;
   const hubVal = state.hubPrice.trim() ? Number(state.hubPrice) : existingHubPrice;
   const stockQty = Math.max(0, Math.floor(Number(state.initialStock || 0)));
@@ -604,8 +838,12 @@ export function buildProductCompletenessChecklist(params: {
   return [
     {
       key: 'identity',
-      label: 'Identitas & SKU',
-      ready: state.name.trim().length >= 2 && Boolean(state.sku.trim()),
+      label: 'Identitas, Sumber & SKU',
+      ready:
+        state.name.trim().length >= 2 &&
+        Boolean(state.sku.trim()) &&
+        (state.sourceType === 'SELF_PRODUCED' ||
+          Boolean(state.supplierOrUmkmName.trim() || state.supplierId.trim())),
       detail: state.sku.trim() ? `${state.name.trim()} (${state.sku.trim()})` : 'SKU belum diisi',
     },
     {
@@ -616,11 +854,11 @@ export function buildProductCompletenessChecklist(params: {
     },
     {
       key: 'hpp',
-      label: 'Biaya Produksi & HPP',
+      label: 'Biaya / Modal & HPP',
       ready: Boolean(effectiveHpp && effectiveHpp > 0),
       detail:
         effectiveHpp && effectiveHpp > 0
-          ? `Rp ${Math.round(effectiveHpp).toLocaleString('id-ID')}/unit`
+          ? `Rp ${Math.round(effectiveHpp).toLocaleString('id-ID')}/unit${hppPreview?.hppCompletenessStatus === 'PROVISIONAL' ? ' (Sementara)' : ''}`
           : 'HPP BELUM DIISI',
     },
     {

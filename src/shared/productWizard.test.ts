@@ -4,8 +4,10 @@ import {
   buildProductCompletenessChecklist,
   computeWizardHppPreview,
   computeWizardPricingRecommendation,
+  computeWizardSourceHppPreview,
   createEmptyProductWizardState,
   detectProductDuplicates,
+  evaluateWizardPricingEligibility,
   generateUniqueSkuSuggestion,
   validateProductWizardStep,
 } from './productWizard';
@@ -118,4 +120,47 @@ test('buildProductCompletenessChecklist summarizes readiness across 5 domains', 
   const checklist = buildProductCompletenessChecklist({ state });
   assert.equal(checklist.length, 5);
   assert.equal(checklist.every((c) => c.ready), true);
+});
+
+test('UMKM_LOCAL wizard mode validates simple modal entry without 10 production lines and evaluates feasibility', () => {
+  const state = createEmptyProductWizardState('cat-umkm');
+  state.sourceType = 'UMKM_LOCAL';
+  state.name = 'Rosella Drink UMKM';
+  state.sku = 'DGO-RSL-001';
+
+  // Step 1 requires UMKM partner name
+  const s1MissingPartner = validateProductWizardStep({ step: 1, state, existingProducts: [] });
+  assert.equal(s1MissingPartner.valid, false);
+  assert.ok(s1MissingPartner.errors.some((e) => e.includes('UMKM')));
+
+  state.supplierOrUmkmName = 'UMKM Tani Sejahtera';
+  const s1Ok = validateProductWizardStep({ step: 1, state, existingProducts: [] });
+  assert.equal(s1Ok.valid, true);
+
+  // Step 3 requires only modal price (no 10 production lines needed) and leaves unknown extra costs empty -> PROVISIONAL
+  state.purchasePricePerUnit = '63000';
+  state.purchaseQty = '1';
+  state.unitsPerPurchasePack = '1';
+  const hppSrc = computeWizardSourceHppPreview(state);
+  assert.ok(hppSrc && hppSrc.valid);
+  assert.equal(hppSrc.unitHppAmount, 63_000);
+  assert.equal(hppSrc.hppCompletenessStatus, 'PROVISIONAL');
+  assert.equal(hppSrc.unknownCostFields.length, 4);
+
+  const s3Ok = validateProductWizardStep({ step: 3, state, existingProducts: [] });
+  assert.equal(s3Ok.valid, true);
+  assert.ok(s3Ok.warnings.some((w) => w.includes('HPP Sementara')));
+
+  // Step 4 + 6 feasibility check matches Rosella Drink scenario: HUB 80rb, Retail 100rb -> 20% margin, 17rb gross, 5rb affiliate, 12rb net
+  state.hubPrice = '80000';
+  state.retailPrice = '100000';
+  const eligibility = evaluateWizardPricingEligibility({
+    state,
+    policy: DEFAULT_CENTRAL_PRICING_POLICY,
+  });
+  assert.equal(eligibility.status, 'PERLU_TINJAUAN');
+  assert.equal(eligibility.hubMarginPct, 20);
+  assert.equal(eligibility.contributionBeforeCommission, 17_000);
+  assert.equal(eligibility.affiliateCommissionAmount, 5_000);
+  assert.equal(eligibility.contributionAfterCommission, 12_000);
 });

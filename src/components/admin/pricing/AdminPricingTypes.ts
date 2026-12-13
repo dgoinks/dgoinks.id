@@ -1,4 +1,29 @@
-import type { CentralPricingPolicy, PricingSimulationResult, PricingSubmenuId } from '../../../shared/centralPricing';
+import type {
+  CentralPricingPolicy,
+  HppCompletenessStatus,
+  PricingEligibilityResult,
+  PricingEligibilityStatus,
+  PricingSimulationResult,
+  PricingSubmenuId,
+  ProductSourceType,
+} from '../../../shared/centralPricing';
+
+export interface PricingSupplierRow {
+  id: string;
+  code: string;
+  name: string;
+  partnerKind: string;
+  contactPerson: string | null;
+  phone: string | null;
+  email: string | null;
+  city?: string | null;
+  cityProvince?: string | null;
+  address: string | null;
+  bankAccountInfo: string | null;
+  notes: string | null;
+  status: string;
+  createdAt?: string;
+}
 
 export interface PricingCategoryRow {
   id: string;
@@ -15,6 +40,23 @@ export interface PricingHppProfileRow {
   productId: string;
   variantId: string | null;
   variantKey: string;
+  sourceType: ProductSourceType;
+  hppCompletenessStatus: HppCompletenessStatus;
+  supplierId: string | null;
+  supplierOrUmkmName: string | null;
+  purchaseUnitLabel: string | null;
+  unitsPerPurchasePack: number;
+  purchasePricePerUnit: number | null;
+  purchaseQty: number;
+  purchaseDiscountAmount: number;
+  freightCost: number | null;
+  repackagingCost: number | null;
+  handlingCost: number | null;
+  otherDirectCost: number | null;
+  purchaseDate: string | null;
+  proofUrl: string | null;
+  agreementNotes: string | null;
+  unknownCostFieldsJson: string | null;
   rawMaterialMainCost: number;
   rawMaterialAuxCost: number;
   packagingPrimaryCost: number;
@@ -56,6 +98,12 @@ export interface PricingProductRow {
   id: string;
   categoryId: string | null;
   categoryName: string | null;
+  sourceType: ProductSourceType;
+  supplierId: string | null;
+  supplierOrUmkmName: string | null;
+  hppCompletenessStatus: HppCompletenessStatus;
+  pricingEligibilityStatus: PricingEligibilityStatus;
+  unknownCostFields: string[];
   slug: string;
   sku: string | null;
   barcode: string | null;
@@ -109,6 +157,7 @@ export interface PricingProductRow {
   }>;
   schedules: PricingScheduleRow[];
   simulation: PricingSimulationResult;
+  eligibility: PricingEligibilityResult;
 }
 
 export interface PricingPromotionRow {
@@ -215,11 +264,19 @@ export interface PricingWorkspacePayload {
   ok: boolean;
   policy: CentralPricingPolicy;
   categories: PricingCategoryRow[];
+  suppliers: PricingSupplierRow[];
   warehouses: PricingWarehouseRow[];
   products: PricingProductRow[];
   marginSummary: {
     totalActiveProducts: number;
     missingHppCount: number;
+    provisionalHppCount: number;
+    selfProducedCount: number;
+    supplierProductsCount: number;
+    umkmProductsCount: number;
+    layakCount: number;
+    perluTinjauanCount: number;
+    tidakLayakCount: number;
     missingHubPriceCount: number;
     missingRetailPriceCount: number;
     hubMarginBelowTargetCount: number;
@@ -242,8 +299,20 @@ export const PRICING_SUBMENU_META: Array<{
   {
     id: 'pricing_master',
     label: 'Produk dan Harga',
-    shortLabel: 'Produk',
+    shortLabel: 'Daftar Produk',
     description: 'Satu sumber data katalog DGOINKS untuk website, POS DGOINKS HUB, dan persediaan pusat.',
+  },
+  {
+    id: 'pricing_sources',
+    label: 'Sumber Produk',
+    shortLabel: 'Sumber Produk',
+    description: 'Klasifikasi produk produksi sendiri, pembelian dari pemasok, dan mitra UMKM lokal.',
+  },
+  {
+    id: 'pricing_suppliers',
+    label: 'Data Pemasok dan UMKM',
+    shortLabel: 'Pemasok & UMKM',
+    description: 'Registri resmi pemasok bahan/produk jadi dan mitra UMKM PT AINK JAYA SEJAHTERA.',
   },
   {
     id: 'pricing_categories',
@@ -253,9 +322,9 @@ export const PRICING_SUBMENU_META: Array<{
   },
   {
     id: 'pricing_hpp',
-    label: 'HPP dan Biaya Produk',
+    label: 'Perhitungan HPP dan Biaya',
     shortLabel: 'HPP & Biaya',
-    description: 'Perhitungan HPP 10 komponen produksi terpisah dari biaya operasional dan distribusi.',
+    description: 'Perhitungan HPP produksi sendiri, pembelian pemasok, maupun modal sederhana UMKM.',
   },
   {
     id: 'pricing_calculator',
@@ -277,9 +346,9 @@ export const PRICING_SUBMENU_META: Array<{
   },
   {
     id: 'pricing_promos',
-    label: 'Harga Promosi dan Diskon',
+    label: 'Diskon dan Promosi',
     shortLabel: 'Promosi',
-    description: 'Kampanye diskon terpusat dengan guard margin kontribusi dan kontrol kuota otomatis.',
+    description: 'Kampanye diskon terpusat dengan pemisahan penanggung biaya Pusat vs Hub dan kontrol kuota.',
   },
   {
     id: 'pricing_bundles',
@@ -288,10 +357,16 @@ export const PRICING_SUBMENU_META: Array<{
     description: 'Penyusunan paket bundling resmi lintas kanal dengan validasi akumulasi HPP.',
   },
   {
+    id: 'pricing_feasibility',
+    label: 'Pemeriksaan Kelayakan Harga',
+    shortLabel: 'Kelayakan Harga',
+    description: 'Evaluasi 7 poin kelayakan harga jual, target margin Hub 20%, komisi Affiliate 5%, dan promo.',
+  },
+  {
     id: 'pricing_margins',
     label: 'Analisis Margin',
     shortLabel: 'Margin',
-    description: 'Pemantauan kesehatan margin seluruh SKU, peringatan HPP kosong, dan pengamanan profit.',
+    description: 'Pemantauan kesehatan margin seluruh SKU, HPP sementara, dan pengamanan profit.',
   },
   {
     id: 'pricing_history',

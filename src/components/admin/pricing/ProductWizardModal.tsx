@@ -2,22 +2,35 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Building2,
   Check,
   CheckCircle2,
+  Factory,
+  Handshake,
   ImagePlus,
   Sparkles,
   Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  formatHppCompletenessLabel,
+  formatPricingEligibilityLabel,
+  formatProductSourceTypeLabel,
+  type HppCompletenessStatus,
+  type ProductSourceType,
+} from '../../../shared/centralPricing';
 import {
   PRODUCT_WIZARD_STEPS,
   buildProductCompletenessChecklist,
   computeWizardHppPreview,
   computeWizardPricingRecommendation,
+  computeWizardSourceHppPreview,
   createEmptyProductWizardState,
   detectProductDuplicates,
+  evaluateWizardPricingEligibility,
   generateUniqueSkuSuggestion,
   slugifyIndonesianProductName,
   validateProductWizardStep,
@@ -31,6 +44,7 @@ import { formatPct, formatRp, type PricingProductRow, type PricingWorkspacePaylo
 interface ProductWizardModalProps {
   open: boolean;
   editingProduct: PricingProductRow | null;
+  initialSourceType?: ProductSourceType | null;
   data: PricingWorkspacePayload;
   isSuperAdmin: boolean;
   onClose: () => void;
@@ -39,16 +53,23 @@ interface ProductWizardModalProps {
 
 function buildInitialWizardState(
   editingProduct: PricingProductRow | null,
-  data: PricingWorkspacePayload
+  data: PricingWorkspacePayload,
+  initialSourceType?: ProductSourceType | null
 ): ProductWizardFormState {
-  const defaultCatId = data.categories[0]?.id ?? '';
+  const defaultCatId = (data.categories ?? [])[0]?.id ?? '';
+  const warehouses = data.warehouses ?? [];
   const defaultWhId =
-    data.warehouses.find((w) => w.id === 'wh-main-central')?.id ??
-    data.warehouses[0]?.id ??
+    warehouses.find((w) => w.id === 'wh-main-central')?.id ??
+    warehouses[0]?.id ??
     'wh-main-central';
 
   if (!editingProduct) {
-    return createEmptyProductWizardState(defaultCatId, defaultWhId);
+    const empty = createEmptyProductWizardState(defaultCatId, defaultWhId);
+    if (initialSourceType) {
+      empty.sourceType = initialSourceType;
+      empty.hppCompletenessStatus = initialSourceType === 'UMKM_LOCAL' ? 'PROVISIONAL' : 'VERIFIED';
+    }
+    return empty;
   }
 
   const base = createEmptyProductWizardState(
@@ -61,9 +82,32 @@ function buildInitialWizardState(
     .filter((u) => u && u !== editingProduct.imageUrl);
 
   const hpp = editingProduct.activeHppProfile;
+  const srcType = (editingProduct.sourceType ?? hpp?.sourceType ?? 'SELF_PRODUCED') as ProductSourceType;
   return {
     ...base,
     editingProductId: editingProduct.id,
+    sourceType: srcType,
+    supplierId: editingProduct.supplierId ?? hpp?.supplierId ?? '',
+    supplierOrUmkmName: editingProduct.supplierOrUmkmName ?? hpp?.supplierOrUmkmName ?? '',
+    purchaseUnitLabel: hpp?.purchaseUnitLabel ?? editingProduct.unitLabel ?? 'Botol',
+    unitsPerPurchasePack: hpp ? String(hpp.unitsPerPurchasePack ?? 1) : '1',
+    purchasePricePerUnit: hpp?.purchasePricePerUnit != null ? String(hpp.purchasePricePerUnit) : '',
+    purchaseQty: hpp ? String(hpp.purchaseQty ?? 1) : '1',
+    purchaseDiscountAmount: hpp ? String(hpp.purchaseDiscountAmount ?? 0) : '0',
+    freightCost: hpp?.freightCost != null ? String(hpp.freightCost) : '',
+    repackagingCost: hpp?.repackagingCost != null ? String(hpp.repackagingCost) : '',
+    handlingCost: hpp?.handlingCost != null ? String(hpp.handlingCost) : '',
+    otherDirectCost: hpp?.otherDirectCost != null ? String(hpp.otherDirectCost) : '',
+    purchaseDate: hpp?.purchaseDate ?? '',
+    proofUrl: hpp?.proofUrl ?? '',
+    agreementNotes: hpp?.agreementNotes ?? '',
+    hppCompletenessStatus:
+      editingProduct.hppCompletenessStatus === 'BELUM_DIISI'
+        ? srcType === 'UMKM_LOCAL'
+          ? 'PROVISIONAL'
+          : 'VERIFIED'
+        : editingProduct.hppCompletenessStatus,
+
     name: editingProduct.name,
     sku: editingProduct.sku ?? '',
     slug: editingProduct.slug,
@@ -126,6 +170,7 @@ function buildInitialWizardState(
 export function ProductWizardModal({
   open,
   editingProduct,
+  initialSourceType,
   data,
   isSuperAdmin,
   onClose,
@@ -133,7 +178,7 @@ export function ProductWizardModal({
 }: ProductWizardModalProps) {
   const [step, setStep] = useState<WizardStepNumber>(1);
   const [form, setForm] = useState<ProductWizardFormState>(() =>
-    buildInitialWizardState(editingProduct, data)
+    buildInitialWizardState(editingProduct, data, initialSourceType)
   );
   const [slugTouched, setSlugTouched] = useState(Boolean(editingProduct));
   const [stepErrors, setStepErrors] = useState<string[]>([]);
@@ -159,7 +204,7 @@ export function ProductWizardModal({
 
   useEffect(() => {
     if (!open) return;
-    const nextState = buildInitialWizardState(editingProduct, data);
+    const nextState = buildInitialWizardState(editingProduct, data, initialSourceType);
     setForm(nextState);
     setGalleryText(nextState.galleryUrls.join('\n'));
     setSlugTouched(Boolean(editingProduct));
@@ -169,7 +214,7 @@ export function ProductWizardModal({
     setSubmitError(null);
     setConfirmMode(null);
     setServerDup(null);
-  }, [open, editingProduct?.id]);
+  }, [open, editingProduct?.id, initialSourceType]);
 
   // Instant client duplicate check + debounced server duplicate check
   const existingIdentities = useMemo(
@@ -228,10 +273,12 @@ export function ProductWizardModal({
     return () => clearTimeout(timer);
   }, [open, form.name, form.sku, form.slug, form.barcode, form.editingProductId]);
 
+  const sourceHppPreview = useMemo(() => computeWizardSourceHppPreview(form), [form]);
   const hppPreview = useMemo(() => computeWizardHppPreview(form), [form]);
-  const effectiveHppUnit = hppPreview?.valid
-    ? hppPreview.unitHppAmount
-    : editingProduct?.hppUnitAmount ?? null;
+  const effectiveHppUnit =
+    sourceHppPreview?.valid && sourceHppPreview.unitHppAmount != null
+      ? sourceHppPreview.unitHppAmount
+      : editingProduct?.hppUnitAmount ?? null;
 
   const pricingRecommendation = useMemo(
     () =>
@@ -259,6 +306,17 @@ export function ProductWizardModal({
       form.taxAndTransactionFeePerUnit,
       data.policy,
     ]
+  );
+
+  const eligibilityPreview = useMemo(
+    () =>
+      evaluateWizardPricingEligibility({
+        state: form,
+        existingHppUnitAmount: editingProduct?.hppUnitAmount ?? null,
+        existingHppCompletenessStatus: editingProduct?.hppCompletenessStatus ?? null,
+        policy: data.policy,
+      }),
+    [form, editingProduct?.hppUnitAmount, editingProduct?.hppCompletenessStatus, data.policy]
   );
 
   const stepValidation = useMemo(
@@ -398,6 +456,13 @@ export function ProductWizardModal({
     setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStepNumber) : 1));
   };
 
+  const parseOptNullable = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  };
+
   const executeWizardSubmit = async (mode: 'draft' | 'submit_approval' | 'publish') => {
     setSubmitting(true);
     setSubmitError(null);
@@ -408,7 +473,7 @@ export function ProductWizardModal({
         .filter(Boolean);
 
       const hppEnabled =
-        form.hppMode === 'breakdown' && Boolean(hppPreview && hppPreview.valid);
+        form.hppMode === 'breakdown' && Boolean(sourceHppPreview && sourceHppPreview.valid);
 
       const res = await apiFetch('/api/admin/pricing/wizard-save', {
         method: 'POST',
@@ -417,6 +482,9 @@ export function ProductWizardModal({
         body: JSON.stringify({
           mode,
           editingProductId: form.editingProductId,
+          sourceType: form.sourceType,
+          supplierId: form.supplierId.trim() || null,
+          supplierOrUmkmName: form.supplierOrUmkmName.trim() || null,
           name: form.name.trim(),
           sku: form.sku.trim() || null,
           slug: form.slug.trim() || slugifyIndonesianProductName(form.name),
@@ -444,6 +512,20 @@ export function ProductWizardModal({
 
           hpp: {
             enabled: hppEnabled,
+            sourceType: form.sourceType,
+            purchaseUnitLabel: form.purchaseUnitLabel.trim() || form.unitLabel.trim() || 'Unit',
+            unitsPerPurchasePack: Math.max(1, Math.floor(Number(form.unitsPerPurchasePack || 1))),
+            purchasePricePerUnit: Number(form.purchasePricePerUnit || 0),
+            purchaseQty: Math.max(1, Math.floor(Number(form.purchaseQty || 1))),
+            purchaseDiscountAmount: Number(form.purchaseDiscountAmount || 0),
+            freightCost: parseOptNullable(form.freightCost),
+            repackagingCost: parseOptNullable(form.repackagingCost),
+            handlingCost: parseOptNullable(form.handlingCost),
+            otherDirectCost: parseOptNullable(form.otherDirectCost),
+            purchaseDate: form.purchaseDate.trim() || null,
+            proofUrl: form.proofUrl.trim() || null,
+            agreementNotes: form.agreementNotes.trim() || null,
+            requestedCompletenessStatus: form.hppCompletenessStatus,
             rawMaterialMainCost: Number(form.rawMaterialMainCost || 0),
             rawMaterialAuxCost: Number(form.rawMaterialAuxCost || 0),
             packagingPrimaryCost: Number(form.packagingPrimaryCost || 0),
@@ -511,6 +593,7 @@ export function ProductWizardModal({
     Boolean(effectiveHppUnit && effectiveHppUnit > 0) &&
     Boolean(form.retailPrice.trim() && Number(form.retailPrice) > 0) &&
     Boolean(form.hubPrice.trim() && Number(form.hubPrice) > 0) &&
+    eligibilityPreview.canPublishDirectly &&
     stepValidation.valid;
 
   const modalContent = (
@@ -644,6 +727,99 @@ export function ProductWizardModal({
                       <span>{m}</span>
                     </p>
                   ))}
+                </div>
+              ) : null}
+
+              {/* Sumber Produk Selector */}
+              <div className="space-y-2">
+                <p className="font-semibold text-[#171A18]">Jenis Sumber Produk *</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['SELF_PRODUCED', 'Produksi Sendiri', 'Olahan internal / batch produksi', Factory],
+                      ['SUPPLIER_PURCHASED', 'Pembelian Pemasok', 'Kulakan / beli dari supplier', Building2],
+                      ['UMKM_LOCAL', 'Produk UMKM / Lokal', 'Form ringkas mitra UMKM', Handshake],
+                    ] as const
+                  ).map(([key, label, sub, Icon]) => {
+                    const active = form.sourceType === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setForm((prev) => ({
+                            ...prev,
+                            sourceType: key,
+                            hppCompletenessStatus:
+                              key === 'UMKM_LOCAL' ? 'PROVISIONAL' : prev.hppCompletenessStatus,
+                          }));
+                          setStepErrors([]);
+                        }}
+                        className={`rounded-[14px] border p-3 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#174B3D] bg-[#EAF6E5]'
+                            : 'border-[#E7EBE8] bg-[#F8FAF8] hover:border-[#8FD85B]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <Icon
+                            className={`h-4 w-4 ${active ? 'text-[#174B3D]' : 'text-[#68716B]'}`}
+                            aria-hidden="true"
+                          />
+                          <span className="font-bold text-[#171A18]">{label}</span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#68716B]">{sub}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {form.sourceType !== 'SELF_PRODUCED' ? (
+                <div className="grid gap-3 sm:grid-cols-2 rounded-[14px] border border-[#DCE8D0] bg-[#F8FAF8] p-3.5">
+                  <div>
+                    <label htmlFor="wiz-sup-select" className="block font-semibold text-[#171A18]">
+                      Pilih dari Daftar Mitra
+                    </label>
+                    <select
+                      id="wiz-sup-select"
+                      value={form.supplierId}
+                      onChange={(e) => {
+                        const sid = e.target.value;
+                        const found = data.suppliers.find((s) => s.id === sid);
+                        setForm((prev) => ({
+                          ...prev,
+                          supplierId: sid,
+                          supplierOrUmkmName: found ? found.name : prev.supplierOrUmkmName,
+                        }));
+                        setStepErrors([]);
+                      }}
+                      className="mt-1 min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-sm"
+                    >
+                      <option value="">-- Ketik Nama Manual --</option>
+                      {data.suppliers.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          [{s.partnerKind.toUpperCase()}] {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="wiz-sup-name" className="block font-semibold text-[#171A18]">
+                      {form.sourceType === 'UMKM_LOCAL' ? 'Nama Mitra UMKM / Produsen *' : 'Nama Pemasok *'}
+                    </label>
+                    <input
+                      id="wiz-sup-name"
+                      value={form.supplierOrUmkmName}
+                      onChange={(e) => updateForm('supplierOrUmkmName', e.target.value)}
+                      placeholder={
+                        form.sourceType === 'UMKM_LOCAL'
+                          ? 'Contoh: UMKM Sari Rosella'
+                          : 'Contoh: PT Sumber Bahan Alami'
+                      }
+                      className="mt-1 min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-sm"
+                    />
+                  </div>
                 </div>
               ) : null}
 
@@ -981,7 +1157,11 @@ export function ProductWizardModal({
                       : 'text-[#68716B] hover:text-[#171A18]'
                   }`}
                 >
-                  Hitung HPP (10 Komponen)
+                  {form.sourceType === 'SELF_PRODUCED'
+                    ? 'Hitung HPP (10 Komponen)'
+                    : form.sourceType === 'UMKM_LOCAL'
+                      ? 'Input Modal UMKM Ringkas'
+                      : 'Input Pembelian Pemasok'}
                 </button>
                 <button
                   type="button"
@@ -997,68 +1177,264 @@ export function ProductWizardModal({
               </div>
 
               {form.hppMode === 'breakdown' ? (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {[
-                      ['1. Bahan Baku Utama (Rp/batch)', 'rawMaterialMainCost'],
-                      ['2. Bahan Baku Pendukung (Rp/batch)', 'rawMaterialAuxCost'],
-                      ['3. Kemasan Primer (Rp/batch)', 'packagingPrimaryCost'],
-                      ['4. Kemasan Sekunder & Label (Rp/batch)', 'packagingSecondaryLabelCost'],
-                      ['5. Tenaga Kerja Produksi (Rp/batch)', 'directLaborCost'],
-                      ['6. Utilitas Produksi (Rp/batch)', 'productionUtilitiesCost'],
-                      ['7. Penyusutan Alat (Rp/batch)', 'equipmentDepreciationCost'],
-                      ['8. Quality Control (Rp/batch)', 'qualityControlCost'],
-                      ['9. Susut & Reject (Rp/batch)', 'productionWasteCost'],
-                      ['10. Biaya Produksi Lainnya (Rp/batch)', 'otherProductionCost'],
-                    ].map(([label, key]) => (
-                      <div key={key}>
-                        <label htmlFor={`wiz-hpp-${key}`} className="block font-medium text-[#171A18]">
-                          {label}
+                form.sourceType === 'SELF_PRODUCED' ? (
+                  <>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {[
+                        ['1. Bahan Baku Utama (Rp/batch)', 'rawMaterialMainCost'],
+                        ['2. Bahan Baku Pendukung (Rp/batch)', 'rawMaterialAuxCost'],
+                        ['3. Kemasan Primer (Rp/batch)', 'packagingPrimaryCost'],
+                        ['4. Kemasan Sekunder & Label (Rp/batch)', 'packagingSecondaryLabelCost'],
+                        ['5. Tenaga Kerja Produksi (Rp/batch)', 'directLaborCost'],
+                        ['6. Utilitas Produksi (Rp/batch)', 'productionUtilitiesCost'],
+                        ['7. Penyusutan Alat (Rp/batch)', 'equipmentDepreciationCost'],
+                        ['8. Quality Control (Rp/batch)', 'qualityControlCost'],
+                        ['9. Susut & Reject (Rp/batch)', 'productionWasteCost'],
+                        ['10. Biaya Produksi Lainnya (Rp/batch)', 'otherProductionCost'],
+                      ].map(([label, key]) => (
+                        <div key={key}>
+                          <label htmlFor={`wiz-hpp-${key}`} className="block font-medium text-[#171A18]">
+                            {label}
+                          </label>
+                          <input
+                            id={`wiz-hpp-${key}`}
+                            type="number"
+                            min={0}
+                            value={String(form[key as keyof ProductWizardFormState] ?? '')}
+                            onChange={(e) =>
+                              updateForm(key as keyof ProductWizardFormState, e.target.value as any)
+                            }
+                            placeholder="0"
+                            className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm tabular-nums"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2 border-t border-[#E7EBE8] pt-3">
+                      <div>
+                        <label htmlFor="wiz-batch" className="block font-semibold text-[#171A18]">
+                          Total Output Batch (Unit)
                         </label>
                         <input
-                          id={`wiz-hpp-${key}`}
+                          id="wiz-batch"
                           type="number"
-                          min={0}
-                          value={String(form[key as keyof ProductWizardFormState] ?? '')}
-                          onChange={(e) =>
-                            updateForm(key as keyof ProductWizardFormState, e.target.value as any)
-                          }
-                          placeholder="0"
-                          className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm tabular-nums"
+                          min={1}
+                          value={form.batchOutputUnits}
+                          onChange={(e) => updateForm('batchOutputUnits', e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
                         />
                       </div>
-                    ))}
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2 border-t border-[#E7EBE8] pt-3">
-                    <div>
-                      <label htmlFor="wiz-batch" className="block font-semibold text-[#171A18]">
-                        Total Output Batch (Unit)
-                      </label>
-                      <input
-                        id="wiz-batch"
-                        type="number"
-                        min={1}
-                        value={form.batchOutputUnits}
-                        onChange={(e) => updateForm('batchOutputUnits', e.target.value)}
-                        className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
-                      />
+                      <div>
+                        <label htmlFor="wiz-sell" className="block font-semibold text-[#171A18]">
+                          Unit Layak Jual (Yield Bersih)
+                        </label>
+                        <input
+                          id="wiz-sell"
+                          type="number"
+                          min={1}
+                          value={form.sellableUnits}
+                          onChange={(e) => updateForm('sellableUnits', e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label htmlFor="wiz-sell" className="block font-semibold text-[#171A18]">
-                        Unit Layak Jual (Yield Bersih)
-                      </label>
-                      <input
-                        id="wiz-sell"
-                        type="number"
-                        min={1}
-                        value={form.sellableUnits}
-                        onChange={(e) => updateForm('sellableUnits', e.target.value)}
-                        className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
-                      />
+                  </>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="rounded-[12px] border border-[#B9DBA0] bg-[#EAF6E5] p-3 text-xs text-[#174B3D]">
+                      <p className="font-bold">
+                        {form.sourceType === 'UMKM_LOCAL'
+                          ? 'Formulir Ringkas Produk UMKM / Mitra Lokal'
+                          : 'Formulir Pembelian Produk dari Pemasok'}
+                      </p>
+                      <p className="mt-0.5 text-[11px]">
+                        Cukup isi harga modal beli &amp; satuan. Biaya tambahan yang belum diketahui boleh dibiarkan kosong dan akan tercatat sebagai <strong>Belum tersedia (HPP Sementara)</strong>.
+                      </p>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div>
+                        <label htmlFor="wiz-modal-price" className="block font-semibold text-[#171A18]">
+                          Harga Modal / Beli (Rp) *
+                        </label>
+                        <input
+                          id="wiz-modal-price"
+                          type="number"
+                          min={0}
+                          value={form.purchasePricePerUnit}
+                          onChange={(e) => updateForm('purchasePricePerUnit', e.target.value)}
+                          placeholder="Contoh: 50000"
+                          className="mt-1 min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="wiz-pack-label" className="block font-semibold text-[#171A18]">
+                          Satuan Beli
+                        </label>
+                        <input
+                          id="wiz-pack-label"
+                          value={form.purchaseUnitLabel}
+                          onChange={(e) => updateForm('purchaseUnitLabel', e.target.value)}
+                          placeholder="Botol / Karton"
+                          className="mt-1 min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="wiz-pack-conv" className="block font-semibold text-[#171A18]">
+                          Isi Unit Jual / Satuan Beli
+                        </label>
+                        <input
+                          id="wiz-pack-conv"
+                          type="number"
+                          min={1}
+                          value={form.unitsPerPurchasePack}
+                          onChange={(e) => updateForm('unitsPerPurchasePack', e.target.value)}
+                          className="mt-1 min-h-[42px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div>
+                        <label htmlFor="wiz-pqty" className="block font-semibold text-[#171A18]">
+                          Jumlah Pembelian
+                        </label>
+                        <input
+                          id="wiz-pqty"
+                          type="number"
+                          min={1}
+                          value={form.purchaseQty}
+                          onChange={(e) => updateForm('purchaseQty', e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="wiz-pdisc" className="block font-semibold text-[#171A18]">
+                          Diskon Beli (Rp Total)
+                        </label>
+                        <input
+                          id="wiz-pdisc"
+                          type="number"
+                          min={0}
+                          value={form.purchaseDiscountAmount}
+                          onChange={(e) => updateForm('purchaseDiscountAmount', e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="wiz-pdate" className="block font-semibold text-[#171A18]">
+                          Tanggal Berlaku Modal
+                        </label>
+                        <input
+                          id="wiz-pdate"
+                          type="date"
+                          value={form.purchaseDate}
+                          onChange={(e) => updateForm('purchaseDate', e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-2.5">
+                      <p className="font-bold text-[#171A18]">
+                        Biaya Tambahan Opsional (Kosongkan bila Belum Tersedia)
+                      </p>
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="wiz-freight" className="block text-[#68716B]">
+                            Ongkos Angkut / Kirim (Rp Total)
+                          </label>
+                          <input
+                            id="wiz-freight"
+                            type="number"
+                            min={0}
+                            value={form.freightCost}
+                            onChange={(e) => updateForm('freightCost', e.target.value)}
+                            placeholder="Belum tersedia (belum diisi)"
+                            className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="wiz-repack" className="block text-[#68716B]">
+                            Biaya Pengemasan Ulang (Rp Total)
+                          </label>
+                          <input
+                            id="wiz-repack"
+                            type="number"
+                            min={0}
+                            value={form.repackagingCost}
+                            onChange={(e) => updateForm('repackagingCost', e.target.value)}
+                            placeholder="Belum tersedia (belum diisi)"
+                            className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="wiz-handle" className="block text-[#68716B]">
+                            Biaya Penanganan / QC (Rp Total)
+                          </label>
+                          <input
+                            id="wiz-handle"
+                            type="number"
+                            min={0}
+                            value={form.handlingCost}
+                            onChange={(e) => updateForm('handlingCost', e.target.value)}
+                            placeholder="Belum tersedia (belum diisi)"
+                            className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="wiz-otherdir" className="block text-[#68716B]">
+                            Biaya Langsung Lainnya (Rp Total)
+                          </label>
+                          <input
+                            id="wiz-otherdir"
+                            type="number"
+                            min={0}
+                            value={form.otherDirectCost}
+                            onChange={(e) => updateForm('otherDirectCost', e.target.value)}
+                            placeholder="Belum tersedia (belum diisi)"
+                            className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono text-sm"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="wiz-proof" className="block text-[#68716B]">
+                            Tautan / Referensi Bukti Penawaran (Opsional)
+                          </label>
+                          <input
+                            id="wiz-proof"
+                            value={form.proofUrl}
+                            onChange={(e) => updateForm('proofUrl', e.target.value)}
+                            placeholder="No. Invoice / URL bukti"
+                            className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="wiz-agree" className="block text-[#68716B]">
+                            Catatan Kesepakatan Mitra
+                          </label>
+                          <input
+                            id="wiz-agree"
+                            value={form.agreementNotes}
+                            onChange={(e) => updateForm('agreementNotes', e.target.value)}
+                            placeholder="Contoh: Harga tetap 3 bulan"
+                            className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-xs"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
+                )
+              ) : (
+                <div className="rounded-[16px] border border-[#F6D58E] bg-[#FEF7E0] p-4 text-xs text-[#9A5B00]">
+                  Input biaya dilewati sementara. Anda tetap dapat menyimpan produk sebagai <strong>Draf</strong> dan melengkapi modal / HPP sebelum produk diterbitkan ke Website &amp; POS DGOINKS HUB.
+                </div>
+              )}
 
+              {form.hppMode === 'breakdown' ? (
+                <>
                   <div className="grid gap-3 sm:grid-cols-3 border-t border-[#E7EBE8] pt-3">
                     <div>
                       <label htmlFor="wiz-ops" className="block text-[#68716B]">
@@ -1105,14 +1481,16 @@ export function ProductWizardModal({
                   <div className="rounded-[16px] border border-[#B9DBA0] bg-[#EAF6E5] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 tabular-nums">
                     <div>
                       <p className="text-[11px] font-bold uppercase tracking-wider text-[#174B3D]">
-                        HPP Produksi per Unit
+                        HPP per Unit · {formatHppCompletenessLabel(sourceHppPreview?.hppCompletenessStatus ?? 'BELUM_DIISI')}
                       </p>
                       <p className="text-xs text-[#68716B]">
-                        {hppPreview?.valid
+                        {sourceHppPreview?.valid && form.sourceType === 'SELF_PRODUCED' && hppPreview
                           ? `Total batch ${formatRp(hppPreview.totalProductionCost)} ÷ ${hppPreview.sellableUnits} unit layak jual`
-                          : editingProduct?.hppUnitAmount
-                            ? `Menggunakan HPP tersimpan saat ini (${formatRp(editingProduct.hppUnitAmount)})`
-                            : 'Isi minimal satu komponen biaya produksi untuk menghitung HPP otomatis.'}
+                          : sourceHppPreview?.valid && sourceHppPreview.procurementResult
+                            ? `Modal bersih ${formatRp(sourceHppPreview.procurementResult.netModalPerUnit)} + biaya terisi ${formatRp(sourceHppPreview.procurementResult.allocatedDirectCostPerUnit)}`
+                            : editingProduct?.hppUnitAmount
+                              ? `Menggunakan HPP tersimpan saat ini (${formatRp(editingProduct.hppUnitAmount)})`
+                              : 'Isi harga modal atau komponen biaya untuk menghitung HPP otomatis.'}
                       </p>
                     </div>
                     <p className="font-mono text-xl font-extrabold text-[#174B3D]">
@@ -1120,11 +1498,7 @@ export function ProductWizardModal({
                     </p>
                   </div>
                 </>
-              ) : (
-                <div className="rounded-[16px] border border-[#F6D58E] bg-[#FEF7E0] p-4 text-xs text-[#9A5B00]">
-                  Input biaya produksi dilewati sementara. Anda tetap dapat menyimpan produk sebagai <strong>Draf</strong> dan melengkapi HPP sebelum produk diterbitkan ke Website &amp; POS DGOINKS HUB.
-                </div>
-              )}
+              ) : null}
             </div>
           ) : null}
 
@@ -1358,9 +1732,101 @@ export function ProductWizardModal({
             </div>
           ) : null}
 
-          {/* STEP 6: PEMERIKSAAN DAN PENERBITAN */}
+          {/* STEP 6: PEMERIKSAAN DAN PENERBITAN (Screen 5 Ringkasan Harga & Kelayakan) */}
           {step === 6 ? (
             <div className="space-y-4">
+              {/* Screen 5 Consolidated Price & Eligibility Summary */}
+              <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3.5 tabular-nums">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-display text-sm font-bold text-[#171A18]">
+                      {form.name || 'Produk Baru'}
+                    </p>
+                    <p className="font-mono text-[11px] text-[#68716B]">
+                      SKU: {form.sku || 'Otomatis/Belum Diisi'} · {formatProductSourceTypeLabel(form.sourceType)}
+                      {form.supplierOrUmkmName ? ` · ${form.supplierOrUmkmName}` : ''}
+                    </p>
+                  </div>
+                  <span className="rounded-full border border-[#DCE8D0] bg-[#EAF6E5] px-2.5 py-0.5 text-[10px] font-bold text-[#174B3D]">
+                    {formatHppCompletenessLabel(eligibilityPreview.hppCompletenessStatus)}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5 rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3">
+                  <p className="font-display text-xs font-bold text-[#171A18] mb-1">Informasi Harga</p>
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">HPP Per Unit</span>
+                    <span className="font-mono font-bold text-[#171A18]">{formatRp(effectiveHppUnit)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">Harga Pengadaan HUB</span>
+                    <span className="font-mono font-bold text-[#171A18]">
+                      {formatRp(form.hubPrice ? Number(form.hubPrice) : null)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">Harga Jual Resmi</span>
+                    <span className="font-mono font-extrabold text-[#174B3D]">
+                      {formatRp(form.retailPrice ? Number(form.retailPrice) : null)}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-[14px] border p-3.5 flex items-center gap-3 ${
+                    eligibilityPreview.status === 'LAYAK'
+                      ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                      : eligibilityPreview.status === 'PERLU_TINJAUAN'
+                        ? 'border-[#F6D58E] bg-[#FEF7E0] text-[#9A5B00]'
+                        : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                  }`}
+                >
+                  {eligibilityPreview.status === 'LAYAK' ? (
+                    <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+                  ) : eligibilityPreview.status === 'PERLU_TINJAUAN' ? (
+                    <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <XCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+                  )}
+                  <div>
+                    <p className="font-display text-sm font-bold">{eligibilityPreview.summaryLabel}</p>
+                    <p className="text-[11px] opacity-90">
+                      Status Kelayakan: {formatPricingEligibilityLabel(eligibilityPreview.status)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 space-y-1.5">
+                  <p className="font-display text-xs font-bold text-[#171A18]">Kontribusi Perusahaan</p>
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">Sebelum Komisi</span>
+                    <span className="font-mono font-semibold text-[#171A18]">
+                      {formatRp(eligibilityPreview.contributionBeforeCommission)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">
+                      Komisi Affiliate ({(data.policy.defaultAffiliateCommissionBps / 100).toFixed(0)}%)
+                    </span>
+                    <span className="font-mono font-semibold text-[#9F303F]">
+                      {formatRp(eligibilityPreview.affiliateCommissionAmount)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t border-[#E7EBE8] pt-1.5">
+                    <span className="font-bold text-[#171A18]">Setelah Komisi</span>
+                    <span
+                      className={`font-mono font-extrabold ${
+                        (eligibilityPreview.contributionAfterCommission ?? 0) > 0
+                          ? 'text-[#174B3D]'
+                          : 'text-[#9F303F]'
+                      }`}
+                    >
+                      {formatRp(eligibilityPreview.contributionAfterCommission)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
               <div className="rounded-[16px] border border-[#E7EBE8] bg-[#F8FAF8] p-4 space-y-2.5">
                 <p className="font-display text-sm font-bold text-[#171A18]">Daftar Kelengkapan Produk</p>
                 <div className="space-y-2">

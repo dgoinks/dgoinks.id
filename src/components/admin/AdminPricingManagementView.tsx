@@ -6,6 +6,7 @@ import { LoadingState } from '../ui/StateViews';
 import { AdminPricingCatalogHppPanels } from './pricing/AdminPricingCatalogHppPanels';
 import { AdminPricingChannelPromoPanels } from './pricing/AdminPricingChannelPromoPanels';
 import { AdminPricingGovernancePanels } from './pricing/AdminPricingGovernancePanels';
+import { AdminPricingSourceFeasibilityPanels } from './pricing/AdminPricingSourceFeasibilityPanels';
 import { PRICING_SUBMENU_META, type PricingWorkspacePayload } from './pricing/AdminPricingTypes';
 
 interface AdminPricingManagementViewProps {
@@ -91,7 +92,7 @@ export function AdminPricingManagementView({
 
   return (
     <div className="space-y-5">
-      {/* Header Summary + Compact 12-Submenu Quick Switcher */}
+      {/* Header Summary + Compact 15-Submenu Quick Switcher */}
       <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3 shadow-[0_2px_10px_rgba(23,75,61,0.04)]">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
@@ -101,7 +102,7 @@ export function AdminPricingManagementView({
             <h2 className="font-display text-lg sm:text-xl font-bold text-[#171A18]">{activeMeta.label}</h2>
             <p className="mt-0.5 text-xs text-[#68716B]">{activeMeta.description}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 text-xs tabular-nums text-[#68716B]">
+          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-[#68716B]">
             <span className="rounded-[8px] bg-[#F8FAF8] border border-[#E7EBE8] px-2.5 py-1">
               Margin Hub:{' '}
               <strong className="font-mono text-[#174B3D]">
@@ -123,9 +124,37 @@ export function AdminPricingManagementView({
           </div>
         </div>
 
+        {/* Mobile-First Beranda Produk Snapshot */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+          <div className="rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 py-2">
+            <p className="text-[11px] text-[#68716B]">Produk Aktif</p>
+            <p className="font-display text-base font-bold text-[#171A18]">
+              {data.marginSummary.totalActiveProducts}
+            </p>
+          </div>
+          <div className="rounded-[12px] border border-[#B9DBA0] bg-[#EAF6E5] px-3 py-2">
+            <p className="text-[11px] text-[#174B3D]">Harga Layak</p>
+            <p className="font-display text-base font-bold text-[#174B3D]">
+              {data.marginSummary.layakCount}
+            </p>
+          </div>
+          <div className="rounded-[12px] border border-[#F6D58E] bg-[#FEF7E0] px-3 py-2">
+            <p className="text-[11px] text-[#9A5B00]">HPP Sementara / Tinjau</p>
+            <p className="font-display text-base font-bold text-[#9A5B00]">
+              {data.marginSummary.perluTinjauanCount}
+            </p>
+          </div>
+          <div className="rounded-[12px] border border-[#F4CCD1] bg-[#FCEEEF] px-3 py-2">
+            <p className="text-[11px] text-[#9F303F]">Tidak Layak / HPP Kosong</p>
+            <p className="font-display text-base font-bold text-[#9F303F]">
+              {data.marginSummary.tidakLayakCount}
+            </p>
+          </div>
+        </div>
+
         {/* Interactive Horizontal Submenu Bar */}
         <div
-          className="flex gap-1.5 overflow-x-auto pb-1 pr-2 scroll-smooth"
+          className="flex gap-1.5 overflow-x-auto pb-1 pr-2 scroll-smooth lg:flex-wrap lg:overflow-visible lg:pr-0"
           role="tablist"
           aria-label="Submenu Produk dan Harga"
         >
@@ -168,6 +197,20 @@ export function AdminPricingManagementView({
         >
           {feedback.message}
         </div>
+      ) : null}
+
+      {submenuId === 'pricing_sources' ||
+      submenuId === 'pricing_suppliers' ||
+      submenuId === 'pricing_feasibility' ? (
+        <AdminPricingSourceFeasibilityPanels
+          mode={submenuId}
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          canCreate={canCreate}
+          canUpdate={canUpdate}
+          onRefresh={handleRefreshAll}
+          onFeedback={handleFeedback}
+        />
       ) : null}
 
       {submenuId === 'pricing_master' ||

@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Calculator,
   Edit3,
   Eye,
@@ -10,7 +11,17 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { calculateProductHppFromBreakdown, simulateCentralPricing, type RoundingMode } from '../../../shared/centralPricing';
+import {
+  calculateProcurementOrUmkmHpp,
+  calculateProductHppFromBreakdown,
+  formatHppCompletenessLabel,
+  formatPricingEligibilityLabel,
+  formatProductSourceTypeLabel,
+  simulateCentralPricing,
+  type HppCompletenessStatus,
+  type ProductSourceType,
+  type RoundingMode,
+} from '../../../shared/centralPricing';
 import { apiFetch } from '../../../utils/sessionClient';
 import { Button } from '../../ui/Button';
 import { formatPct, formatRp, type PricingCategoryRow, type PricingProductRow, type PricingWorkspacePayload } from './AdminPricingTypes';
@@ -27,6 +38,27 @@ interface CatalogHppProps {
   onFeedback: (type: 'success' | 'error', message: string) => void;
 }
 
+function ProductCardThumb({ imageUrl, name }: { imageUrl: string | null | undefined; name: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUrl]);
+  return (
+    <div className="h-16 w-16 shrink-0 rounded-[14px] border border-[#E7EBE8] bg-[#EAF6E5] overflow-hidden flex items-center justify-center">
+      {imageUrl && !failed ? (
+        <img
+          src={imageUrl}
+          alt={name}
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <Package className="h-7 w-7 text-[#174B3D]/65" aria-hidden="true" />
+      )}
+    </div>
+  );
+}
+
 export function AdminPricingCatalogHppPanels({
   mode,
   data,
@@ -39,6 +71,7 @@ export function AdminPricingCatalogHppPanels({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | ProductSourceType>('all');
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardEditingProd, setWizardEditingProd] = useState<PricingProductRow | null>(null);
   const [detailProd, setDetailProd] = useState<PricingProductRow | null>(null);
@@ -51,8 +84,25 @@ export function AdminPricingCatalogHppPanels({
   const [editingCat, setEditingCat] = useState<PricingCategoryRow | null>(null);
   const [savingCat, setSavingCat] = useState(false);
 
-  // HPP Form State
+  // HPP Form State (Source-Aware: SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL)
   const [hppProdId, setHppProdId] = useState<string>(data.products[0]?.id ?? '');
+  const [hppSourceType, setHppSourceType] = useState<ProductSourceType>('SELF_PRODUCED');
+  const [hppSupplierId, setHppSupplierId] = useState('');
+  const [hppSupplierName, setHppSupplierName] = useState('');
+  const [hppPurchasePrice, setHppPurchasePrice] = useState('');
+  const [hppPurchaseUnit, setHppPurchaseUnit] = useState('Botol');
+  const [hppUnitsPerPack, setHppUnitsPerPack] = useState('1');
+  const [hppPurchaseQty, setHppPurchaseQty] = useState('1');
+  const [hppPurchaseDiscount, setHppPurchaseDiscount] = useState('0');
+  const [hppFreightCost, setHppFreightCost] = useState('');
+  const [hppRepackCost, setHppRepackCost] = useState('');
+  const [hppHandlingCost, setHppHandlingCost] = useState('');
+  const [hppOtherDirectCost, setHppOtherDirectCost] = useState('');
+  const [hppPurchaseDate, setHppPurchaseDate] = useState('');
+  const [hppProofUrl, setHppProofUrl] = useState('');
+  const [hppAgreementNotes, setHppAgreementNotes] = useState('');
+  const [hppCompleteness, setHppCompleteness] = useState<HppCompletenessStatus>('VERIFIED');
+
   const [rawMain, setRawMain] = useState('0');
   const [rawAux, setRawAux] = useState('0');
   const [packPrim, setPackPrim] = useState('0');
@@ -103,7 +153,31 @@ export function AdminPricingCatalogHppPanels({
 
   useEffect(() => {
     const p = selectedHppProd;
-    if (!p?.activeHppProfile) {
+    if (!p) return;
+    setHppSourceType(p.sourceType ?? 'SELF_PRODUCED');
+    setHppSupplierId(p.supplierId ?? '');
+    setHppSupplierName(p.supplierOrUmkmName ?? '');
+    setHppCompleteness(
+      p.hppCompletenessStatus === 'BELUM_DIISI'
+        ? p.sourceType === 'UMKM_LOCAL'
+          ? 'PROVISIONAL'
+          : 'VERIFIED'
+        : p.hppCompletenessStatus
+    );
+
+    if (!p.activeHppProfile) {
+      setHppPurchasePrice('');
+      setHppPurchaseUnit(p.unitLabel || 'Unit');
+      setHppUnitsPerPack('1');
+      setHppPurchaseQty('1');
+      setHppPurchaseDiscount('0');
+      setHppFreightCost('');
+      setHppRepackCost('');
+      setHppHandlingCost('');
+      setHppOtherDirectCost('');
+      setHppPurchaseDate('');
+      setHppProofUrl('');
+      setHppAgreementNotes('');
       setRawMain('0');
       setRawAux('0');
       setPackPrim('0');
@@ -122,21 +196,37 @@ export function AdminPricingCatalogHppPanels({
       return;
     }
     const h = p.activeHppProfile;
-    setRawMain(String(h.rawMaterialMainCost));
-    setRawAux(String(h.rawMaterialAuxCost));
-    setPackPrim(String(h.packagingPrimaryCost));
-    setPackSec(String(h.packagingSecondaryLabelCost));
-    setLabor(String(h.directLaborCost));
-    setUtilities(String(h.productionUtilitiesCost));
-    setDepreciation(String(h.equipmentDepreciationCost));
-    setQc(String(h.qualityControlCost));
-    setWaste(String(h.productionWasteCost));
-    setOtherProd(String(h.otherProductionCost));
-    setBatchUnits(String(h.batchOutputUnits));
-    setSellUnits(String(h.sellableUnits));
-    setOpsCost(String(h.companyOpsCostPerUnit));
-    setHubDistCost(String(h.hubDistributionCostPerUnit));
-    setTaxCost(String(h.taxAndTransactionFeePerUnit));
+    setHppSourceType(h.sourceType ?? p.sourceType ?? 'SELF_PRODUCED');
+    setHppSupplierId(h.supplierId ?? p.supplierId ?? '');
+    setHppSupplierName(h.supplierOrUmkmName ?? p.supplierOrUmkmName ?? '');
+    setHppPurchasePrice(h.purchasePricePerUnit != null ? String(h.purchasePricePerUnit) : '');
+    setHppPurchaseUnit(h.purchaseUnitLabel ?? p.unitLabel ?? 'Unit');
+    setHppUnitsPerPack(String(h.unitsPerPurchasePack ?? 1));
+    setHppPurchaseQty(String(h.purchaseQty ?? 1));
+    setHppPurchaseDiscount(String(h.purchaseDiscountAmount ?? 0));
+    setHppFreightCost(h.freightCost != null ? String(h.freightCost) : '');
+    setHppRepackCost(h.repackagingCost != null ? String(h.repackagingCost) : '');
+    setHppHandlingCost(h.handlingCost != null ? String(h.handlingCost) : '');
+    setHppOtherDirectCost(h.otherDirectCost != null ? String(h.otherDirectCost) : '');
+    setHppPurchaseDate(h.purchaseDate ?? '');
+    setHppProofUrl(h.proofUrl ?? '');
+    setHppAgreementNotes(h.agreementNotes ?? '');
+
+    setRawMain(String(h.rawMaterialMainCost ?? 0));
+    setRawAux(String(h.rawMaterialAuxCost ?? 0));
+    setPackPrim(String(h.packagingPrimaryCost ?? 0));
+    setPackSec(String(h.packagingSecondaryLabelCost ?? 0));
+    setLabor(String(h.directLaborCost ?? 0));
+    setUtilities(String(h.productionUtilitiesCost ?? 0));
+    setDepreciation(String(h.equipmentDepreciationCost ?? 0));
+    setQc(String(h.qualityControlCost ?? 0));
+    setWaste(String(h.productionWasteCost ?? 0));
+    setOtherProd(String(h.otherProductionCost ?? 0));
+    setBatchUnits(String(h.batchOutputUnits ?? 1));
+    setSellUnits(String(h.sellableUnits ?? 1));
+    setOpsCost(String(h.companyOpsCostPerUnit ?? 0));
+    setHubDistCost(String(h.hubDistributionCostPerUnit ?? 0));
+    setTaxCost(String(h.taxAndTransactionFeePerUnit ?? 0));
   }, [selectedHppProd?.id, selectedHppProd?.activeHppProfile?.id]);
 
   const openCreateWizard = () => {
@@ -200,7 +290,14 @@ export function AdminPricingCatalogHppPanels({
     await onRefresh();
   };
 
-  const liveHppPreview = calculateProductHppFromBreakdown({
+  const parseOptNum = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const liveSelfHppPreview = calculateProductHppFromBreakdown({
     rawMaterialMainCost: Number(rawMain || 0),
     rawMaterialAuxCost: Number(rawAux || 0),
     packagingPrimaryCost: Number(packPrim || 0),
@@ -218,35 +315,89 @@ export function AdminPricingCatalogHppPanels({
     taxAndTransactionFeePerUnit: Number(taxCost || 0),
   });
 
+  const liveProcHppPreview = calculateProcurementOrUmkmHpp({
+    sourceType: hppSourceType === 'UMKM_LOCAL' ? 'UMKM_LOCAL' : 'SUPPLIER_PURCHASED',
+    purchasePricePerUnit: Number(hppPurchasePrice || 0),
+    purchaseUnitLabel: hppPurchaseUnit || 'Unit',
+    unitsPerPurchasePack: Number(hppUnitsPerPack || 1),
+    purchaseQty: Number(hppPurchaseQty || 1),
+    purchaseDiscountAmount: Number(hppPurchaseDiscount || 0),
+    freightCost: parseOptNum(hppFreightCost),
+    repackagingCost: parseOptNum(hppRepackCost),
+    handlingCost: parseOptNum(hppHandlingCost),
+    otherDirectCost: parseOptNum(hppOtherDirectCost),
+    companyOpsCostPerUnit: Number(opsCost || 0),
+    hubDistributionCostPerUnit: Number(hubDistCost || 0),
+    taxAndTransactionFeePerUnit: Number(taxCost || 0),
+    requestedCompletenessStatus:
+      hppCompleteness === 'VERIFIED' || hppCompleteness === 'NEEDS_UPDATE'
+        ? hppCompleteness
+        : undefined,
+  });
+
+  const liveHppValid =
+    hppSourceType === 'SELF_PRODUCED' ? liveSelfHppPreview.valid : liveProcHppPreview.valid;
+
   const handleSubmitHpp = async (applyImmediately: boolean) => {
     if (!hppProdId) return;
     setSavingHpp(true);
     try {
+      const payload =
+        hppSourceType === 'SELF_PRODUCED'
+          ? {
+              productId: hppProdId,
+              sourceType: 'SELF_PRODUCED',
+              requestedCompletenessStatus: hppCompleteness,
+              rawMaterialMainCost: Number(rawMain || 0),
+              rawMaterialAuxCost: Number(rawAux || 0),
+              packagingPrimaryCost: Number(packPrim || 0),
+              packagingSecondaryLabelCost: Number(packSec || 0),
+              directLaborCost: Number(labor || 0),
+              productionUtilitiesCost: Number(utilities || 0),
+              equipmentDepreciationCost: Number(depreciation || 0),
+              qualityControlCost: Number(qc || 0),
+              productionWasteCost: Number(waste || 0),
+              otherProductionCost: Number(otherProd || 0),
+              batchOutputUnits: Number(batchUnits || 0),
+              sellableUnits: Number(sellUnits || 0),
+              companyOpsCostPerUnit: Number(opsCost || 0),
+              hubDistributionCostPerUnit: Number(hubDistCost || 0),
+              taxAndTransactionFeePerUnit: Number(taxCost || 0),
+              effectiveFrom: hppEffective ? new Date(hppEffective).toISOString() : new Date().toISOString(),
+              changeReason: hppReason.trim() || 'Pembaruan struktur komponen HPP resmi',
+              applyImmediately: applyImmediately && isSuperAdmin,
+            }
+          : {
+              productId: hppProdId,
+              sourceType: hppSourceType,
+              supplierId: hppSupplierId || null,
+              supplierOrUmkmName: hppSupplierName.trim() || null,
+              purchasePricePerUnit: Number(hppPurchasePrice || 0),
+              purchaseUnitLabel: hppPurchaseUnit.trim() || 'Unit',
+              unitsPerPurchasePack: Number(hppUnitsPerPack || 1),
+              purchaseQty: Number(hppPurchaseQty || 1),
+              purchaseDiscountAmount: Number(hppPurchaseDiscount || 0),
+              freightCost: parseOptNum(hppFreightCost),
+              repackagingCost: parseOptNum(hppRepackCost),
+              handlingCost: parseOptNum(hppHandlingCost),
+              otherDirectCost: parseOptNum(hppOtherDirectCost),
+              purchaseDate: hppPurchaseDate.trim() || null,
+              proofUrl: hppProofUrl.trim() || null,
+              agreementNotes: hppAgreementNotes.trim() || null,
+              requestedCompletenessStatus: hppCompleteness,
+              companyOpsCostPerUnit: Number(opsCost || 0),
+              hubDistributionCostPerUnit: Number(hubDistCost || 0),
+              taxAndTransactionFeePerUnit: Number(taxCost || 0),
+              effectiveFrom: hppEffective ? new Date(hppEffective).toISOString() : new Date().toISOString(),
+              changeReason: hppReason.trim() || 'Pembaruan harga modal / HPP produk mitra',
+              applyImmediately: applyImmediately && isSuperAdmin,
+            };
+
       const res = await apiFetch('/api/admin/pricing/hpp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({
-          productId: hppProdId,
-          rawMaterialMainCost: Number(rawMain || 0),
-          rawMaterialAuxCost: Number(rawAux || 0),
-          packagingPrimaryCost: Number(packPrim || 0),
-          packagingSecondaryLabelCost: Number(packSec || 0),
-          directLaborCost: Number(labor || 0),
-          productionUtilitiesCost: Number(utilities || 0),
-          equipmentDepreciationCost: Number(depreciation || 0),
-          qualityControlCost: Number(qc || 0),
-          productionWasteCost: Number(waste || 0),
-          otherProductionCost: Number(otherProd || 0),
-          batchOutputUnits: Number(batchUnits || 0),
-          sellableUnits: Number(sellUnits || 0),
-          companyOpsCostPerUnit: Number(opsCost || 0),
-          hubDistributionCostPerUnit: Number(hubDistCost || 0),
-          taxAndTransactionFeePerUnit: Number(taxCost || 0),
-          effectiveFrom: hppEffective ? new Date(hppEffective).toISOString() : new Date().toISOString(),
-          changeReason: hppReason.trim() || 'Pembaruan struktur komponen HPP resmi',
-          applyImmediately: applyImmediately && isSuperAdmin,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -297,13 +448,17 @@ export function AdminPricingCatalogHppPanels({
       if (statusFilter !== 'all' && p.status !== statusFilter) {
         return false;
       }
+      if (sourceFilter !== 'all' && p.sourceType !== sourceFilter) {
+        return false;
+      }
       const q = search.trim().toLowerCase();
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
         String(p.sku ?? '').toLowerCase().includes(q) ||
         String(p.barcode ?? '').toLowerCase().includes(q) ||
-        String(p.categoryName ?? '').toLowerCase().includes(q)
+        String(p.categoryName ?? '').toLowerCase().includes(q) ||
+        String(p.supplierOrUmkmName ?? '').toLowerCase().includes(q)
       );
     });
 
@@ -322,17 +477,17 @@ export function AdminPricingCatalogHppPanels({
 
     return (
       <div className="space-y-4">
-        {/* Toolbar: Search, Filters & Single Add Product CTA */}
+        {/* Toolbar: Search, Filters & Single Add Product CTA (Matches Screen 3) */}
         <div className="rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3 shadow-[0_2px_10px_rgba(23,75,61,0.04)]">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative flex-1 sm:max-w-md">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]" />
               <input
                 type="search"
-                aria-label="Cari produk berdasarkan nama, SKU, atau barcode"
+                aria-label="Cari produk berdasarkan nama, SKU, atau mitra"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nama produk, SKU, atau barcode..."
+                placeholder="Cari nama produk, SKU, barcode, atau UMKM..."
                 className="min-h-[44px] w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] pl-9 pr-3 text-sm text-[#171A18] focus:border-[#174B3D] focus:bg-[#FFFFFF] focus:outline-none"
               />
             </div>
@@ -346,13 +501,13 @@ export function AdminPricingCatalogHppPanels({
                 onClick={openCreateWizard}
               >
                 <PackagePlus className="h-4 w-4" aria-hidden="true" />
-                <span>Tambah Produk Baru</span>
+                <span>+ Tambah Produk Baru</span>
               </Button>
             ) : null}
           </div>
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <select
                 aria-label="Filter kategori produk"
                 value={categoryFilter}
@@ -368,10 +523,22 @@ export function AdminPricingCatalogHppPanels({
               </select>
 
               <select
+                aria-label="Filter sumber produk"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value as 'all' | ProductSourceType)}
+                className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-medium text-[#171A18]"
+              >
+                <option value="all">Semua Sumber</option>
+                <option value="SELF_PRODUCED">Produksi Sendiri</option>
+                <option value="SUPPLIER_PURCHASED">Pemasok</option>
+                <option value="UMKM_LOCAL">Mitra UMKM</option>
+              </select>
+
+              <select
                 aria-label="Filter status produk"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-medium text-[#171A18]"
+                className="col-span-2 sm:col-span-1 min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-medium text-[#171A18]"
               >
                 <option value="all">Semua Status</option>
                 <option value="active">Aktif</option>
@@ -382,8 +549,8 @@ export function AdminPricingCatalogHppPanels({
             </div>
 
             <p className="text-xs font-medium text-[#68716B] tabular-nums">
-              Menampilkan <strong className="text-[#171A18]">{filtered.length}</strong> dari{' '}
-              <strong className="text-[#171A18]">{data.products.length}</strong> produk
+              Total: <strong className="text-[#171A18]">{filtered.length} Produk</strong> (dari{' '}
+              {data.products.length})
             </p>
           </div>
         </div>
@@ -403,7 +570,7 @@ export function AdminPricingCatalogHppPanels({
               </p>
             </div>
             <div className="flex flex-wrap justify-center gap-2">
-              {(search || categoryFilter !== 'all' || statusFilter !== 'all') ? (
+              {(search || categoryFilter !== 'all' || statusFilter !== 'all' || sourceFilter !== 'all') ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -412,6 +579,7 @@ export function AdminPricingCatalogHppPanels({
                     setSearch('');
                     setCategoryFilter('all');
                     setStatusFilter('all');
+                    setSourceFilter('all');
                   }}
                 >
                   Atur Ulang Filter
@@ -435,20 +603,10 @@ export function AdminPricingCatalogHppPanels({
                   className="flex flex-col justify-between rounded-[18px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 shadow-[0_2px_10px_rgba(23,75,61,0.04)] space-y-3.5"
                 >
                   <div className="flex items-start gap-3">
-                    <div className="h-16 w-16 shrink-0 rounded-[14px] border border-[#E7EBE8] bg-[#EAF6E5] overflow-hidden flex items-center justify-center">
-                      {p.imageUrl ? (
-                        <img
-                          src={p.imageUrl}
-                          alt={p.name}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <Package className="h-7 w-7 text-[#174B3D]/65" aria-hidden="true" />
-                      )}
-                    </div>
+                    <ProductCardThumb imageUrl={p.imageUrl} name={p.name} />
 
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
                         <span
                           className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}
                         >
@@ -456,12 +614,26 @@ export function AdminPricingCatalogHppPanels({
                         </span>
                         <span
                           className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                            p.hppStatus === 'SET'
+                            p.hppCompletenessStatus === 'VERIFIED'
                               ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
-                              : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                              : p.hppCompletenessStatus === 'PROVISIONAL' ||
+                                  p.hppCompletenessStatus === 'NEEDS_UPDATE'
+                                ? 'border-[#F6D58E] bg-[#FEF7E0] text-[#9A5B00]'
+                                : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
                           }`}
                         >
-                          {p.hppStatus === 'SET' ? 'HPP Terisi' : 'HPP Kosong'}
+                          {formatHppCompletenessLabel(p.hppCompletenessStatus)}
+                        </span>
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                            p.eligibility.status === 'LAYAK'
+                              ? 'border-[#B9DBA0] bg-[#EAF6E5] text-[#174B3D]'
+                              : p.eligibility.status === 'PERLU_TINJAUAN'
+                                ? 'border-[#F6D58E] bg-[#FEF7E0] text-[#9A5B00]'
+                                : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                          }`}
+                        >
+                          {formatPricingEligibilityLabel(p.eligibility.status)}
                         </span>
                       </div>
 
@@ -474,8 +646,8 @@ export function AdminPricingCatalogHppPanels({
                           {p.sku || 'Tanpa SKU'}
                         </span>
                         {' · '}
-                        {p.categoryName || 'Umum'}
-                        {p.weightVolumeLabel ? ` · ${p.weightVolumeLabel}` : ''}
+                        {formatProductSourceTypeLabel(p.sourceType)}
+                        {p.supplierOrUmkmName ? ` (${p.supplierOrUmkmName})` : ''}
                       </p>
                     </div>
                   </div>
@@ -502,7 +674,7 @@ export function AdminPricingCatalogHppPanels({
                     </div>
                   </div>
 
-                  {/* Touch Actions */}
+                  {/* Touch Actions (Screen 3: Detail & Edit) */}
                   <div className="grid grid-cols-2 gap-2 pt-0.5">
                     <button
                       type="button"
@@ -510,7 +682,7 @@ export function AdminPricingCatalogHppPanels({
                       className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-semibold text-[#171A18] hover:bg-[#EAF6E5] cursor-pointer"
                     >
                       <Eye className="h-3.5 w-3.5 text-[#174B3D]" aria-hidden="true" />
-                      <span>Lihat</span>
+                      <span>Detail</span>
                     </button>
 
                     {canUpdate ? (
@@ -562,7 +734,7 @@ export function AdminPricingCatalogHppPanels({
   if (mode === 'pricing_categories') {
     return (
       <div className="grid gap-5 lg:grid-cols-12">
-        <div className="lg:col-span-7 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
+        <div className="min-w-0 lg:col-span-7 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
               <tr>
@@ -622,7 +794,7 @@ export function AdminPricingCatalogHppPanels({
 
         <form
           onSubmit={handleSaveCategory}
-          className="lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3 text-xs self-start"
+          className="min-w-0 lg:col-span-5 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3 text-xs self-start"
         >
           <div className="flex items-center justify-between border-b border-[#E7EBE8] pb-2.5">
             <h3 className="font-display text-sm font-bold text-[#171A18] flex items-center gap-2">
@@ -720,81 +892,305 @@ export function AdminPricingCatalogHppPanels({
     return (
       <div className="space-y-5">
         <div className="grid gap-5 lg:grid-cols-12">
-          <div className="lg:col-span-8 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-5 space-y-4 text-xs">
+          <div className="min-w-0 lg:col-span-8 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-4 text-xs">
             <div className="flex flex-col gap-3 border-b border-[#E7EBE8] pb-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
+              <div className="min-w-0 flex-1">
                 <h3 className="font-display text-base font-bold text-[#171A18] flex items-center gap-2">
-                  <Layers className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                  <span>Struktur 10 Komponen Biaya Produksi (HPP)</span>
+                  <Layers className="h-4 w-4 shrink-0 text-[#174B3D]" aria-hidden="true" />
+                  <span className="min-w-0">Kalkulator &amp; Input HPP Menurut Sumber Produk</span>
                 </h3>
                 <p className="mt-0.5 text-[11px] text-[#68716B]">
-                  Biaya produksi dihitung per batch lalu dibagi unit layak jual. Biaya non-produksi dicatat terpisah agar tidak terhitung ganda.
+                  {hppSourceType === 'UMKM_LOCAL'
+                    ? 'Untuk produk UMKM, cukup isi harga modal beli & satuan. Biaya tambahan yang belum diketahui boleh dikosongkan.'
+                    : hppSourceType === 'SUPPLIER_PURCHASED'
+                      ? 'Catat harga beli pemasok, konversi satuan kemasan ke unit jual, diskon beli, dan ongkos langsung.'
+                      : 'Biaya produksi dihitung per batch lalu dibagi unit layak jual.'}
                 </p>
               </div>
               <select
                 aria-label="Pilih produk untuk input HPP"
                 value={hppProdId}
                 onChange={(e) => setHppProdId(e.target.value)}
-                className="min-h-[40px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-semibold"
+                className="min-h-[42px] w-full max-w-full min-w-0 sm:w-auto sm:max-w-[260px] rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-semibold"
               >
                 {data.products.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.sku || '-'} · {p.name} ({p.hppStatus})
+                    {p.sku || '-'} · {p.name} ({formatHppCompletenessLabel(p.hppCompletenessStatus)})
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              {costFields.map(([label, value, setter], idx) => (
-                <div key={label}>
-                  <label htmlFor={`hpp-c-${idx}`} className="block font-medium text-[#171A18]">
-                    {label}
-                  </label>
-                  <input
-                    id={`hpp-c-${idx}`}
-                    type="number"
-                    min={0}
-                    value={value}
-                    onChange={(e) => setter(e.target.value)}
-                    className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono tabular-nums"
-                  />
-                </div>
+            {/* Source Type Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  ['SELF_PRODUCED', 'Produksi Sendiri (10 Komponen)'],
+                  ['SUPPLIER_PURCHASED', 'Pembelian Pemasok'],
+                  ['UMKM_LOCAL', 'Produk UMKM (Form Ringkas)'],
+                ] as const
+              ).map(([srcKey, srcLabel]) => (
+                <button
+                  key={srcKey}
+                  type="button"
+                  onClick={() => {
+                    setHppSourceType(srcKey);
+                    if (srcKey === 'UMKM_LOCAL') {
+                      setHppCompleteness('PROVISIONAL');
+                    }
+                  }}
+                  className={`min-h-[40px] rounded-[10px] border px-3 text-left font-bold cursor-pointer transition-colors ${
+                    hppSourceType === srcKey
+                      ? 'border-[#174B3D] bg-[#EAF6E5] text-[#174B3D]'
+                      : 'border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]'
+                  }`}
+                >
+                  {srcLabel}
+                </button>
               ))}
             </div>
 
-            <div className="grid gap-3 border-t border-[#E7EBE8] pt-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="hpp-batch-units" className="block font-semibold text-[#171A18]">
-                  Total Output Batch (Unit)
-                </label>
-                <input
-                  id="hpp-batch-units"
-                  type="number"
-                  min={1}
-                  value={batchUnits}
-                  onChange={(e) => setBatchUnits(e.target.value)}
-                  className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono tabular-nums"
-                />
+            {hppSourceType === 'SELF_PRODUCED' ? (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {costFields.map(([label, value, setter], idx) => (
+                    <div key={label}>
+                      <label htmlFor={`hpp-c-${idx}`} className="block font-medium text-[#171A18]">
+                        {label}
+                      </label>
+                      <input
+                        id={`hpp-c-${idx}`}
+                        type="number"
+                        min={0}
+                        value={value}
+                        onChange={(e) => setter(e.target.value)}
+                        className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono tabular-nums"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-3 border-t border-[#E7EBE8] pt-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="hpp-batch-units" className="block font-semibold text-[#171A18]">
+                      Total Output Batch (Unit)
+                    </label>
+                    <input
+                      id="hpp-batch-units"
+                      type="number"
+                      min={1}
+                      value={batchUnits}
+                      onChange={(e) => setBatchUnits(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hpp-sell-units" className="block font-semibold text-[#171A18]">
+                      Unit Layak Jual (Yield Bersih)
+                    </label>
+                    <input
+                      id="hpp-sell-units"
+                      type="number"
+                      min={1}
+                      value={sellUnits}
+                      onChange={(e) => setSellUnits(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono tabular-nums"
+                    />
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="hpp-sup-select" className="block font-semibold text-[#171A18]">
+                      Pilih dari Data Pemasok / UMKM
+                    </label>
+                    <select
+                      id="hpp-sup-select"
+                      value={hppSupplierId}
+                      onChange={(e) => {
+                        const sid = e.target.value;
+                        setHppSupplierId(sid);
+                        const found = data.suppliers.find((s) => s.id === sid);
+                        if (found) setHppSupplierName(found.name);
+                      }}
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3"
+                    >
+                      <option value="">-- Isi Nama Mitra Manual --</option>
+                      {data.suppliers.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          [{s.partnerKind.toUpperCase()}] {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="hpp-sup-name" className="block font-semibold text-[#171A18]">
+                      {hppSourceType === 'UMKM_LOCAL' ? 'Nama Mitra UMKM *' : 'Nama Pemasok *'}
+                    </label>
+                    <input
+                      id="hpp-sup-name"
+                      value={hppSupplierName}
+                      onChange={(e) => setHppSupplierName(e.target.value)}
+                      placeholder={hppSourceType === 'UMKM_LOCAL' ? 'Contoh: UMKM Ibu Sari' : 'Contoh: PT Sumber Herbal'}
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="hpp-modal-price" className="block font-semibold text-[#171A18]">
+                      Harga Modal / Beli (Rp) *
+                    </label>
+                    <input
+                      id="hpp-modal-price"
+                      type="number"
+                      min={0}
+                      value={hppPurchasePrice}
+                      onChange={(e) => setHppPurchasePrice(e.target.value)}
+                      placeholder="Contoh: 50000"
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hpp-pack-label" className="block font-semibold text-[#171A18]">
+                      Satuan Beli
+                    </label>
+                    <input
+                      id="hpp-pack-label"
+                      value={hppPurchaseUnit}
+                      onChange={(e) => setHppPurchaseUnit(e.target.value)}
+                      placeholder="Botol / Karton / Kg"
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hpp-pack-conv" className="block font-semibold text-[#171A18]">
+                      Isi Unit Jual per Satuan Beli
+                    </label>
+                    <input
+                      id="hpp-pack-conv"
+                      type="number"
+                      min={1}
+                      value={hppUnitsPerPack}
+                      onChange={(e) => setHppUnitsPerPack(e.target.value)}
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="hpp-qty" className="block font-semibold text-[#171A18]">
+                      Jumlah Pembelian (Qty)
+                    </label>
+                    <input
+                      id="hpp-qty"
+                      type="number"
+                      min={1}
+                      value={hppPurchaseQty}
+                      onChange={(e) => setHppPurchaseQty(e.target.value)}
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hpp-disc" className="block font-semibold text-[#171A18]">
+                      Diskon Pembelian (Rp Total)
+                    </label>
+                    <input
+                      id="hpp-disc"
+                      type="number"
+                      min={0}
+                      value={hppPurchaseDiscount}
+                      onChange={(e) => setHppPurchaseDiscount(e.target.value)}
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hpp-pdate" className="block font-semibold text-[#171A18]">
+                      Tanggal Beli / Berlaku Modal
+                    </label>
+                    <input
+                      id="hpp-pdate"
+                      type="date"
+                      value={hppPurchaseDate}
+                      onChange={(e) => setHppPurchaseDate(e.target.value)}
+                      className="mt-1 min-h-[40px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-[14px] border border-[#DCE8D0] bg-[#F8FAF8] p-3.5 space-y-2.5">
+                  <p className="font-bold text-[#174B3D]">
+                    Biaya Langsung Tambahan (Opsional — Biarkan Kosong jika Belum Tersedia)
+                  </p>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="hpp-freight" className="block text-[#68716B]">
+                        Ongkos Angkut / Kirim (Rp Total)
+                      </label>
+                      <input
+                        id="hpp-freight"
+                        type="number"
+                        min={0}
+                        value={hppFreightCost}
+                        onChange={(e) => setHppFreightCost(e.target.value)}
+                        placeholder="Kosong = Belum tersedia"
+                        className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="hpp-repack" className="block text-[#68716B]">
+                        Biaya Pengemasan Ulang / Label (Rp Total)
+                      </label>
+                      <input
+                        id="hpp-repack"
+                        type="number"
+                        min={0}
+                        value={hppRepackCost}
+                        onChange={(e) => setHppRepackCost(e.target.value)}
+                        placeholder="Kosong = Belum tersedia"
+                        className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="hpp-handle" className="block text-[#68716B]">
+                        Biaya Penanganan / QC Terima (Rp Total)
+                      </label>
+                      <input
+                        id="hpp-handle"
+                        type="number"
+                        min={0}
+                        value={hppHandlingCost}
+                        onChange={(e) => setHppHandlingCost(e.target.value)}
+                        placeholder="Kosong = Belum tersedia"
+                        className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="hpp-otherdir" className="block text-[#68716B]">
+                        Biaya Langsung Lainnya (Rp Total)
+                      </label>
+                      <input
+                        id="hpp-otherdir"
+                        type="number"
+                        min={0}
+                        value={hppOtherDirectCost}
+                        onChange={(e) => setHppOtherDirectCost(e.target.value)}
+                        placeholder="Kosong = Belum tersedia"
+                        className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label htmlFor="hpp-sell-units" className="block font-semibold text-[#171A18]">
-                  Unit Layak Jual (Yield Bersih)
-                </label>
-                <input
-                  id="hpp-sell-units"
-                  type="number"
-                  min={1}
-                  value={sellUnits}
-                  onChange={(e) => setSellUnits(e.target.value)}
-                  className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 font-mono tabular-nums"
-                />
-              </div>
-            </div>
+            )}
 
             <div className="border-t border-[#E7EBE8] pt-3 space-y-2">
               <p className="font-bold text-[#171A18]">
-                Biaya Operasional & Distribusi Terpisah per Unit (Di Luar HPP Pabrik)
+                Biaya Operasional &amp; Distribusi Terpisah per Unit (Di Luar HPP)
               </p>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
@@ -825,7 +1221,7 @@ export function AdminPricingCatalogHppPanels({
                 </div>
                 <div>
                   <label htmlFor="hpp-tax" className="block text-[#68716B]">
-                    Pajak & Biaya Gateway (Rp/unit)
+                    Pajak &amp; Biaya Gateway (Rp/unit)
                   </label>
                   <input
                     id="hpp-tax"
@@ -839,7 +1235,22 @@ export function AdminPricingCatalogHppPanels({
               </div>
             </div>
 
-            <div className="grid gap-3 border-t border-[#E7EBE8] pt-3 sm:grid-cols-2">
+            <div className="grid gap-3 border-t border-[#E7EBE8] pt-3 sm:grid-cols-3">
+              <div>
+                <label htmlFor="hpp-comp-status" className="block font-semibold text-[#171A18]">
+                  Status Data HPP
+                </label>
+                <select
+                  id="hpp-comp-status"
+                  value={hppCompleteness}
+                  onChange={(e) => setHppCompleteness(e.target.value as HppCompletenessStatus)}
+                  className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
+                >
+                  <option value="PROVISIONAL">HPP Sementara</option>
+                  <option value="VERIFIED">HPP Terverifikasi</option>
+                  <option value="NEEDS_UPDATE">Perlu Pembaruan</option>
+                </select>
+              </div>
               <div>
                 <label htmlFor="hpp-eff" className="block font-semibold text-[#171A18]">
                   Tanggal Berlaku HPP
@@ -854,7 +1265,7 @@ export function AdminPricingCatalogHppPanels({
               </div>
               <div>
                 <label htmlFor="hpp-reason" className="block font-semibold text-[#171A18]">
-                  Catatan / Alasan Perubahan HPP
+                  Alasan Perubahan HPP
                 </label>
                 <input
                   id="hpp-reason"
@@ -865,12 +1276,13 @@ export function AdminPricingCatalogHppPanels({
               </div>
             </div>
 
-            <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={savingHpp || !liveHppPreview.valid || !canUpdate}
+                className="w-full sm:w-auto"
+                disabled={savingHpp || !liveHppValid || !canUpdate}
                 onClick={() => void handleSubmitHpp(false)}
               >
                 Ajukan ke Verifikasi Keuangan
@@ -880,7 +1292,8 @@ export function AdminPricingCatalogHppPanels({
                   type="button"
                   variant="primary"
                   size="sm"
-                  disabled={savingHpp || !liveHppPreview.valid}
+                  className="w-full sm:w-auto"
+                  disabled={savingHpp || !liveHppValid}
                   onClick={() => void handleSubmitHpp(true)}
                 >
                   Aktifkan HPP Langsung (Super Admin)
@@ -890,44 +1303,77 @@ export function AdminPricingCatalogHppPanels({
           </div>
 
           {/* Right: Live HPP Calculation Summary + History */}
-          <div className="lg:col-span-4 space-y-4 text-xs">
+          <div className="min-w-0 lg:col-span-4 space-y-4 text-xs">
             <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3">
               <p className="font-display text-sm font-bold text-[#171A18]">Ringkasan HPP Terkalkulasi</p>
-              {!liveHppPreview.valid ? (
+              {!liveHppValid ? (
                 <p className="rounded-[10px] border border-[#F4CCD1] bg-[#FCEEEF] p-3 text-[#9F303F]">
-                  {liveHppPreview.error}
+                  {hppSourceType === 'SELF_PRODUCED' ? liveSelfHppPreview.error : liveProcHppPreview.error}
                 </p>
-              ) : (
+              ) : hppSourceType === 'SELF_PRODUCED' ? (
                 <div className="space-y-2 tabular-nums">
                   <div className="flex justify-between">
                     <span className="text-[#68716B]">Total Biaya Produksi Batch</span>
                     <span className="font-mono font-semibold text-[#171A18]">
-                      {formatRp(liveHppPreview.totalProductionCost)}
+                      {formatRp(liveSelfHppPreview.totalProductionCost)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-[#68716B]">Yield Layak Jual</span>
                     <span className="font-mono font-semibold text-[#171A18]">
-                      {liveHppPreview.sellableUnits}/{liveHppPreview.batchOutputUnits} ({liveHppPreview.wasteAdjustedYieldRatePct}%)
+                      {liveSelfHppPreview.sellableUnits}/{liveSelfHppPreview.batchOutputUnits} ({liveSelfHppPreview.wasteAdjustedYieldRatePct}%)
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-[#E7EBE8] pt-2">
                     <span className="font-bold text-[#171A18]">HPP Produksi per Unit</span>
                     <span className="font-mono text-base font-bold text-[#174B3D]">
-                      {formatRp(liveHppPreview.unitHppAmount)}
+                      {formatRp(liveSelfHppPreview.unitHppAmount)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-[#68716B]">Biaya Non-HPP Terpisah/Unit</span>
                     <span className="font-mono text-[#68716B]">
-                      {formatRp(liveHppPreview.separatedNonHppCostPerUnit)}
+                      {formatRp(liveSelfHppPreview.separatedNonHppCostPerUnit)}
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-[#E7EBE8] pt-2">
                     <span className="font-semibold text-[#171A18]">Total Beban Ekonomi/Unit</span>
                     <span className="font-mono font-bold text-[#171A18]">
-                      {formatRp(liveHppPreview.totalEconomicCostPerUnit)}
+                      {formatRp(liveSelfHppPreview.totalEconomicCostPerUnit)}
                     </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2 tabular-nums">
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">Harga Modal Bersih/Unit Jual</span>
+                    <span className="font-mono font-semibold text-[#171A18]">
+                      {formatRp(liveProcHppPreview.netModalPerUnit)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#68716B]">Biaya Langsung Terisi/Unit</span>
+                    <span className="font-mono font-semibold text-[#171A18]">
+                      {formatRp(liveProcHppPreview.allocatedDirectCostPerUnit)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t border-[#E7EBE8] pt-2">
+                    <span className="font-bold text-[#171A18]">HPP Dasar per Unit</span>
+                    <span className="font-mono text-base font-bold text-[#174B3D]">
+                      {formatRp(liveProcHppPreview.unitHppAmount)}
+                    </span>
+                  </div>
+                  <div className="rounded-[10px] border border-[#F6D58E] bg-[#FEF7E0] p-2.5 text-[11px] text-[#9A5B00]">
+                    <p className="font-bold">
+                      Status: {formatHppCompletenessLabel(liveProcHppPreview.hppCompletenessStatus)}
+                    </p>
+                    {liveProcHppPreview.unknownCostFields.length > 0 ? (
+                      <p className="mt-1">
+                        Belum tersedia (belum diisi): {liveProcHppPreview.unknownCostFields.join(', ')}.
+                      </p>
+                    ) : (
+                      <p className="mt-1">Seluruh komponen biaya langsung terisi lengkap.</p>
+                    )}
                   </div>
                 </div>
               )}
@@ -943,10 +1389,12 @@ export function AdminPricingCatalogHppPanels({
                     <div key={h.id} className="rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] p-2.5 tabular-nums">
                       <div className="flex items-center justify-between">
                         <span className="font-mono font-bold text-[#174B3D]">{formatRp(h.unitHppAmount)}</span>
-                        <span className="text-[11px] font-semibold text-[#68716B]">{h.status.toUpperCase()}</span>
+                        <span className="text-[11px] font-semibold text-[#68716B]">
+                          {formatHppCompletenessLabel(h.hppCompletenessStatus)} · {h.status.toUpperCase()}
+                        </span>
                       </div>
                       <p className="mt-0.5 text-[11px] text-[#68716B]">
-                        {h.effectiveFrom.slice(0, 10)} · {h.sellableUnits}/{h.batchOutputUnits} unit
+                        {h.effectiveFrom.slice(0, 10)} · {formatProductSourceTypeLabel(h.sourceType)}
                       </p>
                       {h.changeReason ? <p className="mt-0.5 text-[11px] text-[#171A18]">{h.changeReason}</p> : null}
                     </div>
@@ -963,10 +1411,10 @@ export function AdminPricingCatalogHppPanels({
   // pricing_calculator
   return (
     <div className="grid gap-5 lg:grid-cols-12 text-xs">
-      <div className="lg:col-span-6 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-5 space-y-4">
+      <div className="min-w-0 lg:col-span-6 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between border-b border-[#E7EBE8] pb-3">
           <h3 className="font-display text-base font-bold text-[#171A18] flex items-center gap-2">
-            <Calculator className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+            <Calculator className="h-4 w-4 shrink-0 text-[#174B3D]" aria-hidden="true" />
             <span>Simulator Kalkulator Harga & Margin Pusat</span>
           </h3>
         </div>
@@ -1170,7 +1618,7 @@ export function AdminPricingCatalogHppPanels({
       </div>
 
       {/* Right Result Breakdown */}
-      <div className="lg:col-span-6 space-y-4">
+      <div className="min-w-0 lg:col-span-6 space-y-4">
         <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-5 space-y-3 tabular-nums">
           <div className="flex items-center justify-between border-b border-[#E7EBE8] pb-3">
             <h3 className="font-display text-base font-bold text-[#171A18]">Hasil Analisis Ekonomi</h3>

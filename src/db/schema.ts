@@ -301,6 +301,11 @@ export const products = sqliteTable('products', {
     .notNull()
     .default('not_configured'), // not_configured | eligible | ineligible
   verifiedHppAmount: integer('verified_hpp_amount'),
+  sourceType: text('source_type').notNull().default('SELF_PRODUCED'), // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+  supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+  supplierOrUmkmName: text('supplier_or_umkm_name'),
+  hppCompletenessStatus: text('hpp_completeness_status').notNull().default('BELUM_DIISI'), // BELUM_DIISI | PROVISIONAL | VERIFIED | NEEDS_UPDATE
+  pricingEligibilityStatus: text('pricing_eligibility_status').notNull().default('TIDAK_LAYAK'), // LAYAK | PERLU_TINJAUAN | TIDAK_LAYAK
   marginReviewedByUserId: text('margin_reviewed_by_user_id'),
   marginReviewedAt: text('margin_reviewed_at'),
   archivedAt: text('archived_at'),
@@ -395,6 +400,8 @@ export const suppliers = sqliteTable('suppliers', {
   address: text('address'),
   cityProvince: text('city_province').notNull(),
   notes: text('notes'),
+  partnerKind: text('partner_kind').notNull().default('pemasok'), // pemasok | umkm | produsen
+  bankAccountInfo: text('bank_account_info'),
   userId: text('user_id'),
   organizationId: text('organization_id'),
   verificationStatus: text('verification_status').notNull().default('approved'), // pending_review | revision_required | approved | rejected | suspended
@@ -3140,6 +3147,23 @@ export const productHppProfiles = sqliteTable(
     companyOpsCostPerUnit: integer('company_ops_cost_per_unit').notNull().default(0),
     hubDistributionCostPerUnit: integer('hub_distribution_cost_per_unit').notNull().default(0),
     taxAndTransactionFeePerUnit: integer('tax_and_transaction_fee_per_unit').notNull().default(0),
+    sourceType: text('source_type').notNull().default('SELF_PRODUCED'), // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+    hppCompletenessStatus: text('hpp_completeness_status').notNull().default('VERIFIED'), // PROVISIONAL | VERIFIED | NEEDS_UPDATE
+    supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    supplierOrUmkmName: text('supplier_or_umkm_name'),
+    purchaseUnitLabel: text('purchase_unit_label'),
+    unitsPerPurchasePack: integer('units_per_purchase_pack').notNull().default(1),
+    purchasePricePerUnit: integer('purchase_price_per_unit').notNull().default(0),
+    purchaseQty: integer('purchase_qty').notNull().default(1),
+    purchaseDiscountAmount: integer('purchase_discount_amount').notNull().default(0),
+    freightCost: integer('freight_cost'),
+    repackagingCost: integer('repackaging_cost'),
+    handlingCost: integer('handling_cost'),
+    otherDirectCost: integer('other_direct_cost'),
+    purchaseDate: text('purchase_date'),
+    proofUrl: text('proof_url'),
+    agreementNotes: text('agreement_notes'),
+    unknownCostFieldsJson: text('unknown_cost_fields_json'),
     effectiveFrom: text('effective_from').notNull(),
     notes: text('notes'),
     status: text('status').notNull().default('active'), // draft | pending_approval | active | superseded | rejected
