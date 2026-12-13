@@ -1187,17 +1187,20 @@ export function registerCentralPricingRoutes(app: Express) {
           new Set([primaryImageUrl, ...rawGallery].filter((u): u is string => Boolean(u)))
         );
 
-        const affiliateEligibleRequested = Boolean(pricingObj.affiliateEligible);
+        const affiliateEligibleRequested =
+          pricingObj.affiliateEligible !== undefined ? Boolean(pricingObj.affiliateEligible) : false;
         const commBpsRaw = pricingObj.commissionRateBps;
         const commissionRateBps =
           commBpsRaw != null && String(commBpsRaw).trim() !== '' ? Math.round(Number(commBpsRaw)) : null;
 
+        const hppForAffCheck = effectiveHppAmount ?? parsedUnitHpp;
+        const retailForAffCheck = retailAmount ?? existingProd?.priceAmount ?? null;
         let affiliateEligible = false;
         let commissionEligibilityStatus = existingProd?.commissionEligibilityStatus ?? 'not_configured';
-        if (affiliateEligibleRequested && effectiveHppAmount && retailAmount) {
+        if (affiliateEligibleRequested && hppForAffCheck && retailForAffCheck) {
           const affCheck = validateProductAffiliateEligibility({
-            priceAmount: retailAmount,
-            verifiedHppAmount: effectiveHppAmount,
+            priceAmount: retailForAffCheck,
+            verifiedHppAmount: hppForAffCheck,
             affiliateEligible: true,
             commissionRateBps,
             defaultRateBps: policy.defaultAffiliateCommissionBps,
@@ -1205,7 +1208,13 @@ export function registerCentralPricingRoutes(app: Express) {
           if (affCheck.valid) {
             affiliateEligible = true;
             commissionEligibilityStatus = affCheck.eligibilityStatus;
+          } else {
+            affiliateEligible = false;
+            commissionEligibilityStatus = affCheck.eligibilityStatus;
           }
+        } else if (!affiliateEligibleRequested) {
+          affiliateEligible = false;
+          commissionEligibilityStatus = 'not_configured';
         }
 
         // Step 1: Upsert core product row
@@ -1281,8 +1290,9 @@ export function registerCentralPricingRoutes(app: Express) {
             status: finalStatus,
             priceAmount: null,
             verifiedHppAmount: null,
-            affiliateEligible: false,
-            commissionEligibilityStatus: 'not_configured',
+            affiliateEligible,
+            commissionRateBps,
+            commissionEligibilityStatus,
             createdAt: nowIso,
             updatedAt: nowIso,
           });

@@ -364,7 +364,7 @@ export default function App() {
     }
     if (typeof window !== 'undefined') {
       if (window.location.pathname !== '/') {
-        window.history.replaceState(null, '', '/');
+        window.history.replaceState(null, '', `/${window.location.search}`);
       }
       const hashTarget = route === 'home' ? '' : route;
       window.location.hash = hashTarget;
@@ -391,10 +391,31 @@ export default function App() {
         const hashParams = qIndex >= 0 ? new URLSearchParams(hashRaw.slice(qIndex + 1)) : null;
         const refCode = (searchParams.get('ref') || hashParams?.get('ref') || '').trim();
         if (refCode) {
-          const pingKey = `dgoinks_aff_ping:${refCode}`;
-          if (!window.sessionStorage.getItem(pingKey)) {
-            window.sessionStorage.setItem(pingKey, '1');
-            fetch('/api/affiliate/click', {
+          let skipDuplicateStrictMode = false;
+          try {
+            const rawLast = window.sessionStorage.getItem('dgoinks_aff_last_ping');
+            if (rawLast) {
+              const parsed = JSON.parse(rawLast) as { code?: string; at?: number };
+              if (
+                parsed.code === refCode &&
+                typeof parsed.at === 'number' &&
+                Date.now() - parsed.at < 2500
+              ) {
+                skipDuplicateStrictMode = true;
+              }
+            }
+            if (!skipDuplicateStrictMode) {
+              window.sessionStorage.setItem(
+                'dgoinks_aff_last_ping',
+                JSON.stringify({ code: refCode, at: Date.now() })
+              );
+            }
+          } catch {
+            skipDuplicateStrictMode = false;
+          }
+
+          if (!skipDuplicateStrictMode) {
+            apiFetch('/api/affiliate/click', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               credentials: 'same-origin',
@@ -403,10 +424,24 @@ export default function App() {
                 targetPath: `${window.location.pathname}${window.location.search}${window.location.hash}`,
               }),
             })
-              .then((res) => (res.ok ? res.json() : null))
+              .then(async (res) => {
+                if (!res.ok) {
+                  return { ok: false, status: res.status };
+                }
+                return res.json();
+              })
               .then((data) => {
                 if (!data || !data.ok) {
-                  window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
+                  // Invalid or inactive affiliate code: never store stale/inactive code
+                  if (window.localStorage.getItem('dgoinks_affiliate_ref') === refCode) {
+                    window.localStorage.removeItem('dgoinks_affiliate_ref');
+                    window.localStorage.removeItem('dgoinks_affiliate_click_id');
+                  }
+                  return;
+                }
+                if (data.selfReferralBlocked || data.attributed === false) {
+                  window.localStorage.removeItem('dgoinks_affiliate_ref');
+                  window.localStorage.removeItem('dgoinks_affiliate_click_id');
                   return;
                 }
                 const canonicalCode = String(data.linkCode || data.affiliateCode || refCode).trim();
@@ -418,7 +453,10 @@ export default function App() {
                 }
               })
               .catch(() => {
-                window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
+                // Only preserve offline/transient fallback if no existing valid ref
+                if (!window.localStorage.getItem('dgoinks_affiliate_ref')) {
+                  window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
+                }
               });
           } else if (!window.localStorage.getItem('dgoinks_affiliate_ref')) {
             window.localStorage.setItem('dgoinks_affiliate_ref', refCode);

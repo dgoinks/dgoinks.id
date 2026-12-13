@@ -1679,8 +1679,13 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           actor.id,
           `Status pesanan diubah ke ${nextOrderStatus ?? nextPaymentStatus}`
         ).catch(() => undefined);
-      } else if (nextPaymentStatus === 'paid') {
-        await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => undefined);
+      } else {
+        if (nextPaymentStatus === 'paid' || nextOrderStatus === 'completed' || String(nextOrderStatus) === 'delivered') {
+          await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => undefined);
+        }
+        if (nextOrderStatus === 'completed' || String(nextOrderStatus) === 'delivered') {
+          await autoApproveCommissionOnOrderDelivered(db, orderId, actor.id).catch(() => undefined);
+        }
       }
 
       if (order.buyerUserId) {

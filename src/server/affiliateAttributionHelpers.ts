@@ -41,6 +41,8 @@ export interface AffiliateContextPayload {
   expiresAt: string;
 }
 
+const EPHEMERAL_RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getSigningSecret(): string {
   const envSecret =
     process.env.AFFILIATE_COOKIE_SECRET?.trim() ||
@@ -49,7 +51,77 @@ function getSigningSecret(): string {
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
-  return 'dgoinks-pt-aink-jaya-sejahtera-affiliate-hmac-v1';
+  if (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event?.includes('test')) {
+    return 'dgoinks-test-only-ephemeral-affiliate-key';
+  }
+  return EPHEMERAL_RUNTIME_FALLBACK_SECRET;
+}
+
+export function sanitizeSafeRelativeRedirectPath(
+  rawPath: string | null | undefined,
+  fallback = '/#products'
+): string {
+  const safeFallback = fallback.startsWith('/') && !fallback.startsWith('//') ? fallback : '/#products';
+  if (!rawPath || typeof rawPath !== 'string') return safeFallback;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return safeFallback;
+  }
+  if (/[\r\n\0]/.test(trimmed) || /^\/[^#?]*:/i.test(trimmed)) {
+    return safeFallback;
+  }
+  return trimmed;
+}
+
+export function normalizePhoneForIdentity(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith('8')) {
+    digits = `62${digits}`;
+  }
+  return digits.length >= 8 ? digits : '';
+}
+
+export function normalizeEmailForIdentity(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = raw.trim().toLowerCase();
+  return cleaned.includes('@') ? cleaned : '';
+}
+
+export function isSelfReferralByIdentity(params: {
+  affiliateUserId: string;
+  affiliateEmail?: string | null;
+  affiliatePhone?: string | null;
+  buyerUserId?: string | null;
+  buyerEmail?: string | null;
+  buyerPhone?: string | null;
+}): { isSelf: boolean; reason?: string } {
+  if (params.buyerUserId && params.buyerUserId === params.affiliateUserId) {
+    return {
+      isSelf: true,
+      reason: 'Pembelian sendiri (self-referral akun) tidak memenuhi syarat komisi Affiliate.',
+    };
+  }
+  const affEmail = normalizeEmailForIdentity(params.affiliateEmail);
+  const buyerEmail = normalizeEmailForIdentity(params.buyerEmail);
+  if (affEmail && buyerEmail && affEmail === buyerEmail) {
+    return {
+      isSelf: true,
+      reason: 'Pembelian sendiri (email pembeli sama dengan Affiliate) tidak memenuhi syarat komisi.',
+    };
+  }
+  const affPhone = normalizePhoneForIdentity(params.affiliatePhone);
+  const buyerPhone = normalizePhoneForIdentity(params.buyerPhone);
+  if (affPhone && buyerPhone && affPhone === buyerPhone) {
+    return {
+      isSelf: true,
+      reason: 'Pembelian sendiri (nomor WhatsApp/HP pembeli sama dengan Affiliate) tidak memenuhi syarat komisi.',
+    };
+  }
+  return { isSelf: false };
 }
 
 export function signAffiliateContextPayload(payload: AffiliateContextPayload): string {

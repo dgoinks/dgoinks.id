@@ -1797,7 +1797,18 @@ export function ProductWizardModal({
                 </div>
 
                 <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 space-y-1.5">
-                  <p className="font-display text-xs font-bold text-[#171A18]">Kontribusi Perusahaan</p>
+                  <div className="flex items-center justify-between">
+                    <p className="font-display text-xs font-bold text-[#171A18]">Kontribusi Perusahaan</p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        form.affiliateEligible
+                          ? 'bg-[#EAF6E5] text-[#174B3D]'
+                          : 'bg-[#F0F2F0] text-[#68716B]'
+                      }`}
+                    >
+                      {form.affiliateEligible ? 'Affiliate Aktif' : 'Affiliate Nonaktif'}
+                    </span>
+                  </div>
                   <div className="flex justify-between">
                     <span className="text-[#68716B]">Sebelum Komisi</span>
                     <span className="font-mono font-semibold text-[#171A18]">
@@ -1806,22 +1817,30 @@ export function ProductWizardModal({
                   </div>
                   <div className="flex justify-between">
                     <span className="text-[#68716B]">
-                      Komisi Affiliate ({(data.policy.defaultAffiliateCommissionBps / 100).toFixed(0)}%)
+                      Komisi Affiliate ({((form.commissionRateBps ? Number(form.commissionRateBps) : data.policy.defaultAffiliateCommissionBps) / 100).toFixed(0)}%)
                     </span>
                     <span className="font-mono font-semibold text-[#9F303F]">
-                      {formatRp(eligibilityPreview.affiliateCommissionAmount)}
+                      {form.affiliateEligible
+                        ? formatRp(eligibilityPreview.affiliateCommissionAmount)
+                        : 'Rp 0 (Nonaktif)'}
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-[#E7EBE8] pt-1.5">
                     <span className="font-bold text-[#171A18]">Setelah Komisi</span>
                     <span
                       className={`font-mono font-extrabold ${
-                        (eligibilityPreview.contributionAfterCommission ?? 0) > 0
+                        ((form.affiliateEligible
+                          ? eligibilityPreview.contributionAfterCommission
+                          : eligibilityPreview.contributionBeforeCommission) ?? 0) > 0
                           ? 'text-[#174B3D]'
                           : 'text-[#9F303F]'
                       }`}
                     >
-                      {formatRp(eligibilityPreview.contributionAfterCommission)}
+                      {formatRp(
+                        form.affiliateEligible
+                          ? eligibilityPreview.contributionAfterCommission
+                          : eligibilityPreview.contributionBeforeCommission
+                      )}
                     </span>
                   </div>
                 </div>

@@ -986,6 +986,7 @@ export function EnterpriseAdminPage({
                   ? canDo('commissions', 'export')
                   : canDo('finance', 'export')
               }
+              isSuperAdmin={isSuperAdmin}
               onJumpSection={selectSection}
             />
           ) : null}

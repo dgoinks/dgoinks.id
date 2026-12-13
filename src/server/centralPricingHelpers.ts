@@ -24,6 +24,7 @@ import {
   type ProductSourceType,
   type PromotionRuleSpec,
 } from '../shared/centralPricing';
+import { validateProductAffiliateEligibility } from '../shared/commissionWallet';
 import type { DbInstance } from './stage2Routes';
 
 export async function getCentralPricingPolicy(db: DbInstance): Promise<CentralPricingPolicy> {
@@ -379,10 +380,26 @@ export async function applyApprovedProposalToCatalog(
           minCentralContributionAmount: policy.minCentralContributionAmount,
           affiliateCalculationRule: policy.promoAffiliateCalculationRule,
         });
+        const effectiveRetailForComm = retailRow?.amount ?? prod.priceAmount ?? null;
+        let nextCommEligibilityStatus = prod.commissionEligibilityStatus ?? 'not_configured';
+        let nextAffiliateEligible = Boolean(prod.affiliateEligible);
+        if (nextAffiliateEligible && hppAmount && effectiveRetailForComm) {
+          const affRes = validateProductAffiliateEligibility({
+            priceAmount: effectiveRetailForComm,
+            verifiedHppAmount: hppAmount,
+            affiliateEligible: true,
+            commissionRateBps: prod.commissionRateBps,
+            defaultRateBps: policy.defaultAffiliateCommissionBps,
+          });
+          nextAffiliateEligible = affRes.valid;
+          nextCommEligibilityStatus = affRes.eligibilityStatus;
+        }
         await db
           .update(products)
           .set({
             pricingEligibilityStatus: elig.status,
+            affiliateEligible: nextAffiliateEligible,
+            commissionEligibilityStatus: nextCommEligibilityStatus,
             updatedAt: nowIso,
           })
           .where(eq(products.id, prod.id));

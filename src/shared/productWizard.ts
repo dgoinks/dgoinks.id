@@ -220,7 +220,7 @@ export function createEmptyProductWizardState(defaultCategoryId = '', defaultWar
     resellerPrice: '',
     hubPrice: '',
     priceChangeReason: 'Penetapan harga resmi & harga pengadaan Hub awal',
-    affiliateEligible: false,
+    affiliateEligible: true,
     commissionRateBps: '',
 
     warehouseId: defaultWarehouseId,

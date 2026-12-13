@@ -164,12 +164,25 @@ export function CheckoutPage({
 
         if (attrData && attrData.ok) {
           setAttributionStatus(attrData);
-          if (attrData.attributed && attrData.clickId) {
-            try {
-              window.localStorage.setItem('dgoinks_affiliate_click_id', String(attrData.clickId));
-            } catch {
-              // Ignore storage error
+          try {
+            if (attrData.attributed) {
+              const canon = attrData.linkCode || attrData.affiliateCode;
+              if (canon) {
+                window.localStorage.setItem('dgoinks_affiliate_ref', String(canon));
+              }
+              if (attrData.clickId) {
+                window.localStorage.setItem('dgoinks_affiliate_click_id', String(attrData.clickId));
+              }
+            } else if (
+              attrData.reason === 'inactive' ||
+              attrData.reason === 'self_referral' ||
+              attrData.reason === 'expired'
+            ) {
+              window.localStorage.removeItem('dgoinks_affiliate_ref');
+              window.localStorage.removeItem('dgoinks_affiliate_click_id');
             }
+          } catch {
+            // Ignore storage error
           }
         }
 
@@ -494,15 +507,20 @@ export function CheckoutPage({
       let affiliateCode: string | undefined;
       let affiliateClickId: string | undefined;
       try {
-        affiliateCode =
-          attributionStatus?.linkCode ||
-          attributionStatus?.affiliateCode ||
-          window.localStorage.getItem('dgoinks_affiliate_ref') ||
-          undefined;
-        affiliateClickId =
-          attributionStatus?.clickId ||
-          window.localStorage.getItem('dgoinks_affiliate_click_id') ||
-          undefined;
+        if (attributionStatus?.attributed === false) {
+          affiliateCode = undefined;
+          affiliateClickId = undefined;
+        } else {
+          affiliateCode =
+            attributionStatus?.linkCode ||
+            attributionStatus?.affiliateCode ||
+            window.localStorage.getItem('dgoinks_affiliate_ref') ||
+            undefined;
+          affiliateClickId =
+            attributionStatus?.clickId ||
+            window.localStorage.getItem('dgoinks_affiliate_click_id') ||
+            undefined;
+        }
       } catch {
         affiliateCode = undefined;
         affiliateClickId = undefined;

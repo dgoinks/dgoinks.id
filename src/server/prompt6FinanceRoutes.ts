@@ -68,10 +68,17 @@ import {
   type DbInstance,
 } from './stage2Routes';
 import { resolveUserGrants } from './enterpriseAdminRoutes';
+import { generatePartnerCode } from './auth';
 import {
   getAffiliateAttributionSettings,
+  isSelfReferralByIdentity,
   saveAffiliateAttributionSettings,
 } from './affiliateAttributionHelpers';
+import {
+  evaluateHistoricalOrderForCommissionAudit,
+  type HistoricalAttributedSkippedRow,
+  type HistoricalCommissionCandidateRow,
+} from '../shared/historicalCommissionReconciliation';
 
 function generateFinanceCode(prefix: string): string {
   const d = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -689,11 +696,28 @@ export async function evaluateAndRecordOrderCommissions(
     });
   };
 
+  const buyerIdentityRow = order.buyerUserId
+    ? (
+        await db
+          .select({
+            id: users.id,
+            email: users.email,
+            phoneWhatsapp: users.phoneWhatsapp,
+            referredByMemberId: users.referredByMemberId,
+          })
+          .from(users)
+          .where(eq(users.id, order.buyerUserId))
+          .limit(1)
+      )[0] ?? null
+    : null;
+  const buyerEmailForGuard = buyerIdentityRow?.email ?? order.guestEmail ?? null;
+  const buyerPhoneForGuard = buyerIdentityRow?.phoneWhatsapp ?? order.guestPhone ?? null;
+
   // Exclusive Level-1 Direct Referral Attribution:
   // 1) Order carries explicit affiliate link attribution (orders.affiliateUserId) -> wins 100%, NEVER double-pays signup referrer
   let hasOrderLinkReferral = false;
   if (order.affiliateUserId && order.affiliateUserId !== order.buyerUserId) {
-    const [affRows, affPartnerRows] = await Promise.all([
+    const [affRows, affPartnerRows, affOwnerRows] = await Promise.all([
       db
         .select()
         .from(affiliateProfiles)
@@ -704,21 +728,66 @@ export async function evaluateAndRecordOrderCommissions(
         .from(partnerProfiles)
         .where(eq(partnerProfiles.userId, order.affiliateUserId))
         .limit(1),
+      db
+        .select({
+          id: users.id,
+          fullName: users.fullName,
+          email: users.email,
+          phoneWhatsapp: users.phoneWhatsapp,
+        })
+        .from(users)
+        .where(eq(users.id, order.affiliateUserId))
+        .limit(1),
     ]);
-    if (String(affRows[0]?.activationStatus ?? '').toUpperCase() === 'ACTIVE' && affPartnerRows[0]) {
-      hasOrderLinkReferral = true;
-      candidates.set(affPartnerRows[0].id, {
-        partnerId: affPartnerRows[0].id,
-        partnerUserId: affPartnerRows[0].userId,
-        partnerTier: 'reseller',
-        partnerVerificationStatus: 'approved',
-        hasDirectReferralLink: true,
-        referralRelationshipId: null,
-        isPartnerFulfillment: false,
-        isPartnerOwnOrder: false,
-        affiliateCode: order.affiliateCode ?? affRows[0].affiliateCode,
-        affiliateLinkId: order.affiliateLinkId ?? null,
-      });
+
+    const selfCheck = isSelfReferralByIdentity({
+      affiliateUserId: order.affiliateUserId,
+      affiliateEmail: affOwnerRows[0]?.email,
+      affiliatePhone: affOwnerRows[0]?.phoneWhatsapp,
+      buyerUserId: order.buyerUserId,
+      buyerEmail: buyerEmailForGuard,
+      buyerPhone: buyerPhoneForGuard,
+    });
+
+    if (String(affRows[0]?.activationStatus ?? '').toUpperCase() === 'ACTIVE' && !selfCheck.isSelf) {
+      let partnerProfileRow = affPartnerRows[0] ?? null;
+      if (!partnerProfileRow) {
+        const createdPartnerId = crypto.randomUUID();
+        const partnerCode = generatePartnerCode('reseller');
+        await db.insert(partnerProfiles).values({
+          id: createdPartnerId,
+          userId: order.affiliateUserId,
+          partnerCode,
+          partnerTier: 'reseller',
+          businessName: affOwnerRows[0]?.fullName || `Affiliate ${affRows[0].affiliateCode}`,
+          contactPerson: affOwnerRows[0]?.fullName || 'Affiliate DGOINKS',
+          phoneWhatsapp: affOwnerRows[0]?.phoneWhatsapp || '-',
+          cityProvince: 'Indonesia',
+          verificationStatus: 'approved',
+          approvedAt: new Date().toISOString(),
+        });
+        const insertedPartner = await db
+          .select()
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.id, createdPartnerId))
+          .limit(1);
+        partnerProfileRow = insertedPartner[0] ?? null;
+      }
+      if (partnerProfileRow) {
+        hasOrderLinkReferral = true;
+        candidates.set(partnerProfileRow.id, {
+          partnerId: partnerProfileRow.id,
+          partnerUserId: partnerProfileRow.userId,
+          partnerTier: 'reseller',
+          partnerVerificationStatus: 'approved',
+          hasDirectReferralLink: true,
+          referralRelationshipId: null,
+          isPartnerFulfillment: false,
+          isPartnerOwnOrder: false,
+          affiliateCode: order.affiliateCode ?? affRows[0].affiliateCode,
+          affiliateLinkId: order.affiliateLinkId ?? null,
+        });
+      }
     }
   }
 
@@ -739,36 +808,48 @@ export async function evaluateAndRecordOrderCommissions(
       let referrerUserId = refRows[0]?.referrerUserId ?? null;
       const referralRelId = refRows[0]?.id ?? null;
 
-      if (!referrerUserId) {
-        const buyerRows = await db
-          .select({ referredByMemberId: users.referredByMemberId })
+      if (!referrerUserId && buyerIdentityRow?.referredByMemberId) {
+        const uRefRows = await db
+          .select({ id: users.id })
           .from(users)
-          .where(eq(users.id, order.buyerUserId))
+          .where(eq(users.memberId, buyerIdentityRow.referredByMemberId))
           .limit(1);
-        if (buyerRows[0]?.referredByMemberId) {
-          const uRefRows = await db
-            .select({ id: users.id })
-            .from(users)
-            .where(eq(users.memberId, buyerRows[0].referredByMemberId))
-            .limit(1);
-          referrerUserId = uRefRows[0]?.id ?? null;
-        }
+        referrerUserId = uRefRows[0]?.id ?? null;
       }
 
       if (referrerUserId && referrerUserId !== order.buyerUserId) {
-        const [refPartnerRows, refAffRows] = await Promise.all([
+        const [refPartnerRows, refAffRows, refOwnerRows] = await Promise.all([
           db
             .select()
             .from(partnerProfiles)
             .where(eq(partnerProfiles.userId, referrerUserId))
             .limit(1),
           db
-            .select({ affiliateCode: affiliateProfiles.affiliateCode })
+            .select({
+              affiliateCode: affiliateProfiles.affiliateCode,
+              activationStatus: affiliateProfiles.activationStatus,
+            })
             .from(affiliateProfiles)
             .where(eq(affiliateProfiles.userId, referrerUserId))
             .limit(1),
+          db
+            .select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp })
+            .from(users)
+            .where(eq(users.id, referrerUserId))
+            .limit(1),
         ]);
-        if (refPartnerRows[0]) {
+        const refSelfCheck = isSelfReferralByIdentity({
+          affiliateUserId: referrerUserId,
+          affiliateEmail: refOwnerRows[0]?.email,
+          affiliatePhone: refOwnerRows[0]?.phoneWhatsapp,
+          buyerUserId: order.buyerUserId,
+          buyerEmail: buyerEmailForGuard,
+          buyerPhone: buyerPhoneForGuard,
+        });
+        const affActiveOrNotAffiliate =
+          refAffRows.length === 0 ||
+          String(refAffRows[0].activationStatus ?? '').toUpperCase() === 'ACTIVE';
+        if (refPartnerRows[0] && affActiveOrNotAffiliate && !refSelfCheck.isSelf) {
           await upsertCandidate(refPartnerRows[0], {
             hasDirectReferralLink: true,
             referralRelationshipId: referralRelId,
@@ -1072,6 +1153,10 @@ export async function evaluateAndRecordOrderCommissions(
     }
   }
 
+  if (order.orderStatus === 'completed' || order.orderStatus === 'delivered') {
+    await autoApproveCommissionOnOrderDelivered(db, order.id, actorUserId).catch(() => undefined);
+  }
+
   return { createdCount };
 }
 
@@ -1125,6 +1210,16 @@ export async function cancelOrReverseOrderCommissions(
           .limit(1);
         if (walletRows[0]) {
           await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+        }
+
+        if (comm.partnerTier === 'reseller') {
+          await tx
+            .update(affiliateProfiles)
+            .set({
+              totalCommissionEarned: sql`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${comm.commissionAmount})`,
+              updatedAt: nowIso,
+            })
+            .where(eq(affiliateProfiles.userId, comm.partnerUserId));
         }
       });
 
@@ -1200,6 +1295,16 @@ export async function cancelOrReverseOrderCommissions(
         });
 
         await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+
+        if (comm.partnerTier === 'reseller') {
+          await tx
+            .update(affiliateProfiles)
+            .set({
+              totalCommissionEarned: sql`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${comm.commissionAmount})`,
+              updatedAt: nowIso,
+            })
+            .where(eq(affiliateProfiles.userId, comm.partnerUserId));
+        }
       });
 
       reversedCount += 1;
@@ -4718,6 +4823,750 @@ export function registerPrompt6FinanceRoutes(app: Express) {
       return res.status(result.statusCode).json(result.body);
     }
   );
+
+  // ---------------------------------------------------------------------------
+  // Stage 4: Historical Affiliate Commission Audit (Dry-Run & Super Admin Approval)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/enterprise/finance/affiliate-reconciliation/preview',
+    async (req: AuthedRequest, res: Response) => {
+      const config = getTursoConfigStatus();
+      const db = getDb();
+      if (!config.configured || !db) {
+        return res.status(503).json({ ok: false, message: config.message });
+      }
+      try {
+        const user = await resolveSessionUser(req);
+        if (!user) {
+          return res.status(401).json({ ok: false, message: 'Autentikasi diperlukan.' });
+        }
+        const { roleCodes, isSuperAdmin, grants } = await resolveUserGrants(db, user);
+        const canView =
+          isSuperAdmin ||
+          evaluatePermissionFromGrants(roleCodes, grants, 'commissions', 'view') ||
+          evaluatePermissionFromGrants(roleCodes, grants, 'finance', 'view') ||
+          evaluatePermissionFromGrants(roleCodes, grants, 'reconciliation', 'view');
+        if (!canView) {
+          return res.status(403).json({
+            ok: false,
+            message: 'Izin RBAC tidak mencukupi untuk melihat pratinjau rekonsiliasi komisi.',
+          });
+        }
+
+        const preview = await buildHistoricalCommissionAuditPreview(db);
+        return res.json({
+          ok: true,
+          dryRun: true,
+          canApprovePosting: isSuperAdmin,
+          ...preview,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menjalankan simulasi dry-run rekonsiliasi komisi historis.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/finance/affiliate-reconciliation/approve',
+    requireSameOriginForCookieMutation,
+    async (req: AuthedRequest, res: Response) => {
+      const config = getTursoConfigStatus();
+      const db = getDb();
+      if (!config.configured || !db) {
+        return res.status(503).json({ ok: false, message: config.message });
+      }
+      try {
+        const user = await resolveSessionUser(req);
+        if (!user) {
+          return res.status(401).json({ ok: false, message: 'Autentikasi diperlukan.' });
+        }
+        const { isSuperAdmin } = await resolveUserGrants(db, user);
+        if (!isSuperAdmin) {
+          return res.status(403).json({
+            ok: false,
+            message:
+              'Hanya Super Admin PT AINK JAYA SEJAHTERA yang berwenang menyetujui dan memposting komisi historis.',
+          });
+        }
+
+        const confirmApproval = req.body?.confirmApproval === true;
+        const auditReason = String(req.body?.auditReason ?? '').trim();
+        const approveAllEligible = req.body?.approveAllEligible === true;
+        const orderIds = Array.isArray(req.body?.orderIds)
+          ? req.body.orderIds.map((v: unknown) => String(v ?? '').trim()).filter(Boolean)
+          : [];
+
+        if (!confirmApproval) {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Konfirmasi persetujuan eksplisit (confirmApproval=true) wajib dicentang sebelum posting saldo komisi historis.',
+          });
+        }
+        if (auditReason.length < 5) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Alasan audit persetujuan minimal 5 karakter wajib diisi.',
+          });
+        }
+        if (!approveAllEligible && orderIds.length === 0) {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Pilih minimal satu pesanan yang terlewat atau aktifkan mode approveAllEligible.',
+          });
+        }
+
+        const result = await approveHistoricalCommissionReconciliation(db, {
+          actorUserId: user.id,
+          actorRole: user.roleCode,
+          orderIds,
+          approveAllEligible,
+          auditReason,
+        });
+        return res.json(result);
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyetujui dan memposting rekonsiliasi komisi historis.',
+        });
+      }
+    }
+  );
+}
+
+export interface HistoricalCommissionAuditPreviewResult {
+  items: HistoricalCommissionCandidateRow[];
+  skippedAttributedOrders: HistoricalAttributedSkippedRow[];
+  summary: {
+    totalPaidOrdersScanned: number;
+    eligibleMissingOrdersCount: number;
+    skippedAttributedCount: number;
+    totalNetEligibleBaseAmount: number;
+    totalExpectedCommissionAmount: number;
+    totalAlreadyRecordedAmount: number;
+    totalDeltaCommissionAmount: number;
+    byTargetStatus: {
+      credited: number;
+      pending_review: number;
+    };
+  };
+}
+
+/**
+ * Stage 4 Read-Only Dry-Run Audit:
+ * Scans all paid historical orders (Website, HUB Pickup/Delivery, POS HUB)
+ * that have valid Level-1 Affiliate attribution and missing/underpaid commission records.
+ * Strictly performs ZERO database mutations.
+ */
+export async function buildHistoricalCommissionAuditPreview(
+  db: DbInstance
+): Promise<HistoricalCommissionAuditPreviewResult> {
+  const paidPayments = await db
+    .select()
+    .from(payments)
+    .where(eq(payments.paymentStatus, 'paid'));
+
+  if (paidPayments.length === 0) {
+    return {
+      items: [],
+      skippedAttributedOrders: [],
+      summary: {
+        totalPaidOrdersScanned: 0,
+        eligibleMissingOrdersCount: 0,
+        skippedAttributedCount: 0,
+        totalNetEligibleBaseAmount: 0,
+        totalExpectedCommissionAmount: 0,
+        totalAlreadyRecordedAmount: 0,
+        totalDeltaCommissionAmount: 0,
+        byTargetStatus: { credited: 0, pending_review: 0 },
+      },
+    };
+  }
+
+  const paidPaymentByOrderId = new Map<string, typeof payments.$inferSelect>();
+  for (const pay of paidPayments) {
+    if (!paidPaymentByOrderId.has(pay.orderId)) {
+      paidPaymentByOrderId.set(pay.orderId, pay);
+    }
+  }
+
+  const paidOrderIds = Array.from(paidPaymentByOrderId.keys());
+
+  const [
+    allOrders,
+    allOrderItems,
+    allAffiliates,
+    allPartners,
+    allUsers,
+    allReferrals,
+    allCommissions,
+    defaultAffiliateRateBps,
+    attrPolicy,
+    centralPricingPolicy,
+  ] = await Promise.all([
+    db
+      .select()
+      .from(orders)
+      .where(inArray(orders.id, paidOrderIds))
+      .orderBy(desc(orders.createdAt)),
+    db
+      .select({
+        orderId: orderItems.orderId,
+        productId: orderItems.productId,
+        productName: orderItems.productNameSnapshot,
+        quantity: orderItems.quantity,
+        lineTotalAmount: orderItems.lineTotalAmount,
+        affiliateEligibleSnapshot: orderItems.affiliateEligibleSnapshot,
+        commissionRateBpsSnapshot: orderItems.commissionRateBpsSnapshot,
+        prodAffiliateEligible: products.affiliateEligible,
+        prodCommissionEligibilityStatus: products.commissionEligibilityStatus,
+        prodCommissionRateBps: products.commissionRateBps,
+      })
+      .from(orderItems)
+      .leftJoin(products, eq(orderItems.productId, products.id))
+      .where(inArray(orderItems.orderId, paidOrderIds)),
+    db.select().from(affiliateProfiles),
+    db.select().from(partnerProfiles),
+    db
+      .select({
+        id: users.id,
+        fullName: users.fullName,
+        email: users.email,
+        phoneWhatsapp: users.phoneWhatsapp,
+        memberId: users.memberId,
+        referredByMemberId: users.referredByMemberId,
+      })
+      .from(users),
+    db
+      .select()
+      .from(referralRelationships)
+      .where(eq(referralRelationships.status, 'active')),
+    db
+      .select()
+      .from(commissionRecords)
+      .where(inArray(commissionRecords.sourceOrderId, paidOrderIds)),
+    getDefaultAffiliateRateSetting(db),
+    getAffiliateAttributionSettings(db),
+    getCentralPricingPolicy(db),
+  ]);
+
+  const affiliateByUserId = new Map(allAffiliates.map((a) => [a.userId, a]));
+  const partnerById = new Map(allPartners.map((p) => [p.id, p]));
+  const partnerByUserId = new Map(allPartners.map((p) => [p.userId, p]));
+  const userById = new Map(allUsers.map((u) => [u.id, u]));
+  const userByMemberId = new Map(
+    allUsers.filter((u) => u.memberId).map((u) => [String(u.memberId), u])
+  );
+  const referralByReferredUserId = new Map(
+    allReferrals.map((r) => [r.referredUserId, r])
+  );
+
+  const itemsByOrderId = new Map<string, typeof allOrderItems>();
+  for (const it of allOrderItems) {
+    const arr = itemsByOrderId.get(it.orderId) ?? [];
+    arr.push(it);
+    itemsByOrderId.set(it.orderId, arr);
+  }
+
+  const commissionsByOrderId = new Map<string, (typeof commissionRecords.$inferSelect)[]>();
+  for (const comm of allCommissions) {
+    if (!comm.sourceOrderId) continue;
+    const arr = commissionsByOrderId.get(comm.sourceOrderId) ?? [];
+    arr.push(comm);
+    commissionsByOrderId.set(comm.sourceOrderId, arr);
+  }
+
+  const rows: HistoricalCommissionCandidateRow[] = [];
+  const skippedAttributedOrders: HistoricalAttributedSkippedRow[] = [];
+
+  for (const order of allOrders) {
+    const paidPayment = paidPaymentByOrderId.get(order.id);
+    if (!paidPayment) continue;
+
+    const buyerUser = order.buyerUserId ? userById.get(order.buyerUserId) ?? null : null;
+    const buyerEmail = buyerUser?.email ?? order.guestEmail ?? null;
+    const buyerPhone = buyerUser?.phoneWhatsapp ?? order.guestPhone ?? null;
+
+    let resolvedAffiliate: typeof affiliateProfiles.$inferSelect | null = null;
+    let resolvedReferralRelId: string | null = null;
+
+    if (order.affiliateUserId && order.affiliateUserId !== order.buyerUserId) {
+      const aff = affiliateByUserId.get(order.affiliateUserId) ?? null;
+      const affOwner = userById.get(order.affiliateUserId) ?? null;
+      const selfCheck = isSelfReferralByIdentity({
+        affiliateUserId: order.affiliateUserId,
+        affiliateEmail: affOwner?.email,
+        affiliatePhone: affOwner?.phoneWhatsapp,
+        buyerUserId: order.buyerUserId,
+        buyerEmail,
+        buyerPhone,
+      });
+      if (aff && String(aff.activationStatus ?? '').toUpperCase() === 'ACTIVE' && !selfCheck.isSelf) {
+        resolvedAffiliate = aff;
+      }
+    } else if (
+      order.buyerUserId &&
+      !order.affiliateUserId &&
+      attrPolicy.repeatPurchaseRule !== 'link_only'
+    ) {
+      const rel = referralByReferredUserId.get(order.buyerUserId) ?? null;
+      let referrerUserId = rel?.referrerUserId ?? null;
+      if (!referrerUserId && buyerUser?.referredByMemberId) {
+        referrerUserId = userByMemberId.get(buyerUser.referredByMemberId)?.id ?? null;
+      }
+      if (referrerUserId && referrerUserId !== order.buyerUserId) {
+        const aff = affiliateByUserId.get(referrerUserId) ?? null;
+        const affOwner = userById.get(referrerUserId) ?? null;
+        const selfCheck = isSelfReferralByIdentity({
+          affiliateUserId: referrerUserId,
+          affiliateEmail: affOwner?.email,
+          affiliatePhone: affOwner?.phoneWhatsapp,
+          buyerUserId: order.buyerUserId,
+          buyerEmail,
+          buyerPhone,
+        });
+        if (aff && String(aff.activationStatus ?? '').toUpperCase() === 'ACTIVE' && !selfCheck.isSelf) {
+          resolvedAffiliate = aff;
+          resolvedReferralRelId = rel?.id ?? null;
+        }
+      }
+    }
+
+    if (!resolvedAffiliate) {
+      continue;
+    }
+
+    const affOwner = userById.get(resolvedAffiliate.userId) ?? null;
+    const affPartner = partnerByUserId.get(resolvedAffiliate.userId) ?? null;
+    const hubPartner = order.fulfillmentPartnerId
+      ? partnerById.get(order.fulfillmentPartnerId) ?? null
+      : null;
+
+    const fulfillmentHub = hubPartner
+      ? `${hubPartner.businessName} (${hubPartner.partnerCode})`
+      : order.fulfillmentLocationLabel
+        ? order.fulfillmentLocationLabel
+        : order.orderChannel === 'hub_pos'
+          ? 'POS DGOINKS HUB'
+          : 'Pusat PT AINK JAYA SEJAHTERA';
+
+    const customerType: 'guest' | 'member' =
+      order.customerType === 'guest' || !order.buyerUserId ? 'guest' : 'member';
+
+    const orderComms = commissionsByOrderId.get(order.id) ?? [];
+    const existingActiveRecorded = orderComms
+      .filter(
+        (c) =>
+          c.partnerUserId === resolvedAffiliate!.userId &&
+          !['cancelled', 'rejected', 'reversed'].includes(c.status)
+      )
+      .reduce((sum, c) => sum + Math.max(0, Number(c.commissionAmount || 0)), 0);
+
+    const orderItemRows = itemsByOrderId.get(order.id) ?? [];
+
+    const evaluation = evaluateHistoricalOrderForCommissionAudit({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      paidAt: paidPayment.paidAt ?? order.createdAt,
+      orderStatus: order.orderStatus,
+      orderChannel: order.orderChannel,
+      paymentStatus: paidPayment.paymentStatus,
+      customerType,
+      fulfillmentHub,
+      orderDiscountAmount: Number(order.discountAmount || 0),
+      orderShippingAmount: Number(order.shippingCostAmount || 0),
+      orderTaxAmount: Number(order.taxAmount || 0),
+      orderServiceFeeAmount: Number(order.serviceFeeAmount || 0),
+      orderTransactionFeeAmount: Number(order.transactionFeeAmount || 0),
+      orderTotalAmount: Number(order.totalAmount || 0),
+      promoAffiliateCalculationRule: centralPricingPolicy.promoAffiliateCalculationRule,
+      affiliate: {
+        userId: resolvedAffiliate.userId,
+        partnerId: affPartner?.id ?? null,
+        profileId: resolvedAffiliate.id,
+        affiliateCode: order.affiliateCode || resolvedAffiliate.affiliateCode,
+        affiliateName: affOwner?.fullName || resolvedAffiliate.affiliateCode,
+        activationStatus: resolvedAffiliate.activationStatus,
+        referralRelationshipId: resolvedReferralRelId,
+      },
+      items: orderItemRows.map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        quantity: Number(it.quantity || 0),
+        lineTotalAmount: Number(it.lineTotalAmount || 0),
+        affiliateEligible:
+          it.affiliateEligibleSnapshot != null
+            ? Boolean(it.affiliateEligibleSnapshot)
+            : Boolean(it.prodAffiliateEligible),
+        commissionEligibilityStatus:
+          it.affiliateEligibleSnapshot != null
+            ? it.affiliateEligibleSnapshot
+              ? 'eligible'
+              : 'ineligible'
+            : String(it.prodCommissionEligibilityStatus ?? 'not_configured'),
+        productCommissionRateBps:
+          it.commissionRateBpsSnapshot ?? it.prodCommissionRateBps ?? null,
+      })),
+      existingActiveRecordedCommissionAmount: existingActiveRecorded,
+      defaultRateBps: defaultAffiliateRateBps,
+      autoApproveOnDelivery: attrPolicy.autoApproveOnDelivery,
+    });
+
+    if (evaluation.kind === 'missing_commission') {
+      rows.push(evaluation.row);
+    } else if (evaluation.kind === 'ineligible_products') {
+      skippedAttributedOrders.push(evaluation.skipped);
+    }
+  }
+
+  return {
+    items: rows,
+    skippedAttributedOrders,
+    summary: {
+      totalPaidOrdersScanned: allOrders.length,
+      eligibleMissingOrdersCount: rows.length,
+      skippedAttributedCount: skippedAttributedOrders.length,
+      totalNetEligibleBaseAmount: rows.reduce((s, r) => s + r.netEligibleBaseAmount, 0),
+      totalExpectedCommissionAmount: rows.reduce((s, r) => s + r.expectedCommissionAmount, 0),
+      totalAlreadyRecordedAmount: rows.reduce((s, r) => s + r.alreadyRecordedAmount, 0),
+      totalDeltaCommissionAmount: rows.reduce((s, r) => s + r.deltaCommissionAmount, 0),
+      byTargetStatus: {
+        credited: rows.filter((r) => r.targetCommissionStatus === 'credited').length,
+        pending_review: rows.filter((r) => r.targetCommissionStatus === 'pending_review').length,
+      },
+    },
+  };
+}
+
+export async function approveHistoricalCommissionReconciliation(
+  db: DbInstance,
+  params: {
+    actorUserId: string;
+    actorRole?: string | null;
+    orderIds: string[];
+    approveAllEligible: boolean;
+    auditReason: string;
+  }
+): Promise<{
+  ok: true;
+  postedCount: number;
+  skippedCount: number;
+  totalPostedAmount: number;
+  postedOrderIds: string[];
+  message: string;
+}> {
+  const preview = await buildHistoricalCommissionAuditPreview(db);
+
+  const selectedIdsSet = new Set(params.orderIds);
+  const targetRows = params.approveAllEligible
+    ? preview.items
+    : preview.items.filter((row) => selectedIdsSet.has(row.orderId));
+
+  if (targetRows.length === 0) {
+    return {
+      ok: true,
+      postedCount: 0,
+      skippedCount: 0,
+      totalPostedAmount: 0,
+      postedOrderIds: [],
+      message: 'Tidak ada komisi historis yang perlu diposting (sudah terekonsiliasi atau tidak memenuhi syarat).',
+    };
+  }
+
+  const activePolicies = await db
+    .select()
+    .from(commissionPolicies)
+    .where(and(eq(commissionPolicies.policyStatus, 'active'), eq(commissionPolicies.mlmProhibited, true)));
+
+  const officialPolicy =
+    activePolicies.find((p) => p.code === 'OFFICIAL_AFFILIATE_5PCT') ??
+    activePolicies.find(
+      (p) =>
+        (p.applicablePartnerTier === 'all' || p.applicablePartnerTier === 'reseller') &&
+        p.calculationBasis === 'net_eligible_product_sales'
+    );
+
+  if (!officialPolicy) {
+    throw new Error('Kebijakan komisi affiliate resmi belum aktif.');
+  }
+
+  const policyVersions = await db
+    .select({ id: commissionPolicyVersions.id })
+    .from(commissionPolicyVersions)
+    .where(
+      and(
+        eq(commissionPolicyVersions.policyId, officialPolicy.id),
+        eq(commissionPolicyVersions.versionNumber, officialPolicy.activeVersion)
+      )
+    )
+    .limit(1);
+  const policyVersionId = policyVersions[0]?.id ?? null;
+
+  const targetOrderIds = targetRows.map((r) => r.orderId);
+  const [orderRows, paidPaymentRows, affOwnerRows] = await Promise.all([
+    db.select().from(orders).where(inArray(orders.id, targetOrderIds)),
+    db
+      .select()
+      .from(payments)
+      .where(and(inArray(payments.orderId, targetOrderIds), eq(payments.paymentStatus, 'paid'))),
+    db
+      .select({ id: users.id, fullName: users.fullName, phoneWhatsapp: users.phoneWhatsapp })
+      .from(users)
+      .where(
+        inArray(
+          users.id,
+          Array.from(new Set(targetRows.map((r) => r.affiliateUserId)))
+        )
+      ),
+  ]);
+
+  const orderById = new Map(orderRows.map((o) => [o.id, o]));
+  const paidPaymentByOrderId = new Map<string, typeof payments.$inferSelect>();
+  for (const p of paidPaymentRows) {
+    if (!paidPaymentByOrderId.has(p.orderId)) paidPaymentByOrderId.set(p.orderId, p);
+  }
+  const ownerById = new Map(affOwnerRows.map((u) => [u.id, u]));
+
+  let postedCount = 0;
+  let skippedCount = 0;
+  let totalPostedAmount = 0;
+  const postedOrderIds: string[] = [];
+
+  for (const row of targetRows) {
+    const order = orderById.get(row.orderId);
+    const paidPayment = paidPaymentByOrderId.get(row.orderId);
+    if (!order || !paidPayment || row.deltaCommissionAmount <= 0) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const nowIso = new Date().toISOString();
+    const commId = crypto.randomUUID();
+    const commNumber = generateFinanceCode('COM');
+    let insertedThisRow = false;
+    let resolvedPartnerId = row.affiliatePartnerId;
+
+    await db.transaction(async (tx) => {
+      if (!resolvedPartnerId) {
+        const existingPartner = await tx
+          .select()
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.userId, row.affiliateUserId))
+          .limit(1);
+        if (existingPartner[0]) {
+          resolvedPartnerId = existingPartner[0].id;
+        } else {
+          const createdPartnerId = crypto.randomUUID();
+          const owner = ownerById.get(row.affiliateUserId);
+          await tx.insert(partnerProfiles).values({
+            id: createdPartnerId,
+            userId: row.affiliateUserId,
+            partnerCode: generatePartnerCode('reseller'),
+            partnerTier: 'reseller',
+            businessName: owner?.fullName || `Affiliate ${row.affiliateCode}`,
+            contactPerson: owner?.fullName || row.affiliateName,
+            phoneWhatsapp: owner?.phoneWhatsapp || '-',
+            cityProvince: 'Indonesia',
+            verificationStatus: 'approved',
+            approvedAt: nowIso,
+          });
+          resolvedPartnerId = createdPartnerId;
+        }
+      }
+
+      const idempotencyKey =
+        row.alreadyRecordedAmount === 0
+          ? `${row.orderId}:${resolvedPartnerId}:${officialPolicy.id}`
+          : `HIST_DELTA:${row.orderId}:${resolvedPartnerId}:${officialPolicy.id}`;
+
+      const dupCheck = await tx
+        .select({ id: commissionRecords.id })
+        .from(commissionRecords)
+        .where(eq(commissionRecords.idempotencyKey, idempotencyKey))
+        .limit(1);
+
+      if (dupCheck.length > 0) {
+        return;
+      }
+
+      const wallet = await ensureWalletExistsInTx(
+        tx,
+        resolvedPartnerId,
+        row.affiliateUserId,
+        order.currency
+      );
+
+      let creditedLedgerId: string | null = null;
+      await tx.insert(commissionRecords).values({
+        id: commId,
+        commissionNumber: commNumber,
+        partnerId: resolvedPartnerId,
+        partnerUserId: row.affiliateUserId,
+        partnerTier: 'reseller',
+        sourceOrderId: order.id,
+        sourceOrderNumber: order.orderNumber,
+        sourcePaymentId: paidPayment.id,
+        policyId: officialPolicy.id,
+        policyVersionId,
+        referralRelationshipId: row.referralRelationshipId,
+        commissionType: 'percentage',
+        calculationBasis: 'net_eligible_product_sales',
+        eligibleBaseAmount: row.netEligibleBaseAmount,
+        excludedAmount: row.excludedAmount,
+        rateBpsApplied: row.commissionRateBps,
+        fixedAmountApplied: null,
+        commissionAmount: row.deltaCommissionAmount,
+        currency: order.currency,
+        breakdownJson: JSON.stringify(row.lineBreakdowns),
+        idempotencyKey,
+        status: row.targetCommissionStatus,
+        calculatedAt: nowIso,
+        reviewedByUserId: row.targetCommissionStatus === 'credited' ? params.actorUserId : null,
+        reviewedAt: row.targetCommissionStatus === 'credited' ? nowIso : null,
+        approvedByUserId: row.targetCommissionStatus === 'credited' ? params.actorUserId : null,
+        approvedAt: row.targetCommissionStatus === 'credited' ? nowIso : null,
+        creditedLedgerId: null,
+        decisionNotes: `Rekonsiliasi Komisi Historis (Super Admin): ${params.auditReason}`,
+        affiliateCode: row.affiliateCode,
+        affiliateLinkId: order.affiliateLinkId ?? null,
+        affiliateClickId: order.affiliateClickId ?? null,
+        affiliateAttributionSource:
+          order.affiliateAttributionSource ??
+          (row.referralRelationshipId ? 'member_referral' : 'historical_reconciliation'),
+        customerType: row.customerType,
+        refundedAmount: 0,
+      });
+
+      await tx.insert(commissionStatusHistory).values({
+        id: crypto.randomUUID(),
+        commissionId: commId,
+        fromStatus: null,
+        toStatus: row.targetCommissionStatus,
+        actorUserId: params.actorUserId,
+        reason: `Rekonsiliasi komisi historis disetujui Super Admin: ${params.auditReason}`,
+      });
+
+      if (row.targetCommissionStatus === 'credited') {
+        const ledgerId = crypto.randomUUID();
+        const ledgerKey = `COMM_CR:${commId}`;
+        await tx.insert(walletLedger).values({
+          id: ledgerId,
+          walletId: wallet.id,
+          partnerId: resolvedPartnerId,
+          entryNumber: generateFinanceCode('LDG'),
+          transactionType: 'COMMISSION_CREDIT',
+          direction: 'credit',
+          amount: row.deltaCommissionAmount,
+          balanceBeforeAvailable: wallet.availableBalance,
+          balanceAfterAvailable: wallet.availableBalance + row.deltaCommissionAmount,
+          balanceBeforeReserved: wallet.reservedBalance,
+          balanceAfterReserved: wallet.reservedBalance,
+          referenceType: 'commission',
+          referenceId: commId,
+          idempotencyKey: ledgerKey,
+          description: `Rekonsiliasi komisi historis ${commNumber} (${order.orderNumber})`,
+          createdByUserId: params.actorUserId,
+          approvedByUserId: params.actorUserId,
+        });
+        creditedLedgerId = ledgerId;
+        await tx
+          .update(commissionRecords)
+          .set({ creditedLedgerId })
+          .where(eq(commissionRecords.id, commId));
+      }
+
+      await recalculateAndSyncWalletInTx(tx, wallet.id, resolvedPartnerId, nowIso);
+
+      await tx
+        .update(affiliateProfiles)
+        .set({
+          totalCommissionEarned: sql`${affiliateProfiles.totalCommissionEarned} + ${row.deltaCommissionAmount}`,
+          updatedAt: nowIso,
+        })
+        .where(eq(affiliateProfiles.userId, row.affiliateUserId));
+
+      insertedThisRow = true;
+    });
+
+    if (!insertedThisRow) {
+      skippedCount += 1;
+      continue;
+    }
+
+    postedCount += 1;
+    totalPostedAmount += row.deltaCommissionAmount;
+    postedOrderIds.push(row.orderId);
+
+    await writeFinancialAuditLog(db, {
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole ?? null,
+      eventType: 'commission',
+      action: 'historical_commission_reconciled',
+      targetTable: 'commission_records',
+      targetId: commId,
+      amount: row.deltaCommissionAmount,
+      currency: order.currency,
+      details: {
+        commissionNumber: commNumber,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        affiliateCode: row.affiliateCode,
+        targetStatus: row.targetCommissionStatus,
+        auditReason: params.auditReason,
+      },
+    });
+
+    await createAndQueueBusinessNotification(db, {
+      recipientUserId: row.affiliateUserId,
+      category: 'commission',
+      messageGroup: 'transactional',
+      notificationType: 'commission_reconciled',
+      title: `Rekonsiliasi Komisi Historis ${commNumber}`,
+      message: `Komisi historis sebesar Rp ${row.deltaCommissionAmount.toLocaleString('id-ID')} dari pesanan ${order.orderNumber} telah dipulihkan${row.targetCommissionStatus === 'credited' ? ' dan dikreditkan ke saldo Approved dompet Anda' : ' ke antrean peninjauan'}.`,
+      relatedEntityType: 'commission_records',
+      relatedRecordId: commId,
+      priority: 'normal',
+      idempotencyKey: `hist_comm:${commId}`,
+    }).catch(() => undefined);
+  }
+
+  await writeAuditLog(
+    db,
+    params.actorUserId,
+    'historical_affiliate_commission_reconciliation',
+    'commission_records',
+    postedOrderIds[0] ?? 'batch',
+    {
+      postedCount,
+      skippedCount,
+      totalPostedAmount,
+      postedOrderIds,
+      auditReason: params.auditReason,
+    }
+  );
+
+  return {
+    ok: true,
+    postedCount,
+    skippedCount,
+    totalPostedAmount,
+    postedOrderIds,
+    message:
+      postedCount > 0
+        ? `Berhasil memposting ${postedCount} komisi historis senilai total Rp ${totalPostedAmount.toLocaleString('id-ID')}.`
+        : 'Tidak ada komisi baru yang diposting (seluruh item telah tercatat sebelumnya).',
+  };
 }
 
 export async function processAffiliatePayoutDecision(

@@ -38,6 +38,7 @@ interface AdminPrompt6FinanceConsoleProps {
   canApprove: boolean;
   canReject: boolean;
   canExport: boolean;
+  isSuperAdmin?: boolean;
   onJumpSection?: (sectionId: string) => void;
 }
 
@@ -88,6 +89,7 @@ export function AdminPrompt6FinanceConsole({
   canApprove,
   canReject,
   canExport,
+  isSuperAdmin = false,
   onJumpSection,
 }: AdminPrompt6FinanceConsoleProps) {
   const { language, bi } = useLocalizedCopy();
@@ -131,7 +133,28 @@ export function AdminPrompt6FinanceConsole({
   const [payingPayoutRef, setPayingPayoutRef] = useState('');
 
   // Sub-tabs & drawers
-  const [commTab, setCommTab] = useState<'queue' | 'policies' | 'referrals' | 'payouts'>('queue');
+  const [commTab, setCommTab] = useState<'queue' | 'policies' | 'referrals' | 'payouts' | 'reconciliation'>('queue');
+  const [histPreviewLoading, setHistPreviewLoading] = useState(false);
+  const [histPreview, setHistPreview] = useState<{
+    dryRun: boolean;
+    canApprovePosting: boolean;
+    items: any[];
+    skippedAttributedOrders: any[];
+    summary: {
+      totalPaidOrdersScanned: number;
+      eligibleMissingOrdersCount: number;
+      skippedAttributedCount: number;
+      totalNetEligibleBaseAmount: number;
+      totalExpectedCommissionAmount: number;
+      totalAlreadyRecordedAmount: number;
+      totalDeltaCommissionAmount: number;
+      byTargetStatus: { credited: number; pending_review: number };
+    };
+  } | null>(null);
+  const [histSelectedOrderIds, setHistSelectedOrderIds] = useState<string[]>([]);
+  const [histConfirmChecked, setHistConfirmChecked] = useState(false);
+  const [histAuditReason, setHistAuditReason] = useState('');
+  const [histApproving, setHistApproving] = useState(false);
   const [commFilter, setCommFilter] = useState('all');
   const [commCustomerFilter, setCommCustomerFilter] = useState<'all' | 'guest' | 'member'>('all');
   const [commResellerFilter, setCommResellerFilter] = useState('all');
@@ -700,6 +723,65 @@ export function AdminPrompt6FinanceConsole({
     }
   };
 
+  const handleLoadHistoricalPreview = useCallback(async () => {
+    setBanner(null);
+    setHistPreviewLoading(true);
+    try {
+      const res = await apiFetch('/api/enterprise/finance/affiliate-reconciliation/preview', {
+        credentials: 'same-origin',
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        setBanner({
+          type: 'error',
+          text: json.message ?? bi('Gagal menjalankan simulasi dry-run komisi historis.', 'Failed to run historical dry-run preview.'),
+        });
+        return;
+      }
+      setHistPreview(json);
+      setHistSelectedOrderIds(
+        Array.isArray(json.items) ? json.items.map((item: any) => String(item.orderId)) : []
+      );
+      setHistConfirmChecked(false);
+    } finally {
+      setHistPreviewLoading(false);
+    }
+  }, [bi]);
+
+  const handleApproveHistoricalReconciliation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!histPreview) return;
+    setBanner(null);
+    setHistApproving(true);
+    try {
+      const res = await apiFetch('/api/enterprise/finance/affiliate-reconciliation/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          confirmApproval: histConfirmChecked,
+          auditReason: histAuditReason.trim(),
+          orderIds: histSelectedOrderIds,
+          approveAllEligible: false,
+        }),
+      });
+      const json = await res.json();
+      setBanner({
+        type: res.ok && json.ok ? 'success' : 'error',
+        text:
+          json.message ??
+          bi('Proses persetujuan rekonsiliasi historis selesai.', 'Historical reconciliation approval completed.'),
+      });
+      if (res.ok && json.ok) {
+        setHistConfirmChecked(false);
+        setHistAuditReason('');
+        await Promise.all([loadAll(), handleLoadHistoricalPreview()]);
+      }
+    } finally {
+      setHistApproving(false);
+    }
+  };
+
   if (loading) return <LoadingState rows={5} />;
   if (error) return <ErrorState message={error} onRetry={loadAll} />;
 
@@ -1109,6 +1191,7 @@ export function AdminPrompt6FinanceConsole({
                 [
                   { id: 'queue', label: bi(`Antrean Komisi (${commissions.length})`, `Commission Queue (${commissions.length})`) },
                   { id: 'payouts', label: bi(`Pencairan Affiliate (${affiliatePayouts.length})`, `Affiliate Payouts (${affiliatePayouts.length})`) },
+                  { id: 'reconciliation', label: bi('Audit & Rekonsiliasi Historis', 'Historical Audit (Dry-Run)') },
                   { id: 'policies', label: bi(`Kebijakan Komisi (${policies.length})`, `Commission Policies (${policies.length})`) },
                   { id: 'referrals', label: bi(`Referral Langsung (${referrals.length})`, `Direct Referrals (${referrals.length})`) },
                 ] as const
@@ -1116,7 +1199,13 @@ export function AdminPrompt6FinanceConsole({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setCommTab(tab.id)}
+                  data-testid={`comm-tab-${tab.id}`}
+                  onClick={() => {
+                    setCommTab(tab.id);
+                    if (tab.id === 'reconciliation' && !histPreview && !histPreviewLoading) {
+                      void handleLoadHistoricalPreview();
+                    }
+                  }}
                   className={`rounded-[10px] px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                     commTab === tab.id
                       ? 'bg-[#28643B] text-[#FFFFFF]'
@@ -1807,6 +1896,384 @@ export function AdminPrompt6FinanceConsole({
                 ))}
               </div>
             </Card>
+          ) : null}
+
+          {/* Historical Affiliate Commission Audit & Super Admin Reconciliation */}
+          {commTab === 'reconciliation' ? (
+            <div className="space-y-4" data-testid="historical-commission-audit-panel">
+              <Card className="border-[#B9DBA0] bg-[#FAFFF4]">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-base font-bold text-[#17211B]">
+                        {bi(
+                          'Audit & Rekonsiliasi Komisi Affiliate Historis (Dry-Run)',
+                          'Historical Affiliate Commission Audit & Reconciliation (Dry-Run)'
+                        )}
+                      </h3>
+                      <StatusBadge tone="info" label={bi('Simulasi Read-Only', 'Read-Only Dry-Run')} />
+                    </div>
+                    <p className="mt-1 text-xs text-[#5A695E]">
+                      {bi(
+                        'Memindai seluruh pesanan berstatus Paid (Website, DGOINKS HUB Pickup/Delivery, dan POS HUB) yang memiliki referral Affiliate sah tetapi belum menerima catatan komisi penuh. Tidak mengubah saldo sebelum disetujui eksplisit oleh Super Admin.',
+                        'Scans all Paid orders (Website, HUB Pickup/Delivery, POS HUB) with valid Affiliate attribution missing full commissions. Zero balance changes until explicitly approved by Super Admin.'
+                      )}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    disabled={histPreviewLoading}
+                    onClick={handleLoadHistoricalPreview}
+                    data-testid="run-historical-dryrun-btn"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${histPreviewLoading ? 'animate-spin' : ''}`} />
+                    <span>
+                      {histPreviewLoading
+                        ? bi('Memindai...', 'Scanning...')
+                        : bi('Jalankan Simulasi Dry-Run', 'Run Dry-Run Simulation')}
+                    </span>
+                  </Button>
+                </div>
+
+                {histPreview ? (
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3">
+                      <p className="text-[11px] font-semibold text-[#5A695E]">
+                        {bi('Transaksi Paid Terpindai', 'Paid Orders Scanned')}
+                      </p>
+                      <p className="mt-1 font-display text-xl font-bold text-[#17211B]">
+                        {histPreview.summary.totalPaidOrdersScanned}
+                      </p>
+                    </div>
+                    <div className="rounded-[10px] border border-[#F4DF9B] bg-[#FEF7E0]/60 p-3">
+                      <p className="text-[11px] font-semibold text-[#8F5810]">
+                        {bi('Pesanan Eligible Terlewat', 'Missed Eligible Orders')}
+                      </p>
+                      <p className="mt-1 font-display text-xl font-bold text-[#8F5810]">
+                        {histPreview.summary.eligibleMissingOrdersCount}
+                      </p>
+                      <p className="text-[10px] text-[#8F5810]">
+                        {histPreview.summary.byTargetStatus.credited} Approved ·{' '}
+                        {histPreview.summary.byTargetStatus.pending_review} Pending
+                      </p>
+                    </div>
+                    <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3">
+                      <p className="text-[11px] font-semibold text-[#5A695E]">
+                        {bi('Dasar Komisi Bersih', 'Net Eligible Sales Base')}
+                      </p>
+                      <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#17211B]">
+                        {formatCurrencyAmount(histPreview.summary.totalNetEligibleBaseAmount, 'IDR')}
+                      </p>
+                    </div>
+                    <div className="rounded-[10px] border border-[#B9DBA0] bg-[#EAF6E5] p-3">
+                      <p className="text-[11px] font-semibold text-[#28643B]">
+                        {bi('Total Komisi Seharusnya Dipulihkan', 'Total Recoverable Commission')}
+                      </p>
+                      <p className="mt-1 font-display text-lg font-bold tabular-nums text-[#28643B]">
+                        {formatCurrencyAmount(histPreview.summary.totalDeltaCommissionAmount, 'IDR')}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+              </Card>
+
+              {histPreview ? (
+                <Card>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-display text-sm sm:text-base font-bold text-[#17211B]">
+                      {bi(
+                        `Daftar Pesanan Historis yang Layak Menerima Komisi (${histPreview.items.length})`,
+                        `Eligible Historical Orders Missing Commission (${histPreview.items.length})`
+                      )}
+                    </h4>
+                    {histPreview.items.length > 0 ? (
+                      <div className="flex items-center gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHistSelectedOrderIds(
+                              histSelectedOrderIds.length === histPreview.items.length
+                                ? []
+                                : histPreview.items.map((r) => String(r.orderId))
+                            )
+                          }
+                          className="rounded-[8px] border border-[#DCE8D0] px-2.5 py-1 font-semibold text-[#28643B] hover:bg-[#EAF6E5] cursor-pointer"
+                        >
+                          {histSelectedOrderIds.length === histPreview.items.length
+                            ? bi('Batal Pilih Semua', 'Unselect All')
+                            : bi('Pilih Semua', 'Select All')}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {histPreview.items.length === 0 ? (
+                    <div className="mt-4">
+                      <EmptyState
+                        title={bi(
+                          'Tidak Ada Komisi Produk Eligible yang Terlewat',
+                          'No Missing Eligible Historical Commissions'
+                        )}
+                        description={bi(
+                          'Seluruh transaksi Paid dengan produk eligible dan referral Affiliate aktif sudah memiliki catatan komisi yang sesuai.',
+                          'All paid orders containing eligible products with active Affiliate attribution already have matching commissions.'
+                        )}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      {/* Mobile Stacked Cards */}
+                      <div className="mt-4 space-y-3 md:hidden">
+                        {histPreview.items.map((row: any) => {
+                          const checked = histSelectedOrderIds.includes(row.orderId);
+                          return (
+                            <div
+                              key={`hist-mob-${row.orderId}`}
+                              className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-3 text-xs space-y-1.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <label className="flex items-center gap-2 font-mono font-bold text-[#17211B]">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setHistSelectedOrderIds((prev) =>
+                                        e.target.checked
+                                          ? Array.from(new Set([...prev, row.orderId]))
+                                          : prev.filter((id) => id !== row.orderId)
+                                      )
+                                    }
+                                    className="h-4 w-4 accent-[#28643B]"
+                                  />
+                                  <span>{row.orderNumber}</span>
+                                </label>
+                                <StatusBadge
+                                  tone={row.targetCommissionStatus === 'credited' ? 'success' : 'warning'}
+                                  label={row.targetCommissionStatus === 'credited' ? 'Approved' : 'Pending'}
+                                />
+                              </div>
+                              <p className="text-[11px] text-[#5A695E]">
+                                ID: <span className="font-mono">{row.orderId}</span> ·{' '}
+                                {String(row.transactionDate).slice(0, 10)}
+                              </p>
+                              <p className="text-[#17211B]">
+                                <strong>{row.affiliateName}</strong> ({row.affiliateCode}) ·{' '}
+                                {row.customerType === 'guest' ? 'Tamu (Guest)' : 'Member'}
+                              </p>
+                              <p className="text-[11px] text-[#5A695E]">HUB: {row.fulfillmentHub}</p>
+                              <p className="text-[11px] text-[#17211B]">Produk: {row.eligibleProductsSummary}</p>
+                              <div className="flex items-center justify-between pt-1 border-t border-[#DCE8D0]">
+                                <span className="text-[11px] text-[#5A695E]">
+                                  Dasar: {formatCurrencyAmount(row.netEligibleBaseAmount, 'IDR')} ({row.commissionRateLabel})
+                                </span>
+                                <span className="font-bold tabular-nums text-[#28643B]">
+                                  {formatCurrencyAmount(row.deltaCommissionAmount, 'IDR')}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Desktop 11-Column Dry-Run Audit Table */}
+                      <div className="mt-4 hidden md:block overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-[#DCE8D0] text-[#5A695E]">
+                              <th className="py-2 pr-2 font-semibold">Pilih</th>
+                              <th className="py-2 pr-3 font-semibold">Order ID</th>
+                              <th className="py-2 pr-3 font-semibold">Order Number</th>
+                              <th className="py-2 pr-3 font-semibold">Tanggal Transaksi</th>
+                              <th className="py-2 pr-3 font-semibold">Customer Type</th>
+                              <th className="py-2 pr-3 font-semibold">Fulfillment HUB</th>
+                              <th className="py-2 pr-3 font-semibold">Affiliate Code</th>
+                              <th className="py-2 pr-3 font-semibold">Affiliate Name</th>
+                              <th className="py-2 pr-3 font-semibold">Produk Eligible</th>
+                              <th className="py-2 pr-3 font-semibold text-right">Dasar Komisi Bersih</th>
+                              <th className="py-2 pr-3 font-semibold text-right">Tarif Komisi</th>
+                              <th className="py-2 pr-3 font-semibold text-right">Komisi Seharusnya</th>
+                              <th className="py-2 font-semibold">Target Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F0F2F0]">
+                            {histPreview.items.map((row: any) => {
+                              const checked = histSelectedOrderIds.includes(row.orderId);
+                              return (
+                                <tr key={row.orderId}>
+                                  <td className="py-2.5 pr-2">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Pilih ${row.orderNumber}`}
+                                      checked={checked}
+                                      onChange={(e) =>
+                                        setHistSelectedOrderIds((prev) =>
+                                          e.target.checked
+                                            ? Array.from(new Set([...prev, row.orderId]))
+                                            : prev.filter((id) => id !== row.orderId)
+                                        )
+                                      }
+                                      className="h-4 w-4 accent-[#28643B]"
+                                    />
+                                  </td>
+                                  <td className="py-2.5 pr-3 font-mono text-[11px] text-[#5A695E] max-w-[120px] truncate" title={row.orderId}>
+                                    {row.orderId}
+                                  </td>
+                                  <td className="py-2.5 pr-3 font-mono font-bold text-[#17211B] whitespace-nowrap">
+                                    {row.orderNumber}
+                                  </td>
+                                  <td className="py-2.5 pr-3 whitespace-nowrap text-[#5A695E]">
+                                    {String(row.transactionDate).slice(0, 16).replace('T', ' ')}
+                                  </td>
+                                  <td className="py-2.5 pr-3 whitespace-nowrap">
+                                    {row.customerType === 'guest' ? 'Tamu (Guest)' : 'Member'}
+                                  </td>
+                                  <td className="py-2.5 pr-3">{row.fulfillmentHub}</td>
+                                  <td className="py-2.5 pr-3 font-mono font-bold text-[#28643B]">
+                                    {row.affiliateCode}
+                                  </td>
+                                  <td className="py-2.5 pr-3">{row.affiliateName}</td>
+                                  <td className="py-2.5 pr-3">{row.eligibleProductsSummary}</td>
+                                  <td className="py-2.5 pr-3 text-right tabular-nums">
+                                    {formatCurrencyAmount(row.netEligibleBaseAmount, 'IDR')}
+                                  </td>
+                                  <td className="py-2.5 pr-3 text-right font-semibold tabular-nums">
+                                    {row.commissionRateLabel}
+                                  </td>
+                                  <td className="py-2.5 pr-3 text-right font-bold tabular-nums text-[#28643B]">
+                                    {formatCurrencyAmount(row.deltaCommissionAmount, 'IDR')}
+                                  </td>
+                                  <td className="py-2.5">
+                                    <StatusBadge
+                                      tone={row.targetCommissionStatus === 'credited' ? 'success' : 'warning'}
+                                      label={row.targetCommissionStatus === 'credited' ? 'Approved' : 'Pending'}
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Super Admin Explicit Approval Section */}
+                      <form
+                        onSubmit={handleApproveHistoricalReconciliation}
+                        className="mt-5 rounded-[12px] border border-[#B9DBA0] bg-[#F8FAF8] p-4 space-y-3"
+                      >
+                        {!(isSuperAdmin || histPreview.canApprovePosting) ? (
+                          <div className="flex items-start gap-2 text-xs text-[#8F5810]">
+                            <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+                            <p>
+                              {bi(
+                                'Hanya Super Admin PT AINK JAYA SEJAHTERA yang berwenang mengeksekusi posting komisi historis ke dompet Affiliate.',
+                                'Only Super Admin can authorize and post historical commissions to Affiliate wallets.'
+                              )}
+                            </p>
+                          </div>
+                        ) : (
+                          <>
+                            <div>
+                              <label
+                                htmlFor="hist-audit-reason"
+                                className="block text-xs font-semibold text-[#17211B]"
+                              >
+                                {bi(
+                                  'Catatan Audit Persetujuan Super Admin (wajib min. 5 karakter)',
+                                  'Super Admin Audit Reason (min 5 chars)'
+                                )}
+                              </label>
+                              <input
+                                id="hist-audit-reason"
+                                type="text"
+                                required
+                                value={histAuditReason}
+                                onChange={(e) => setHistAuditReason(e.target.value)}
+                                placeholder={bi(
+                                  'Contoh: Pemulihan komisi pesanan referral historis hasil audit sistem...',
+                                  'Example: Recover missed affiliate commissions from historical audit...'
+                                )}
+                                className="mt-1 h-9 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 text-xs"
+                              />
+                            </div>
+                            <label className="flex items-start gap-2 text-xs text-[#17211B] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={histConfirmChecked}
+                                onChange={(e) => setHistConfirmChecked(e.target.checked)}
+                                className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                              />
+                              <span>
+                                {bi(
+                                  `Saya sebagai Super Admin menyetujui posting komisi historis untuk ${histSelectedOrderIds.length} pesanan terpilih ke saldo Affiliate (ditanggung PT AINK JAYA SEJAHTERA, tanpa pemotongan margin HUB).`,
+                                  `As Super Admin, I approve posting historical commissions for ${histSelectedOrderIds.length} selected orders (funded by PT AINK JAYA SEJAHTERA).`
+                                )}
+                              </span>
+                            </label>
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              <Button
+                                type="submit"
+                                size="sm"
+                                variant="primary"
+                                data-testid="approve-historical-reconciliation-btn"
+                                disabled={
+                                  histApproving ||
+                                  !histConfirmChecked ||
+                                  histSelectedOrderIds.length === 0 ||
+                                  histAuditReason.trim().length < 5
+                                }
+                              >
+                                <CheckCircle2 className="h-4 w-4" />
+                                <span>
+                                  {histApproving
+                                    ? bi('Memposting...', 'Posting...')
+                                    : bi(
+                                        'Setujui & Posting Komisi Historis (Super Admin)',
+                                        'Approve & Post Historical Commissions'
+                                      )}
+                                </span>
+                              </Button>
+                            </div>
+                          </>
+                        )}
+                      </form>
+                    </>
+                  )}
+
+                  {histPreview.skippedAttributedOrders.length > 0 ? (
+                    <div className="mt-5 rounded-[12px] border border-[#F4DF9B] bg-[#FEF7E0]/55 p-4">
+                      <h5 className="text-xs font-bold text-[#8F5810]">
+                        {bi(
+                          `Pesanan Referral dengan Produk Non-Eligible / Belum Dikonfigurasi (${histPreview.skippedAttributedOrders.length})`,
+                          `Attributed Paid Orders with Ineligible / Unconfigured Products (${histPreview.skippedAttributedOrders.length})`
+                        )}
+                      </h5>
+                      <p className="mt-1 text-[11px] text-[#5C3A06]">
+                        {bi(
+                          'Pesanan berikut tetap tercatat sebagai rujukan Affiliate namun memiliki nilai komisi Rp 0 karena status kelayakan produknya nonaktif/not_configured saat transaksi.',
+                          'These attributed paid orders yield Rp 0 commission because product commission eligibility was inactive/not_configured.'
+                        )}
+                      </p>
+                      <div className="mt-2.5 space-y-1.5 text-[11px] text-[#5C3A06]">
+                        {histPreview.skippedAttributedOrders.map((s: any) => (
+                          <div
+                            key={`skip-${s.orderId}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#FFFFFF]/80 px-2.5 py-1.5 border border-[#F4DF9B]/70"
+                          >
+                            <span>
+                              <strong className="font-mono">{s.orderNumber}</strong> · {s.affiliateCode} ·{' '}
+                              {s.productNames} ({s.fulfillmentHub})
+                            </span>
+                            <span>{s.reason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </Card>
+              ) : null}
+            </div>
           ) : null}
 
           {/* Direct Referrals Directory */}

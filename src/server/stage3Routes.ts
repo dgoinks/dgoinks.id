@@ -64,6 +64,7 @@ import {
 } from './stage2Routes';
 import { emitAdminNotification } from './enterpriseNotifications';
 import {
+  autoApproveCommissionOnOrderDelivered,
   cancelOrReverseOrderCommissions,
   evaluateAndRecordOrderCommissions,
 } from './prompt6FinanceRoutes';
@@ -81,6 +82,7 @@ import {
 import { validateAffiliateAttribution } from '../shared/unifiedPartnership';
 import {
   getAffiliateAttributionSettings,
+  isSelfReferralByIdentity,
   verifyAffiliateContextCookie,
 } from './affiliateAttributionHelpers';
 import {
@@ -540,6 +542,10 @@ export function registerStage3Routes(app: Express) {
       req.body?.shippingAddressId && String(req.body.shippingAddressId).trim()
         ? String(req.body.shippingAddressId).trim()
         : null;
+    const topLevelGuestEmail =
+      typeof req.body?.guestEmail === 'string' && req.body.guestEmail.trim()
+        ? req.body.guestEmail.trim()
+        : undefined;
     const guestShippingRaw = req.body?.guestShipping ?? null;
     const guestShipping =
       guestShippingRaw && typeof guestShippingRaw === 'object'
@@ -551,7 +557,7 @@ export function registerStage3Routes(app: Express) {
             city: String(guestShippingRaw.city ?? '').trim(),
             province: String(guestShippingRaw.province ?? '').trim(),
             postalCode: String(guestShippingRaw.postalCode ?? '').trim() || null,
-            email: String(guestShippingRaw.email ?? '').trim() || undefined,
+            email: String(guestShippingRaw.email ?? topLevelGuestEmail ?? '').trim() || undefined,
           }
         : null;
 
@@ -1037,12 +1043,25 @@ export function registerStage3Routes(app: Express) {
         }
 
         if (matchedAffProfile) {
+          const [affOwner] = await db
+            .select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp })
+            .from(users)
+            .where(eq(users.id, matchedAffProfile.userId))
+            .limit(1);
           const attrCheck = validateAffiliateAttribution({
             affiliateUserId: matchedAffProfile.userId,
             affiliateActivationStatus: String(matchedAffProfile.activationStatus ?? '').toUpperCase(),
             buyerUserId: user?.id ?? null,
           });
-          if (attrCheck.eligible) {
+          const identitySelfCheck = isSelfReferralByIdentity({
+            affiliateUserId: matchedAffProfile.userId,
+            affiliateEmail: affOwner?.email,
+            affiliatePhone: affOwner?.phoneWhatsapp,
+            buyerUserId: user?.id ?? null,
+            buyerEmail: user?.email ?? guestShipping?.email ?? null,
+            buyerPhone: user?.phoneWhatsapp ?? guestShipping?.phoneWhatsapp ?? null,
+          });
+          if (attrCheck.eligible && !identitySelfCheck.isSelf) {
             resolvedAffiliateCode = matchedAffProfile.affiliateCode;
             resolvedAffiliateUserId = matchedAffProfile.userId;
             resolvedAffiliateProfileId = matchedAffProfile.id;
@@ -2474,8 +2493,13 @@ export function registerStage3Routes(app: Express) {
           user.id,
           `Status fulfillment diperbarui ke ${nextOrderStatus ?? nextPaymentStatus}`
         ).catch(() => undefined);
-      } else if (nextPaymentStatus === 'paid') {
-        await evaluateAndRecordOrderCommissions(db, orderId, user.id).catch(() => undefined);
+      } else {
+        if (nextPaymentStatus === 'paid' || nextOrderStatus === 'completed' || String(nextOrderStatus) === 'delivered') {
+          await evaluateAndRecordOrderCommissions(db, orderId, user.id).catch(() => undefined);
+        }
+        if (nextOrderStatus === 'completed' || String(nextOrderStatus) === 'delivered') {
+          await autoApproveCommissionOnOrderDelivered(db, orderId, user.id).catch(() => undefined);
+        }
       }
 
       if (order.buyerUserId) {

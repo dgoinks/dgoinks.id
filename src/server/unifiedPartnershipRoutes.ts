@@ -85,6 +85,8 @@ import { processAffiliatePayoutDecision } from './prompt6FinanceRoutes';
 import {
   buildAffiliateCookieHeaders,
   getAffiliateAttributionSettings,
+  isSelfReferralByIdentity,
+  sanitizeSafeRelativeRedirectPath,
   verifyAffiliateContextCookie,
 } from './affiliateAttributionHelpers';
 import {
@@ -2047,6 +2049,35 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     }
 
     const sessionUser = await resolveSessionUser(req).catch(() => null);
+    if (sessionUser) {
+      const [affOwner] = await db
+        .select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp })
+        .from(users)
+        .where(eq(users.id, profile.userId))
+        .limit(1);
+      const selfCheck = isSelfReferralByIdentity({
+        affiliateUserId: profile.userId,
+        affiliateEmail: affOwner?.email,
+        affiliatePhone: affOwner?.phoneWhatsapp,
+        buyerUserId: sessionUser.id,
+        buyerEmail: sessionUser.email,
+        buyerPhone: sessionUser.phoneWhatsapp,
+      });
+      if (selfCheck.isSelf) {
+        return {
+          affiliateCode: profile.affiliateCode,
+          linkCode: link.linkCode,
+          linkId: link.id,
+          clickId: null,
+          productId: link.productId,
+          targetPath: sanitizeSafeRelativeRedirectPath(link.targetPath, '/#products'),
+          attributed: false,
+          selfReferralBlocked: true,
+          reason: selfCheck.reason,
+        };
+      }
+    }
+
     const ipRaw =
       (typeof req.headers['x-forwarded-for'] === 'string'
         ? req.headers['x-forwarded-for'].split(',')[0]
@@ -2155,9 +2186,8 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     try {
       const tracked = await recordAffiliateClick(db, code, req, res);
       if (!tracked) return res.redirect('/#products');
-      return res.redirect(
-        tracked.targetPath || `/#products?ref=${encodeURIComponent(tracked.linkCode || tracked.affiliateCode)}`
-      );
+      const fallbackPath = `/#products?ref=${encodeURIComponent(tracked.linkCode || tracked.affiliateCode)}`;
+      return res.redirect(sanitizeSafeRelativeRedirectPath(tracked.targetPath, fallbackPath));
     } catch {
       return res.redirect('/#products');
     }
@@ -2173,7 +2203,11 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       if (!tracked) {
         return res.status(404).json({ ok: false, message: 'Active affiliate link not found.' });
       }
-      return res.json({ ok: true, ...tracked });
+      return res.json({
+        ok: true,
+        attributed: (tracked as { selfReferralBlocked?: boolean }).selfReferralBlocked ? false : true,
+        ...tracked,
+      });
     } catch (err) {
       return res.status(500).json({
         ok: false,
@@ -2625,7 +2659,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             paidCommissionBalance: totalPaidOut,
             guestOrdersCount,
             memberOrdersCount,
-            totalCommissionEarned: Math.max(profile.totalCommissionEarned, totalCommissionEarned),
+            totalCommissionEarned,
             totalPaidOut,
             committedPayouts,
           },

@@ -132,6 +132,7 @@ import {
 } from './hubHybridPaymentHelpers';
 import { evaluatePromotionForOrderLines } from '../shared/centralPricing';
 import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
+import { isSelfReferralByIdentity } from './affiliateAttributionHelpers';
 
 export interface HubRequestContext {
   userId: string;
@@ -4051,6 +4052,9 @@ export function registerDgoinksHubRoutes(app: Express) {
         let buyerPartnerId: string | null = null;
         let resolvedBuyerName = buyerNameInput || 'Pelanggan Walk-In';
         let resolvedBuyerPhone = buyerPhone;
+        let resolvedBuyerEmail: string | null = req.body?.buyerEmail
+          ? String(req.body.buyerEmail).trim() || null
+          : null;
         let resolvedBuyerTier: 'retail' | 'member' | 'reseller' | 'hub' = 'retail';
         let buyerResellerPartner: typeof partnerProfiles.$inferSelect | null = null;
 
@@ -4072,6 +4076,7 @@ export function registerDgoinksHubRoutes(app: Express) {
           buyerUserId = uRows[0].id;
           resolvedBuyerName = uRows[0].fullName;
           resolvedBuyerPhone = resolvedBuyerPhone || uRows[0].phoneWhatsapp || null;
+          resolvedBuyerEmail = resolvedBuyerEmail || uRows[0].email || null;
 
           const pRows = await db
             .select()
@@ -4148,6 +4153,25 @@ export function registerDgoinksHubRoutes(app: Express) {
             return res.status(400).json({
               ok: false,
               message: affCheck.reason ?? 'Kode affiliate tidak memenuhi syarat komisi.',
+            });
+          }
+          const [affOwner] = await db
+            .select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp })
+            .from(users)
+            .where(eq(users.id, matchedAff.userId))
+            .limit(1);
+          const posSelfCheck = isSelfReferralByIdentity({
+            affiliateUserId: matchedAff.userId,
+            affiliateEmail: affOwner?.email,
+            affiliatePhone: affOwner?.phoneWhatsapp,
+            buyerUserId,
+            buyerEmail: resolvedBuyerEmail,
+            buyerPhone: resolvedBuyerPhone,
+          });
+          if (posSelfCheck.isSelf) {
+            return res.status(400).json({
+              ok: false,
+              message: posSelfCheck.reason ?? 'Self-referral tidak diizinkan.',
             });
           }
           resolvedPosAffiliateCode = matchedAff.affiliateCode;
@@ -4684,6 +4708,9 @@ export function registerDgoinksHubRoutes(app: Express) {
             createdCount: 0,
           }));
           commissionCreatedCount = commEval.createdCount;
+          if (fulfillmentKind !== 'shipping_order') {
+            await autoApproveCommissionOnOrderDelivered(db, orderId, ctx.userId).catch(() => undefined);
+          }
         }
 
         await checkAndNotifyHubLowStock(db, {

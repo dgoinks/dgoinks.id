@@ -2367,6 +2367,14 @@ var init_schema = __esm({
       commissionEligibilityStatus: text("commission_eligibility_status").notNull().default("not_configured"),
       // not_configured | eligible | ineligible
       verifiedHppAmount: integer("verified_hpp_amount"),
+      sourceType: text("source_type").notNull().default("SELF_PRODUCED"),
+      // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+      supplierId: text("supplier_id").references(() => suppliers.id, { onDelete: "set null" }),
+      supplierOrUmkmName: text("supplier_or_umkm_name"),
+      hppCompletenessStatus: text("hpp_completeness_status").notNull().default("BELUM_DIISI"),
+      // BELUM_DIISI | PROVISIONAL | VERIFIED | NEEDS_UPDATE
+      pricingEligibilityStatus: text("pricing_eligibility_status").notNull().default("TIDAK_LAYAK"),
+      // LAYAK | PERLU_TINJAUAN | TIDAK_LAYAK
       marginReviewedByUserId: text("margin_reviewed_by_user_id"),
       marginReviewedAt: text("margin_reviewed_at"),
       archivedAt: text("archived_at"),
@@ -2440,6 +2448,9 @@ var init_schema = __esm({
       address: text("address"),
       cityProvince: text("city_province").notNull(),
       notes: text("notes"),
+      partnerKind: text("partner_kind").notNull().default("pemasok"),
+      // pemasok | umkm | produsen
+      bankAccountInfo: text("bank_account_info"),
       userId: text("user_id"),
       organizationId: text("organization_id"),
       verificationStatus: text("verification_status").notNull().default("approved"),
@@ -4609,6 +4620,25 @@ var init_schema = __esm({
         companyOpsCostPerUnit: integer("company_ops_cost_per_unit").notNull().default(0),
         hubDistributionCostPerUnit: integer("hub_distribution_cost_per_unit").notNull().default(0),
         taxAndTransactionFeePerUnit: integer("tax_and_transaction_fee_per_unit").notNull().default(0),
+        sourceType: text("source_type").notNull().default("SELF_PRODUCED"),
+        // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+        hppCompletenessStatus: text("hpp_completeness_status").notNull().default("VERIFIED"),
+        // PROVISIONAL | VERIFIED | NEEDS_UPDATE
+        supplierId: text("supplier_id").references(() => suppliers.id, { onDelete: "set null" }),
+        supplierOrUmkmName: text("supplier_or_umkm_name"),
+        purchaseUnitLabel: text("purchase_unit_label"),
+        unitsPerPurchasePack: integer("units_per_purchase_pack").notNull().default(1),
+        purchasePricePerUnit: integer("purchase_price_per_unit").notNull().default(0),
+        purchaseQty: integer("purchase_qty").notNull().default(1),
+        purchaseDiscountAmount: integer("purchase_discount_amount").notNull().default(0),
+        freightCost: integer("freight_cost"),
+        repackagingCost: integer("repackaging_cost"),
+        handlingCost: integer("handling_cost"),
+        otherDirectCost: integer("other_direct_cost"),
+        purchaseDate: text("purchase_date"),
+        proofUrl: text("proof_url"),
+        agreementNotes: text("agreement_notes"),
+        unknownCostFieldsJson: text("unknown_cost_fields_json"),
         effectiveFrom: text("effective_from").notNull(),
         notes: text("notes"),
         status: text("status").notNull().default("active"),
@@ -6540,6 +6570,109 @@ function calculateProductHppFromBreakdown(input) {
     breakdown: fields
   };
 }
+function cleanOptionalNullableInt(raw) {
+  if (raw === null || raw === void 0) return null;
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 0) return -1;
+  return n;
+}
+function calculateProcurementOrUmkmHpp(input) {
+  const purchaseUnitLabel = (input.purchaseUnitLabel ?? "Unit").trim() || "Unit";
+  const unitsPerPurchasePack = Math.floor(Number(input.unitsPerPurchasePack ?? 1));
+  const purchaseQty = Math.floor(Number(input.purchaseQty ?? 1));
+  const purchasePricePerUnit = Math.round(Number(input.purchasePricePerUnit ?? 0));
+  const purchaseDiscountAmount = Math.max(0, Math.round(Number(input.purchaseDiscountAmount ?? 0)));
+  const freightCost = cleanOptionalNullableInt(input.freightCost);
+  const repackagingCost = cleanOptionalNullableInt(input.repackagingCost);
+  const handlingCost = cleanOptionalNullableInt(input.handlingCost);
+  const otherDirectCost = cleanOptionalNullableInt(input.otherDirectCost);
+  const companyOps = Math.max(0, Math.round(Number(input.companyOpsCostPerUnit ?? 0)));
+  const hubDist = Math.max(0, Math.round(Number(input.hubDistributionCostPerUnit ?? 0)));
+  const taxFee = Math.max(0, Math.round(Number(input.taxAndTransactionFeePerUnit ?? 0)));
+  const separatedNonHppCostPerUnit = companyOps + hubDist + taxFee;
+  const invalidResult = (error) => ({
+    valid: false,
+    error,
+    sourceType: input.sourceType,
+    purchaseUnitLabel,
+    unitsPerPurchasePack: Math.max(1, unitsPerPurchasePack || 1),
+    purchaseQty: Math.max(1, purchaseQty || 1),
+    totalSellableUnits: 0,
+    grossPurchaseTotal: 0,
+    purchaseDiscountAmount,
+    netPurchaseTotal: 0,
+    netModalPerUnit: 0,
+    freightCost: freightCost === -1 ? null : freightCost,
+    repackagingCost: repackagingCost === -1 ? null : repackagingCost,
+    handlingCost: handlingCost === -1 ? null : handlingCost,
+    otherDirectCost: otherDirectCost === -1 ? null : otherDirectCost,
+    knownDirectCostsTotal: 0,
+    allocatedDirectCostPerUnit: 0,
+    unitHppAmount: 0,
+    separatedNonHppCostPerUnit,
+    totalEconomicCostPerUnit: separatedNonHppCostPerUnit,
+    unknownCostFields: [],
+    hppCompletenessStatus: "BELUM_DIISI"
+  });
+  if (!Number.isFinite(purchasePricePerUnit) || purchasePricePerUnit <= 0) {
+    return invalidResult("Harga beli modal per satuan harus lebih besar dari Rp 0.");
+  }
+  if (!Number.isFinite(unitsPerPurchasePack) || unitsPerPurchasePack <= 0) {
+    return invalidResult("Konversi jumlah unit jual per satuan beli minimal 1.");
+  }
+  if (!Number.isFinite(purchaseQty) || purchaseQty <= 0) {
+    return invalidResult("Jumlah pembelian minimal 1.");
+  }
+  if (freightCost === -1 || repackagingCost === -1 || handlingCost === -1 || otherDirectCost === -1) {
+    return invalidResult("Komponen biaya tambahan tidak boleh bernilai negatif.");
+  }
+  const grossPurchaseTotal = purchasePricePerUnit * purchaseQty;
+  if (purchaseDiscountAmount >= grossPurchaseTotal) {
+    return invalidResult("Potongan/diskon pembelian tidak boleh mencapai atau melebihi total harga beli.");
+  }
+  const netPurchaseTotal = grossPurchaseTotal - purchaseDiscountAmount;
+  const totalSellableUnits = purchaseQty * unitsPerPurchasePack;
+  const unknownCostFields = [];
+  if (freightCost === null) unknownCostFields.push("Biaya kirim dari pemasok/UMKM");
+  if (repackagingCost === null) unknownCostFields.push("Biaya pengemasan ulang");
+  if (handlingCost === null) unknownCostFields.push("Biaya penanganan / QC penerimaan");
+  if (otherDirectCost === null) unknownCostFields.push("Biaya langsung lainnya");
+  const knownDirectCostsTotal = (freightCost ?? 0) + (repackagingCost ?? 0) + (handlingCost ?? 0) + (otherDirectCost ?? 0);
+  const netModalPerUnit = Math.round(netPurchaseTotal / totalSellableUnits);
+  const allocatedDirectCostPerUnit = Math.round(knownDirectCostsTotal / totalSellableUnits);
+  const unitHppAmount = Math.max(1, Math.round((netPurchaseTotal + knownDirectCostsTotal) / totalSellableUnits));
+  let hppCompletenessStatus = "PROVISIONAL";
+  if (input.requestedCompletenessStatus === "NEEDS_UPDATE") {
+    hppCompletenessStatus = "NEEDS_UPDATE";
+  } else if (input.requestedCompletenessStatus === "VERIFIED" || input.markVerified) {
+    hppCompletenessStatus = unknownCostFields.length === 0 ? "VERIFIED" : "PROVISIONAL";
+  } else if (input.sourceType === "SUPPLIER_PURCHASED" && unknownCostFields.length === 0) {
+    hppCompletenessStatus = "VERIFIED";
+  }
+  return {
+    valid: true,
+    sourceType: input.sourceType,
+    purchaseUnitLabel,
+    unitsPerPurchasePack,
+    purchaseQty,
+    totalSellableUnits,
+    grossPurchaseTotal,
+    purchaseDiscountAmount,
+    netPurchaseTotal,
+    netModalPerUnit,
+    freightCost,
+    repackagingCost,
+    handlingCost,
+    otherDirectCost,
+    knownDirectCostsTotal,
+    allocatedDirectCostPerUnit,
+    unitHppAmount,
+    separatedNonHppCostPerUnit,
+    totalEconomicCostPerUnit: unitHppAmount + separatedNonHppCostPerUnit,
+    unknownCostFields,
+    hppCompletenessStatus
+  };
+}
 function applyPriceRounding(amount, mode) {
   const safe = Math.max(0, Math.round(Number(amount || 0)));
   if (mode === "nearest_100") return Math.round(safe / 100) * 100;
@@ -6678,6 +6811,97 @@ function simulateCentralPricing(input) {
     centralNetContributionAfterAllCosts,
     financiallyViable,
     warnings
+  };
+}
+function evaluatePricingEligibility(input) {
+  const sim = simulateCentralPricing(input);
+  const targetMarginPct = Number(
+    ((input.hubMarginTargetBps ?? DEFAULT_HUB_MARGIN_TARGET_BPS) / 100).toFixed(2)
+  );
+  const minContribution = Math.round(Number(input.minCentralContributionAmount ?? 0));
+  const completeness = input.hppCompletenessStatus ?? (sim.hppUnitAmount != null && sim.hppUnitAmount > 0 ? "VERIFIED" : "BELUM_DIISI");
+  const unknownCount = input.unknownCostFields?.length ?? 0;
+  const hasHpp = sim.hppUnitAmount != null && sim.hppUnitAmount > 0 && completeness !== "BELUM_DIISI";
+  const hasBothPrices = sim.retailPriceAmount != null && sim.retailPriceAmount > 0 && sim.hubPriceAmount != null && sim.hubPriceAmount > 0;
+  const hubPositiveMargin = (sim.hubGrossMarginPct ?? 0) > 0;
+  const centralGrossPositive = (sim.centralGrossProfitAmount ?? -1) > 0;
+  const coversAffiliate = (sim.centralContributionBeforeNonHppCosts ?? -1) > 0;
+  const netContrib = sim.centralNetContributionAfterAllCosts ?? null;
+  const netContribOk = netContrib != null && netContrib >= minContribution && netContrib > 0;
+  const promoDiscount = Math.max(0, Math.round(Number(input.promoDiscountPerUnit ?? 0)));
+  const promoBurden = input.promoBorneBy ?? "company";
+  const promoHealthy = promoDiscount === 0 || netContribOk && (promoBurden === "company" ? coversAffiliate : hubPositiveMargin);
+  const checks = [
+    {
+      key: "hpp_filled",
+      question: "1. Apakah HPP atau modal beli sudah diisi?",
+      passed: hasHpp,
+      severity: hasHpp ? "ok" : "critical",
+      detail: hasHpp ? `HPP tercatat Rp ${sim.hppUnitAmount.toLocaleString("id-ID")}/unit.` : "HPP belum diisi. Produk tidak layak diterbitkan sebelum modal/HPP dicatat."
+    },
+    {
+      key: "hpp_freshness",
+      question: "2. Apakah HPP terverifikasi atau masih sementara/perlu pembaruan?",
+      passed: completeness === "VERIFIED" && unknownCount === 0,
+      severity: !hasHpp ? "critical" : completeness === "VERIFIED" && unknownCount === 0 ? "ok" : "warning",
+      detail: completeness === "VERIFIED" && unknownCount === 0 ? "HPP Terverifikasi dan komponen biaya lengkap." : completeness === "NEEDS_UPDATE" ? "HPP ditandai perlu pembaruan agar tetap akurat." : unknownCount > 0 ? `HPP Sementara: ${unknownCount} komponen biaya tambahan belum tersedia.` : "Berstatus HPP Sementara."
+    },
+    {
+      key: "hub_margin_target",
+      question: `3. Apakah Harga Pengadaan HUB memberi margin minimal ${targetMarginPct}%?`,
+      passed: hasBothPrices && sim.hubMarginMeetsTarget,
+      severity: !hasBothPrices || !hubPositiveMargin ? "critical" : sim.hubMarginMeetsTarget ? "ok" : "warning",
+      detail: sim.hubGrossMarginPct != null ? sim.hubMarginMeetsTarget ? `Margin HUB ${sim.hubGrossMarginPct}% (Rp ${(sim.hubGrossMarginAmount ?? 0).toLocaleString("id-ID")}) memenuhi target.` : `Margin HUB ${sim.hubGrossMarginPct}% di bawah target ${targetMarginPct}%.` : "Harga Jual Resmi atau Harga HUB belum lengkap."
+    },
+    {
+      key: "commission_coverage",
+      question: "4. Apakah laba perusahaan menutup Komisi Affiliate 5% (anggaran pusat)?",
+      passed: hasHpp && hasBothPrices && centralGrossPositive && coversAffiliate,
+      severity: hasHpp && hasBothPrices && centralGrossPositive && coversAffiliate ? "ok" : "critical",
+      detail: sim.centralGrossProfitAmount != null && sim.affiliateCommissionAmount != null ? coversAffiliate ? `Laba Kotor Pusat Rp ${sim.centralGrossProfitAmount.toLocaleString("id-ID")} menutup komisi Rp ${sim.affiliateCommissionAmount.toLocaleString("id-ID")}.` : `Laba Kotor Pusat Rp ${sim.centralGrossProfitAmount.toLocaleString("id-ID")} tidak cukup menutup komisi Rp ${sim.affiliateCommissionAmount.toLocaleString("id-ID")}.` : "Memerlukan HPP, Harga HUB, dan Harga Jual Resmi."
+    },
+    {
+      key: "promo_sustainability",
+      question: "5. Apakah harga tetap layak saat promo atau diskon diterapkan?",
+      passed: promoHealthy,
+      severity: promoHealthy ? "ok" : "critical",
+      detail: promoDiscount === 0 ? "Simulasi tanpa diskon tambahan \u2014 margin reguler aman." : promoHealthy ? `Diskon Rp ${promoDiscount.toLocaleString("id-ID")} tetap menghasilkan kontribusi positif.` : `Diskon Rp ${promoDiscount.toLocaleString("id-ID")} membuat margin/kontribusi turun di bawah batas layak.`
+    },
+    {
+      key: "promo_burden",
+      question: "6. Siapa penanggung biaya diskon (Perusahaan Pusat vs DGOINKS HUB)?",
+      passed: promoDiscount === 0 || promoHealthy,
+      severity: promoDiscount === 0 ? "ok" : promoHealthy ? "ok" : "warning",
+      detail: promoDiscount === 0 ? "Tidak ada beban promo aktif pada simulasi ini." : promoBurden === "company" ? `Ditanggung Perusahaan Pusat (mengurangi kontribusi pusat Rp ${promoDiscount.toLocaleString("id-ID")}).` : `Ditanggung DGOINKS HUB (margin bersih HUB tersisa ${sim.hubGrossMarginPct ?? 0}%).`
+    },
+    {
+      key: "net_central_contribution",
+      question: "7. Apakah Kontribusi Bersih Perusahaan tetap positif?",
+      passed: netContribOk,
+      severity: netContribOk ? "ok" : "critical",
+      detail: netContrib != null ? netContribOk ? `Kontribusi bersih Rp ${netContrib.toLocaleString("id-ID")}/unit positif dan sehat.` : `Kontribusi bersih Rp ${netContrib.toLocaleString("id-ID")}/unit belum positif (di bawah batas minimum Rp ${minContribution.toLocaleString("id-ID")}).` : "Belum dapat dihitung karena data HPP/harga belum lengkap."
+    }
+  ];
+  let status = "LAYAK";
+  if (!hasHpp || !hasBothPrices || !hubPositiveMargin || !centralGrossPositive || !coversAffiliate || !netContribOk) {
+    status = "TIDAK_LAYAK";
+  } else if (completeness === "PROVISIONAL" || completeness === "NEEDS_UPDATE" || unknownCount > 0 || !sim.hubMarginMeetsTarget) {
+    status = "PERLU_TINJAUAN";
+  }
+  const summaryLabel = status === "LAYAK" ? `Harga Layak! Margin HUB: ${sim.hubGrossMarginPct ?? 0}%` : status === "PERLU_TINJAUAN" ? completeness === "PROVISIONAL" ? "Perlu Tinjauan (HPP Sementara)" : `Perlu Tinjauan (Margin HUB ${sim.hubGrossMarginPct ?? 0}%)` : "Tidak Layak Diterbitkan";
+  return {
+    status,
+    summaryLabel,
+    canPublishDirectly: status !== "TIDAK_LAYAK",
+    hppCompletenessStatus: completeness,
+    hubMarginAmount: sim.hubGrossMarginAmount,
+    hubMarginPct: sim.hubGrossMarginPct,
+    contributionBeforeCommission: sim.centralGrossProfitAmount,
+    affiliateCommissionAmount: sim.affiliateCommissionAmount,
+    contributionAfterCommission: sim.centralContributionBeforeNonHppCosts,
+    netContributionAfterAllCosts: sim.centralNetContributionAfterAllCosts,
+    checks,
+    simulation: sim
   };
 }
 function isPriceRowCurrentlyEffective(row, atIso) {
@@ -6928,12 +7152,23 @@ function evaluatePromotionForOrderLines(params) {
 function canTransitionPriceProposal(from, to) {
   return (PROPOSAL_TRANSITIONS[from] ?? []).includes(to);
 }
-var DEFAULT_HUB_MARGIN_TARGET_BPS, DEFAULT_AFFILIATE_COMMISSION_BPS, ROUNDING_MODES, DEFAULT_CENTRAL_PRICING_POLICY, PROPOSAL_TRANSITIONS;
+var DEFAULT_HUB_MARGIN_TARGET_BPS, DEFAULT_AFFILIATE_COMMISSION_BPS, ROUNDING_MODES, PRODUCT_SOURCE_TYPES, HPP_COMPLETENESS_STATUSES, DEFAULT_CENTRAL_PRICING_POLICY, PROPOSAL_TRANSITIONS;
 var init_centralPricing = __esm({
   "src/shared/centralPricing.ts"() {
     DEFAULT_HUB_MARGIN_TARGET_BPS = 2e3;
     DEFAULT_AFFILIATE_COMMISSION_BPS = 500;
     ROUNDING_MODES = ["none", "nearest_100", "nearest_500", "nearest_1000"];
+    PRODUCT_SOURCE_TYPES = [
+      "SELF_PRODUCED",
+      "SUPPLIER_PURCHASED",
+      "UMKM_LOCAL"
+    ];
+    HPP_COMPLETENESS_STATUSES = [
+      "BELUM_DIISI",
+      "PROVISIONAL",
+      "VERIFIED",
+      "NEEDS_UPDATE"
+    ];
     DEFAULT_CENTRAL_PRICING_POLICY = {
       defaultHubMarginTargetBps: DEFAULT_HUB_MARGIN_TARGET_BPS,
       defaultAffiliateCommissionBps: DEFAULT_AFFILIATE_COMMISSION_BPS,
@@ -7040,11 +7275,35 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
         )
       );
       const hppProfileId = crypto4.randomUUID();
+      const sourceType = String(parsedNew.sourceType ?? "SELF_PRODUCED");
+      const hppCompletenessStatus = String(parsedNew.hppCompletenessStatus ?? "VERIFIED");
+      const nullableInt = (val) => {
+        if (val === null || val === void 0 || val === "") return null;
+        const n = Math.round(Number(val));
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
       await tx.insert(productHppProfiles).values({
         id: hppProfileId,
         productId: prop.productId,
         variantId,
         variantKey,
+        sourceType,
+        hppCompletenessStatus,
+        supplierId: parsedNew.supplierId ? String(parsedNew.supplierId) : null,
+        supplierOrUmkmName: parsedNew.supplierOrUmkmName ? String(parsedNew.supplierOrUmkmName) : null,
+        purchaseUnitLabel: parsedNew.purchaseUnitLabel ? String(parsedNew.purchaseUnitLabel) : null,
+        unitsPerPurchasePack: Math.max(1, Math.floor(Number(parsedNew.unitsPerPurchasePack ?? 1))),
+        purchasePricePerUnit: parsedNew.purchasePricePerUnit != null ? Math.round(Number(parsedNew.purchasePricePerUnit)) : 0,
+        purchaseQty: Math.max(1, Math.floor(Number(parsedNew.purchaseQty ?? 1))),
+        purchaseDiscountAmount: Math.max(0, Math.round(Number(parsedNew.purchaseDiscountAmount ?? 0))),
+        freightCost: nullableInt(parsedNew.freightCost),
+        repackagingCost: nullableInt(parsedNew.repackagingCost),
+        handlingCost: nullableInt(parsedNew.handlingCost),
+        otherDirectCost: nullableInt(parsedNew.otherDirectCost),
+        purchaseDate: parsedNew.purchaseDate ? String(parsedNew.purchaseDate) : null,
+        proofUrl: parsedNew.proofUrl ? String(parsedNew.proofUrl) : null,
+        agreementNotes: parsedNew.agreementNotes ? String(parsedNew.agreementNotes) : null,
+        unknownCostFieldsJson: Array.isArray(parsedNew.unknownCostFields) ? JSON.stringify(parsedNew.unknownCostFields) : null,
         rawMaterialMainCost: Number(parsedNew.rawMaterialMainCost ?? 0),
         rawMaterialAuxCost: Number(parsedNew.rawMaterialAuxCost ?? 0),
         packagingPrimaryCost: Number(parsedNew.packagingPrimaryCost ?? 0),
@@ -7071,12 +7330,21 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
         approvedAt: prop.approvedAt ?? nowIso
       });
       if (!variantId) {
-        await tx.update(products).set({
+        const prodUpdate = {
           verifiedHppAmount: prop.proposedAmount,
+          sourceType,
+          hppCompletenessStatus,
           marginReviewedByUserId: prop.approvedByUserId ?? prop.financeReviewedByUserId,
           marginReviewedAt: nowIso,
           updatedAt: nowIso
-        }).where(eq(products.id, prop.productId));
+        };
+        if (parsedNew.supplierId !== void 0) {
+          prodUpdate.supplierId = parsedNew.supplierId ? String(parsedNew.supplierId) : null;
+        }
+        if (parsedNew.supplierOrUmkmName !== void 0) {
+          prodUpdate.supplierOrUmkmName = parsedNew.supplierOrUmkmName ? String(parsedNew.supplierOrUmkmName) : null;
+        }
+        await tx.update(products).set(prodUpdate).where(eq(products.id, prop.productId));
       }
     } else if (prop.productId && prop.targetPriceType && prop.targetPriceType !== "hpp") {
       const priceType = prop.targetPriceType;
@@ -7154,6 +7422,80 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
       actorRole: "super_admin"
     });
   });
+  if (prop.productId && !variantId) {
+    try {
+      const [prodRows, hppRows, priceRows, policy] = await Promise.all([
+        db.select().from(products).where(eq(products.id, prop.productId)).limit(1),
+        db.select().from(productHppProfiles).where(
+          and(
+            eq(productHppProfiles.productId, prop.productId),
+            eq(productHppProfiles.variantKey, "__BASE__"),
+            eq(productHppProfiles.status, "active")
+          )
+        ).limit(1),
+        db.select().from(productPrices).where(
+          and(
+            eq(productPrices.productId, prop.productId),
+            eq(productPrices.variantKey, "__BASE__"),
+            eq(productPrices.isActive, true)
+          )
+        ),
+        getCentralPricingPolicy(db)
+      ]);
+      const prod = prodRows[0];
+      if (prod) {
+        const activeHpp = hppRows[0] ?? null;
+        const retailRow = priceRows.find((r) => r.priceType === "retail");
+        const hubRow = priceRows.find((r) => r.priceType === "hub");
+        let unknownFields = [];
+        if (activeHpp?.unknownCostFieldsJson) {
+          try {
+            unknownFields = JSON.parse(activeHpp.unknownCostFieldsJson);
+          } catch {
+            unknownFields = [];
+          }
+        }
+        const hppAmount = activeHpp?.unitHppAmount ?? prod.verifiedHppAmount ?? null;
+        const elig = evaluatePricingEligibility({
+          hppUnitAmount: hppAmount,
+          hppCompletenessStatus: hppAmount && hppAmount > 0 ? activeHpp?.hppCompletenessStatus ?? prod.hppCompletenessStatus ?? "VERIFIED" : "BELUM_DIISI",
+          sourceType: activeHpp?.sourceType ?? prod.sourceType ?? "SELF_PRODUCED",
+          unknownCostFields: unknownFields,
+          retailPriceAmount: retailRow?.amount ?? prod.priceAmount ?? null,
+          hubPriceAmount: hubRow?.amount ?? null,
+          companyOpsCostPerUnit: activeHpp?.companyOpsCostPerUnit ?? 0,
+          hubDistributionCostPerUnit: activeHpp?.hubDistributionCostPerUnit ?? 0,
+          taxAndTransactionFeePerUnit: activeHpp?.taxAndTransactionFeePerUnit ?? 0,
+          hubMarginTargetBps: policy.defaultHubMarginTargetBps,
+          affiliateCommissionBps: prod.commissionRateBps ?? policy.defaultAffiliateCommissionBps,
+          roundingMode: policy.roundingMode,
+          minCentralContributionAmount: policy.minCentralContributionAmount,
+          affiliateCalculationRule: policy.promoAffiliateCalculationRule
+        });
+        const effectiveRetailForComm = retailRow?.amount ?? prod.priceAmount ?? null;
+        let nextCommEligibilityStatus = prod.commissionEligibilityStatus ?? "not_configured";
+        let nextAffiliateEligible = Boolean(prod.affiliateEligible);
+        if (nextAffiliateEligible && hppAmount && effectiveRetailForComm) {
+          const affRes = validateProductAffiliateEligibility({
+            priceAmount: effectiveRetailForComm,
+            verifiedHppAmount: hppAmount,
+            affiliateEligible: true,
+            commissionRateBps: prod.commissionRateBps,
+            defaultRateBps: policy.defaultAffiliateCommissionBps
+          });
+          nextAffiliateEligible = affRes.valid;
+          nextCommEligibilityStatus = affRes.eligibilityStatus;
+        }
+        await db.update(products).set({
+          pricingEligibilityStatus: elig.status,
+          affiliateEligible: nextAffiliateEligible,
+          commissionEligibilityStatus: nextCommEligibilityStatus,
+          updatedAt: nowIso
+        }).where(eq(products.id, prod.id));
+      }
+    } catch {
+    }
+  }
 }
 async function loadActivePricingContext(db, productIds, atIso = (/* @__PURE__ */ new Date()).toISOString()) {
   await activateDuePriceSchedules(db, atIso);
@@ -7297,6 +7639,7 @@ var init_centralPricingHelpers = __esm({
   "src/server/centralPricingHelpers.ts"() {
     init_schema();
     init_centralPricing();
+    init_commissionWallet();
   }
 });
 
@@ -12528,7 +12871,63 @@ function getSigningSecret() {
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
-  return "dgoinks-pt-aink-jaya-sejahtera-affiliate-hmac-v1";
+  if (process.env.NODE_ENV === "test" || process.env.npm_lifecycle_event?.includes("test")) {
+    return "dgoinks-test-only-ephemeral-affiliate-key";
+  }
+  return EPHEMERAL_RUNTIME_FALLBACK_SECRET;
+}
+function sanitizeSafeRelativeRedirectPath(rawPath, fallback = "/#products") {
+  const safeFallback = fallback.startsWith("/") && !fallback.startsWith("//") ? fallback : "/#products";
+  if (!rawPath || typeof rawPath !== "string") return safeFallback;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return safeFallback;
+  }
+  if (/[\r\n\0]/.test(trimmed) || /^\/[^#?]*:/i.test(trimmed)) {
+    return safeFallback;
+  }
+  return trimmed;
+}
+function normalizePhoneForIdentity(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let digits = raw.replace(/[^0-9]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) {
+    digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith("8")) {
+    digits = `62${digits}`;
+  }
+  return digits.length >= 8 ? digits : "";
+}
+function normalizeEmailForIdentity(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  const cleaned = raw.trim().toLowerCase();
+  return cleaned.includes("@") ? cleaned : "";
+}
+function isSelfReferralByIdentity(params) {
+  if (params.buyerUserId && params.buyerUserId === params.affiliateUserId) {
+    return {
+      isSelf: true,
+      reason: "Pembelian sendiri (self-referral akun) tidak memenuhi syarat komisi Affiliate."
+    };
+  }
+  const affEmail = normalizeEmailForIdentity(params.affiliateEmail);
+  const buyerEmail = normalizeEmailForIdentity(params.buyerEmail);
+  if (affEmail && buyerEmail && affEmail === buyerEmail) {
+    return {
+      isSelf: true,
+      reason: "Pembelian sendiri (email pembeli sama dengan Affiliate) tidak memenuhi syarat komisi."
+    };
+  }
+  const affPhone = normalizePhoneForIdentity(params.affiliatePhone);
+  const buyerPhone = normalizePhoneForIdentity(params.buyerPhone);
+  if (affPhone && buyerPhone && affPhone === buyerPhone) {
+    return {
+      isSelf: true,
+      reason: "Pembelian sendiri (nomor WhatsApp/HP pembeli sama dengan Affiliate) tidak memenuhi syarat komisi."
+    };
+  }
+  return { isSelf: false };
 }
 function signAffiliateContextPayload(payload) {
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -12669,7 +13068,7 @@ async function saveAffiliateAttributionSettings(db, input, actorUserId) {
   });
   return merged;
 }
-var AFFILIATE_SIGNED_COOKIE_NAME, AFFILIATE_LEGACY_COOKIE_NAME, AFFILIATE_ATTRIBUTION_SETTING_KEY, DEFAULT_ATTRIBUTION_SETTINGS;
+var AFFILIATE_SIGNED_COOKIE_NAME, AFFILIATE_LEGACY_COOKIE_NAME, AFFILIATE_ATTRIBUTION_SETTING_KEY, DEFAULT_ATTRIBUTION_SETTINGS, EPHEMERAL_RUNTIME_FALLBACK_SECRET;
 var init_affiliateAttributionHelpers = __esm({
   "src/server/affiliateAttributionHelpers.ts"() {
     init_schema();
@@ -12684,6 +13083,97 @@ var init_affiliateAttributionHelpers = __esm({
       expiredReferralHandling: "ignore",
       autoApproveOnDelivery: true
     };
+    EPHEMERAL_RUNTIME_FALLBACK_SECRET = crypto13.randomBytes(32).toString("hex");
+  }
+});
+
+// src/shared/historicalCommissionReconciliation.ts
+function evaluateHistoricalOrderForCommissionAudit(input) {
+  if (input.orderChannel === "registration_fee") {
+    return { kind: "not_applicable" };
+  }
+  if (input.paymentStatus !== "paid") {
+    return { kind: "not_applicable" };
+  }
+  if (input.orderStatus === "cancelled" || input.orderStatus === "returned") {
+    return { kind: "not_applicable" };
+  }
+  if (!input.affiliate || String(input.affiliate.activationStatus ?? "").toUpperCase() !== "ACTIVE") {
+    return { kind: "not_applicable" };
+  }
+  const transactionDate = input.paidAt || input.createdAt;
+  const productNames = input.items.map((it) => `${it.productName} x${it.quantity}`).join(", ") || "-";
+  const effectiveDiscount = input.promoAffiliateCalculationRule === "before_promo_retail" ? 0 : Math.max(0, Number(input.orderDiscountAmount || 0));
+  const calc = computeNetEligibleAffiliateCommission({
+    items: input.items,
+    orderDiscountAmount: effectiveDiscount,
+    orderShippingAmount: input.orderShippingAmount,
+    orderTaxAmount: input.orderTaxAmount,
+    orderServiceFeeAmount: input.orderServiceFeeAmount,
+    orderTransactionFeeAmount: input.orderTransactionFeeAmount,
+    defaultRateBps: input.defaultRateBps ?? OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS
+  });
+  if (!calc.eligible || calc.commissionAmount <= 0) {
+    const hasNotConfigured = input.items.some(
+      (it) => it.commissionEligibilityStatus === "not_configured" && !it.affiliateEligible
+    );
+    return {
+      kind: "ineligible_products",
+      skipped: {
+        orderId: input.orderId,
+        orderNumber: input.orderNumber,
+        transactionDate,
+        customerType: input.customerType,
+        fulfillmentHub: input.fulfillmentHub,
+        affiliateCode: input.affiliate.affiliateCode,
+        affiliateName: input.affiliate.affiliateName,
+        reason: hasNotConfigured ? 'Produk pada pesanan berstatus "not_configured" (kelayakan komisi produk belum diaktifkan).' : "Tidak ada produk eligible atau nilai penjualan bersih produk eligible Rp 0.",
+        productNames,
+        orderTotalAmount: Math.max(0, Number(input.orderTotalAmount || 0))
+      }
+    };
+  }
+  const alreadyRecorded = Math.max(0, Math.round(Number(input.existingActiveRecordedCommissionAmount || 0)));
+  const delta = Math.max(0, calc.commissionAmount - alreadyRecorded);
+  if (delta <= 0) {
+    return { kind: "already_recorded" };
+  }
+  const eligibleProductsSummary = calc.lineBreakdowns.filter((b) => b.eligible).map((b) => `${b.productName} x${b.quantity}`).join(", ") || productNames;
+  const ratePct = (calc.effectiveRateBps / 100).toFixed(2).replace(/\.00$/, "");
+  const isCompletedOrDelivered = input.orderStatus === "completed" || input.orderStatus === "delivered";
+  const targetCommissionStatus = isCompletedOrDelivered && (input.autoApproveOnDelivery ?? true) ? "credited" : "pending_review";
+  return {
+    kind: "missing_commission",
+    row: {
+      orderId: input.orderId,
+      orderNumber: input.orderNumber,
+      transactionDate,
+      customerType: input.customerType,
+      fulfillmentHub: input.fulfillmentHub,
+      affiliateCode: input.affiliate.affiliateCode,
+      affiliateName: input.affiliate.affiliateName,
+      eligibleProductsSummary,
+      netEligibleBaseAmount: calc.eligibleBaseAmount,
+      commissionRateBps: calc.effectiveRateBps,
+      commissionRateLabel: `${ratePct}%`,
+      expectedCommissionAmount: calc.commissionAmount,
+      alreadyRecordedAmount: alreadyRecorded,
+      deltaCommissionAmount: delta,
+      targetCommissionStatus,
+      orderStatus: input.orderStatus,
+      orderChannel: input.orderChannel,
+      affiliateUserId: input.affiliate.userId,
+      affiliatePartnerId: input.affiliate.partnerId,
+      affiliateProfileId: input.affiliate.profileId,
+      referralRelationshipId: input.affiliate.referralRelationshipId,
+      excludedAmount: calc.excludedAmount,
+      lineBreakdowns: calc.lineBreakdowns
+    }
+  };
+}
+var init_historicalCommissionReconciliation = __esm({
+  "src/shared/historicalCommissionReconciliation.ts"() {
+    init_commissionWallet();
   }
 });
 
@@ -13103,26 +13593,69 @@ async function evaluateAndRecordOrderCommissions(db, orderId, actorUserId) {
       affiliateLinkId: flags.affiliateLinkId ?? existing.affiliateLinkId
     });
   };
+  const buyerIdentityRow = order.buyerUserId ? (await db.select({
+    id: users.id,
+    email: users.email,
+    phoneWhatsapp: users.phoneWhatsapp,
+    referredByMemberId: users.referredByMemberId
+  }).from(users).where(eq9(users.id, order.buyerUserId)).limit(1))[0] ?? null : null;
+  const buyerEmailForGuard = buyerIdentityRow?.email ?? order.guestEmail ?? null;
+  const buyerPhoneForGuard = buyerIdentityRow?.phoneWhatsapp ?? order.guestPhone ?? null;
   let hasOrderLinkReferral = false;
   if (order.affiliateUserId && order.affiliateUserId !== order.buyerUserId) {
-    const [affRows, affPartnerRows] = await Promise.all([
+    const [affRows, affPartnerRows, affOwnerRows] = await Promise.all([
       db.select().from(affiliateProfiles).where(eq9(affiliateProfiles.userId, order.affiliateUserId)).limit(1),
-      db.select().from(partnerProfiles).where(eq9(partnerProfiles.userId, order.affiliateUserId)).limit(1)
+      db.select().from(partnerProfiles).where(eq9(partnerProfiles.userId, order.affiliateUserId)).limit(1),
+      db.select({
+        id: users.id,
+        fullName: users.fullName,
+        email: users.email,
+        phoneWhatsapp: users.phoneWhatsapp
+      }).from(users).where(eq9(users.id, order.affiliateUserId)).limit(1)
     ]);
-    if (String(affRows[0]?.activationStatus ?? "").toUpperCase() === "ACTIVE" && affPartnerRows[0]) {
-      hasOrderLinkReferral = true;
-      candidates.set(affPartnerRows[0].id, {
-        partnerId: affPartnerRows[0].id,
-        partnerUserId: affPartnerRows[0].userId,
-        partnerTier: "reseller",
-        partnerVerificationStatus: "approved",
-        hasDirectReferralLink: true,
-        referralRelationshipId: null,
-        isPartnerFulfillment: false,
-        isPartnerOwnOrder: false,
-        affiliateCode: order.affiliateCode ?? affRows[0].affiliateCode,
-        affiliateLinkId: order.affiliateLinkId ?? null
-      });
+    const selfCheck = isSelfReferralByIdentity({
+      affiliateUserId: order.affiliateUserId,
+      affiliateEmail: affOwnerRows[0]?.email,
+      affiliatePhone: affOwnerRows[0]?.phoneWhatsapp,
+      buyerUserId: order.buyerUserId,
+      buyerEmail: buyerEmailForGuard,
+      buyerPhone: buyerPhoneForGuard
+    });
+    if (String(affRows[0]?.activationStatus ?? "").toUpperCase() === "ACTIVE" && !selfCheck.isSelf) {
+      let partnerProfileRow = affPartnerRows[0] ?? null;
+      if (!partnerProfileRow) {
+        const createdPartnerId = crypto14.randomUUID();
+        const partnerCode = generatePartnerCode("reseller");
+        await db.insert(partnerProfiles).values({
+          id: createdPartnerId,
+          userId: order.affiliateUserId,
+          partnerCode,
+          partnerTier: "reseller",
+          businessName: affOwnerRows[0]?.fullName || `Affiliate ${affRows[0].affiliateCode}`,
+          contactPerson: affOwnerRows[0]?.fullName || "Affiliate DGOINKS",
+          phoneWhatsapp: affOwnerRows[0]?.phoneWhatsapp || "-",
+          cityProvince: "Indonesia",
+          verificationStatus: "approved",
+          approvedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        const insertedPartner = await db.select().from(partnerProfiles).where(eq9(partnerProfiles.id, createdPartnerId)).limit(1);
+        partnerProfileRow = insertedPartner[0] ?? null;
+      }
+      if (partnerProfileRow) {
+        hasOrderLinkReferral = true;
+        candidates.set(partnerProfileRow.id, {
+          partnerId: partnerProfileRow.id,
+          partnerUserId: partnerProfileRow.userId,
+          partnerTier: "reseller",
+          partnerVerificationStatus: "approved",
+          hasDirectReferralLink: true,
+          referralRelationshipId: null,
+          isPartnerFulfillment: false,
+          isPartnerOwnOrder: false,
+          affiliateCode: order.affiliateCode ?? affRows[0].affiliateCode,
+          affiliateLinkId: order.affiliateLinkId ?? null
+        });
+      }
     }
   }
   if (order.buyerUserId) {
@@ -13135,19 +13668,29 @@ async function evaluateAndRecordOrderCommissions(db, orderId, actorUserId) {
       ).limit(1);
       let referrerUserId = refRows[0]?.referrerUserId ?? null;
       const referralRelId = refRows[0]?.id ?? null;
-      if (!referrerUserId) {
-        const buyerRows = await db.select({ referredByMemberId: users.referredByMemberId }).from(users).where(eq9(users.id, order.buyerUserId)).limit(1);
-        if (buyerRows[0]?.referredByMemberId) {
-          const uRefRows = await db.select({ id: users.id }).from(users).where(eq9(users.memberId, buyerRows[0].referredByMemberId)).limit(1);
-          referrerUserId = uRefRows[0]?.id ?? null;
-        }
+      if (!referrerUserId && buyerIdentityRow?.referredByMemberId) {
+        const uRefRows = await db.select({ id: users.id }).from(users).where(eq9(users.memberId, buyerIdentityRow.referredByMemberId)).limit(1);
+        referrerUserId = uRefRows[0]?.id ?? null;
       }
       if (referrerUserId && referrerUserId !== order.buyerUserId) {
-        const [refPartnerRows, refAffRows] = await Promise.all([
+        const [refPartnerRows, refAffRows, refOwnerRows] = await Promise.all([
           db.select().from(partnerProfiles).where(eq9(partnerProfiles.userId, referrerUserId)).limit(1),
-          db.select({ affiliateCode: affiliateProfiles.affiliateCode }).from(affiliateProfiles).where(eq9(affiliateProfiles.userId, referrerUserId)).limit(1)
+          db.select({
+            affiliateCode: affiliateProfiles.affiliateCode,
+            activationStatus: affiliateProfiles.activationStatus
+          }).from(affiliateProfiles).where(eq9(affiliateProfiles.userId, referrerUserId)).limit(1),
+          db.select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp }).from(users).where(eq9(users.id, referrerUserId)).limit(1)
         ]);
-        if (refPartnerRows[0]) {
+        const refSelfCheck = isSelfReferralByIdentity({
+          affiliateUserId: referrerUserId,
+          affiliateEmail: refOwnerRows[0]?.email,
+          affiliatePhone: refOwnerRows[0]?.phoneWhatsapp,
+          buyerUserId: order.buyerUserId,
+          buyerEmail: buyerEmailForGuard,
+          buyerPhone: buyerPhoneForGuard
+        });
+        const affActiveOrNotAffiliate = refAffRows.length === 0 || String(refAffRows[0].activationStatus ?? "").toUpperCase() === "ACTIVE";
+        if (refPartnerRows[0] && affActiveOrNotAffiliate && !refSelfCheck.isSelf) {
           await upsertCandidate(refPartnerRows[0], {
             hasDirectReferralLink: true,
             referralRelationshipId: referralRelId,
@@ -13376,6 +13919,9 @@ async function evaluateAndRecordOrderCommissions(db, orderId, actorUserId) {
       });
     }
   }
+  if (order.orderStatus === "completed" || order.orderStatus === "delivered") {
+    await autoApproveCommissionOnOrderDelivered(db, order.id, actorUserId).catch(() => void 0);
+  }
   return { createdCount };
 }
 async function cancelOrReverseOrderCommissions(db, orderId, actorUserId, reason) {
@@ -13404,6 +13950,12 @@ async function cancelOrReverseOrderCommissions(db, orderId, actorUserId, reason)
         const walletRows = await tx.select().from(partnerWallets).where(eq9(partnerWallets.partnerId, comm.partnerId)).limit(1);
         if (walletRows[0]) {
           await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+        }
+        if (comm.partnerTier === "reseller") {
+          await tx.update(affiliateProfiles).set({
+            totalCommissionEarned: sql4`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${comm.commissionAmount})`,
+            updatedAt: nowIso
+          }).where(eq9(affiliateProfiles.userId, comm.partnerUserId));
         }
       });
       cancelledCount += 1;
@@ -13470,6 +14022,12 @@ async function cancelOrReverseOrderCommissions(db, orderId, actorUserId, reason)
           reason
         });
         await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+        if (comm.partnerTier === "reseller") {
+          await tx.update(affiliateProfiles).set({
+            totalCommissionEarned: sql4`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${comm.commissionAmount})`,
+            updatedAt: nowIso
+          }).where(eq9(affiliateProfiles.userId, comm.partnerUserId));
+        }
       });
       reversedCount += 1;
       await writeFinancialAuditLog(db, {
@@ -16314,6 +16872,547 @@ function registerPrompt6FinanceRoutes(app) {
       return res.status(result.statusCode).json(result.body);
     }
   );
+  app.get(
+    "/api/enterprise/finance/affiliate-reconciliation/preview",
+    async (req, res) => {
+      const config = getTursoConfigStatus();
+      const db = getDb();
+      if (!config.configured || !db) {
+        return res.status(503).json({ ok: false, message: config.message });
+      }
+      try {
+        const user = await resolveSessionUser(req);
+        if (!user) {
+          return res.status(401).json({ ok: false, message: "Autentikasi diperlukan." });
+        }
+        const { roleCodes, isSuperAdmin, grants } = await resolveUserGrants(db, user);
+        const canView = isSuperAdmin || evaluatePermissionFromGrants(roleCodes, grants, "commissions", "view") || evaluatePermissionFromGrants(roleCodes, grants, "finance", "view") || evaluatePermissionFromGrants(roleCodes, grants, "reconciliation", "view");
+        if (!canView) {
+          return res.status(403).json({
+            ok: false,
+            message: "Izin RBAC tidak mencukupi untuk melihat pratinjau rekonsiliasi komisi."
+          });
+        }
+        const preview = await buildHistoricalCommissionAuditPreview(db);
+        return res.json({
+          ok: true,
+          dryRun: true,
+          canApprovePosting: isSuperAdmin,
+          ...preview
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menjalankan simulasi dry-run rekonsiliasi komisi historis."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/enterprise/finance/affiliate-reconciliation/approve",
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const config = getTursoConfigStatus();
+      const db = getDb();
+      if (!config.configured || !db) {
+        return res.status(503).json({ ok: false, message: config.message });
+      }
+      try {
+        const user = await resolveSessionUser(req);
+        if (!user) {
+          return res.status(401).json({ ok: false, message: "Autentikasi diperlukan." });
+        }
+        const { isSuperAdmin } = await resolveUserGrants(db, user);
+        if (!isSuperAdmin) {
+          return res.status(403).json({
+            ok: false,
+            message: "Hanya Super Admin PT AINK JAYA SEJAHTERA yang berwenang menyetujui dan memposting komisi historis."
+          });
+        }
+        const confirmApproval = req.body?.confirmApproval === true;
+        const auditReason = String(req.body?.auditReason ?? "").trim();
+        const approveAllEligible = req.body?.approveAllEligible === true;
+        const orderIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds.map((v) => String(v ?? "").trim()).filter(Boolean) : [];
+        if (!confirmApproval) {
+          return res.status(400).json({
+            ok: false,
+            message: "Konfirmasi persetujuan eksplisit (confirmApproval=true) wajib dicentang sebelum posting saldo komisi historis."
+          });
+        }
+        if (auditReason.length < 5) {
+          return res.status(400).json({
+            ok: false,
+            message: "Alasan audit persetujuan minimal 5 karakter wajib diisi."
+          });
+        }
+        if (!approveAllEligible && orderIds.length === 0) {
+          return res.status(400).json({
+            ok: false,
+            message: "Pilih minimal satu pesanan yang terlewat atau aktifkan mode approveAllEligible."
+          });
+        }
+        const result = await approveHistoricalCommissionReconciliation(db, {
+          actorUserId: user.id,
+          actorRole: user.roleCode,
+          orderIds,
+          approveAllEligible,
+          auditReason
+        });
+        return res.json(result);
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyetujui dan memposting rekonsiliasi komisi historis."
+        });
+      }
+    }
+  );
+}
+async function buildHistoricalCommissionAuditPreview(db) {
+  const paidPayments = await db.select().from(payments).where(eq9(payments.paymentStatus, "paid"));
+  if (paidPayments.length === 0) {
+    return {
+      items: [],
+      skippedAttributedOrders: [],
+      summary: {
+        totalPaidOrdersScanned: 0,
+        eligibleMissingOrdersCount: 0,
+        skippedAttributedCount: 0,
+        totalNetEligibleBaseAmount: 0,
+        totalExpectedCommissionAmount: 0,
+        totalAlreadyRecordedAmount: 0,
+        totalDeltaCommissionAmount: 0,
+        byTargetStatus: { credited: 0, pending_review: 0 }
+      }
+    };
+  }
+  const paidPaymentByOrderId = /* @__PURE__ */ new Map();
+  for (const pay of paidPayments) {
+    if (!paidPaymentByOrderId.has(pay.orderId)) {
+      paidPaymentByOrderId.set(pay.orderId, pay);
+    }
+  }
+  const paidOrderIds = Array.from(paidPaymentByOrderId.keys());
+  const [
+    allOrders,
+    allOrderItems,
+    allAffiliates,
+    allPartners,
+    allUsers,
+    allReferrals,
+    allCommissions,
+    defaultAffiliateRateBps,
+    attrPolicy,
+    centralPricingPolicy
+  ] = await Promise.all([
+    db.select().from(orders).where(inArray7(orders.id, paidOrderIds)).orderBy(desc6(orders.createdAt)),
+    db.select({
+      orderId: orderItems.orderId,
+      productId: orderItems.productId,
+      productName: orderItems.productNameSnapshot,
+      quantity: orderItems.quantity,
+      lineTotalAmount: orderItems.lineTotalAmount,
+      affiliateEligibleSnapshot: orderItems.affiliateEligibleSnapshot,
+      commissionRateBpsSnapshot: orderItems.commissionRateBpsSnapshot,
+      prodAffiliateEligible: products.affiliateEligible,
+      prodCommissionEligibilityStatus: products.commissionEligibilityStatus,
+      prodCommissionRateBps: products.commissionRateBps
+    }).from(orderItems).leftJoin(products, eq9(orderItems.productId, products.id)).where(inArray7(orderItems.orderId, paidOrderIds)),
+    db.select().from(affiliateProfiles),
+    db.select().from(partnerProfiles),
+    db.select({
+      id: users.id,
+      fullName: users.fullName,
+      email: users.email,
+      phoneWhatsapp: users.phoneWhatsapp,
+      memberId: users.memberId,
+      referredByMemberId: users.referredByMemberId
+    }).from(users),
+    db.select().from(referralRelationships).where(eq9(referralRelationships.status, "active")),
+    db.select().from(commissionRecords).where(inArray7(commissionRecords.sourceOrderId, paidOrderIds)),
+    getDefaultAffiliateRateSetting(db),
+    getAffiliateAttributionSettings(db),
+    getCentralPricingPolicy(db)
+  ]);
+  const affiliateByUserId = new Map(allAffiliates.map((a) => [a.userId, a]));
+  const partnerById = new Map(allPartners.map((p) => [p.id, p]));
+  const partnerByUserId = new Map(allPartners.map((p) => [p.userId, p]));
+  const userById = new Map(allUsers.map((u) => [u.id, u]));
+  const userByMemberId = new Map(
+    allUsers.filter((u) => u.memberId).map((u) => [String(u.memberId), u])
+  );
+  const referralByReferredUserId = new Map(
+    allReferrals.map((r) => [r.referredUserId, r])
+  );
+  const itemsByOrderId = /* @__PURE__ */ new Map();
+  for (const it of allOrderItems) {
+    const arr = itemsByOrderId.get(it.orderId) ?? [];
+    arr.push(it);
+    itemsByOrderId.set(it.orderId, arr);
+  }
+  const commissionsByOrderId = /* @__PURE__ */ new Map();
+  for (const comm of allCommissions) {
+    if (!comm.sourceOrderId) continue;
+    const arr = commissionsByOrderId.get(comm.sourceOrderId) ?? [];
+    arr.push(comm);
+    commissionsByOrderId.set(comm.sourceOrderId, arr);
+  }
+  const rows = [];
+  const skippedAttributedOrders = [];
+  for (const order of allOrders) {
+    const paidPayment = paidPaymentByOrderId.get(order.id);
+    if (!paidPayment) continue;
+    const buyerUser = order.buyerUserId ? userById.get(order.buyerUserId) ?? null : null;
+    const buyerEmail = buyerUser?.email ?? order.guestEmail ?? null;
+    const buyerPhone = buyerUser?.phoneWhatsapp ?? order.guestPhone ?? null;
+    let resolvedAffiliate = null;
+    let resolvedReferralRelId = null;
+    if (order.affiliateUserId && order.affiliateUserId !== order.buyerUserId) {
+      const aff = affiliateByUserId.get(order.affiliateUserId) ?? null;
+      const affOwner2 = userById.get(order.affiliateUserId) ?? null;
+      const selfCheck = isSelfReferralByIdentity({
+        affiliateUserId: order.affiliateUserId,
+        affiliateEmail: affOwner2?.email,
+        affiliatePhone: affOwner2?.phoneWhatsapp,
+        buyerUserId: order.buyerUserId,
+        buyerEmail,
+        buyerPhone
+      });
+      if (aff && String(aff.activationStatus ?? "").toUpperCase() === "ACTIVE" && !selfCheck.isSelf) {
+        resolvedAffiliate = aff;
+      }
+    } else if (order.buyerUserId && !order.affiliateUserId && attrPolicy.repeatPurchaseRule !== "link_only") {
+      const rel = referralByReferredUserId.get(order.buyerUserId) ?? null;
+      let referrerUserId = rel?.referrerUserId ?? null;
+      if (!referrerUserId && buyerUser?.referredByMemberId) {
+        referrerUserId = userByMemberId.get(buyerUser.referredByMemberId)?.id ?? null;
+      }
+      if (referrerUserId && referrerUserId !== order.buyerUserId) {
+        const aff = affiliateByUserId.get(referrerUserId) ?? null;
+        const affOwner2 = userById.get(referrerUserId) ?? null;
+        const selfCheck = isSelfReferralByIdentity({
+          affiliateUserId: referrerUserId,
+          affiliateEmail: affOwner2?.email,
+          affiliatePhone: affOwner2?.phoneWhatsapp,
+          buyerUserId: order.buyerUserId,
+          buyerEmail,
+          buyerPhone
+        });
+        if (aff && String(aff.activationStatus ?? "").toUpperCase() === "ACTIVE" && !selfCheck.isSelf) {
+          resolvedAffiliate = aff;
+          resolvedReferralRelId = rel?.id ?? null;
+        }
+      }
+    }
+    if (!resolvedAffiliate) {
+      continue;
+    }
+    const affOwner = userById.get(resolvedAffiliate.userId) ?? null;
+    const affPartner = partnerByUserId.get(resolvedAffiliate.userId) ?? null;
+    const hubPartner = order.fulfillmentPartnerId ? partnerById.get(order.fulfillmentPartnerId) ?? null : null;
+    const fulfillmentHub = hubPartner ? `${hubPartner.businessName} (${hubPartner.partnerCode})` : order.fulfillmentLocationLabel ? order.fulfillmentLocationLabel : order.orderChannel === "hub_pos" ? "POS DGOINKS HUB" : "Pusat PT AINK JAYA SEJAHTERA";
+    const customerType = order.customerType === "guest" || !order.buyerUserId ? "guest" : "member";
+    const orderComms = commissionsByOrderId.get(order.id) ?? [];
+    const existingActiveRecorded = orderComms.filter(
+      (c) => c.partnerUserId === resolvedAffiliate.userId && !["cancelled", "rejected", "reversed"].includes(c.status)
+    ).reduce((sum, c) => sum + Math.max(0, Number(c.commissionAmount || 0)), 0);
+    const orderItemRows = itemsByOrderId.get(order.id) ?? [];
+    const evaluation = evaluateHistoricalOrderForCommissionAudit({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      paidAt: paidPayment.paidAt ?? order.createdAt,
+      orderStatus: order.orderStatus,
+      orderChannel: order.orderChannel,
+      paymentStatus: paidPayment.paymentStatus,
+      customerType,
+      fulfillmentHub,
+      orderDiscountAmount: Number(order.discountAmount || 0),
+      orderShippingAmount: Number(order.shippingCostAmount || 0),
+      orderTaxAmount: Number(order.taxAmount || 0),
+      orderServiceFeeAmount: Number(order.serviceFeeAmount || 0),
+      orderTransactionFeeAmount: Number(order.transactionFeeAmount || 0),
+      orderTotalAmount: Number(order.totalAmount || 0),
+      promoAffiliateCalculationRule: centralPricingPolicy.promoAffiliateCalculationRule,
+      affiliate: {
+        userId: resolvedAffiliate.userId,
+        partnerId: affPartner?.id ?? null,
+        profileId: resolvedAffiliate.id,
+        affiliateCode: order.affiliateCode || resolvedAffiliate.affiliateCode,
+        affiliateName: affOwner?.fullName || resolvedAffiliate.affiliateCode,
+        activationStatus: resolvedAffiliate.activationStatus,
+        referralRelationshipId: resolvedReferralRelId
+      },
+      items: orderItemRows.map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        quantity: Number(it.quantity || 0),
+        lineTotalAmount: Number(it.lineTotalAmount || 0),
+        affiliateEligible: it.affiliateEligibleSnapshot != null ? Boolean(it.affiliateEligibleSnapshot) : Boolean(it.prodAffiliateEligible),
+        commissionEligibilityStatus: it.affiliateEligibleSnapshot != null ? it.affiliateEligibleSnapshot ? "eligible" : "ineligible" : String(it.prodCommissionEligibilityStatus ?? "not_configured"),
+        productCommissionRateBps: it.commissionRateBpsSnapshot ?? it.prodCommissionRateBps ?? null
+      })),
+      existingActiveRecordedCommissionAmount: existingActiveRecorded,
+      defaultRateBps: defaultAffiliateRateBps,
+      autoApproveOnDelivery: attrPolicy.autoApproveOnDelivery
+    });
+    if (evaluation.kind === "missing_commission") {
+      rows.push(evaluation.row);
+    } else if (evaluation.kind === "ineligible_products") {
+      skippedAttributedOrders.push(evaluation.skipped);
+    }
+  }
+  return {
+    items: rows,
+    skippedAttributedOrders,
+    summary: {
+      totalPaidOrdersScanned: allOrders.length,
+      eligibleMissingOrdersCount: rows.length,
+      skippedAttributedCount: skippedAttributedOrders.length,
+      totalNetEligibleBaseAmount: rows.reduce((s, r) => s + r.netEligibleBaseAmount, 0),
+      totalExpectedCommissionAmount: rows.reduce((s, r) => s + r.expectedCommissionAmount, 0),
+      totalAlreadyRecordedAmount: rows.reduce((s, r) => s + r.alreadyRecordedAmount, 0),
+      totalDeltaCommissionAmount: rows.reduce((s, r) => s + r.deltaCommissionAmount, 0),
+      byTargetStatus: {
+        credited: rows.filter((r) => r.targetCommissionStatus === "credited").length,
+        pending_review: rows.filter((r) => r.targetCommissionStatus === "pending_review").length
+      }
+    }
+  };
+}
+async function approveHistoricalCommissionReconciliation(db, params) {
+  const preview = await buildHistoricalCommissionAuditPreview(db);
+  const selectedIdsSet = new Set(params.orderIds);
+  const targetRows = params.approveAllEligible ? preview.items : preview.items.filter((row) => selectedIdsSet.has(row.orderId));
+  if (targetRows.length === 0) {
+    return {
+      ok: true,
+      postedCount: 0,
+      skippedCount: 0,
+      totalPostedAmount: 0,
+      postedOrderIds: [],
+      message: "Tidak ada komisi historis yang perlu diposting (sudah terekonsiliasi atau tidak memenuhi syarat)."
+    };
+  }
+  const activePolicies = await db.select().from(commissionPolicies).where(and7(eq9(commissionPolicies.policyStatus, "active"), eq9(commissionPolicies.mlmProhibited, true)));
+  const officialPolicy = activePolicies.find((p) => p.code === "OFFICIAL_AFFILIATE_5PCT") ?? activePolicies.find(
+    (p) => (p.applicablePartnerTier === "all" || p.applicablePartnerTier === "reseller") && p.calculationBasis === "net_eligible_product_sales"
+  );
+  if (!officialPolicy) {
+    throw new Error("Kebijakan komisi affiliate resmi belum aktif.");
+  }
+  const policyVersions = await db.select({ id: commissionPolicyVersions.id }).from(commissionPolicyVersions).where(
+    and7(
+      eq9(commissionPolicyVersions.policyId, officialPolicy.id),
+      eq9(commissionPolicyVersions.versionNumber, officialPolicy.activeVersion)
+    )
+  ).limit(1);
+  const policyVersionId = policyVersions[0]?.id ?? null;
+  const targetOrderIds = targetRows.map((r) => r.orderId);
+  const [orderRows, paidPaymentRows, affOwnerRows] = await Promise.all([
+    db.select().from(orders).where(inArray7(orders.id, targetOrderIds)),
+    db.select().from(payments).where(and7(inArray7(payments.orderId, targetOrderIds), eq9(payments.paymentStatus, "paid"))),
+    db.select({ id: users.id, fullName: users.fullName, phoneWhatsapp: users.phoneWhatsapp }).from(users).where(
+      inArray7(
+        users.id,
+        Array.from(new Set(targetRows.map((r) => r.affiliateUserId)))
+      )
+    )
+  ]);
+  const orderById = new Map(orderRows.map((o) => [o.id, o]));
+  const paidPaymentByOrderId = /* @__PURE__ */ new Map();
+  for (const p of paidPaymentRows) {
+    if (!paidPaymentByOrderId.has(p.orderId)) paidPaymentByOrderId.set(p.orderId, p);
+  }
+  const ownerById = new Map(affOwnerRows.map((u) => [u.id, u]));
+  let postedCount = 0;
+  let skippedCount = 0;
+  let totalPostedAmount = 0;
+  const postedOrderIds = [];
+  for (const row of targetRows) {
+    const order = orderById.get(row.orderId);
+    const paidPayment = paidPaymentByOrderId.get(row.orderId);
+    if (!order || !paidPayment || row.deltaCommissionAmount <= 0) {
+      skippedCount += 1;
+      continue;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const commId = crypto14.randomUUID();
+    const commNumber = generateFinanceCode("COM");
+    let insertedThisRow = false;
+    let resolvedPartnerId = row.affiliatePartnerId;
+    await db.transaction(async (tx) => {
+      if (!resolvedPartnerId) {
+        const existingPartner = await tx.select().from(partnerProfiles).where(eq9(partnerProfiles.userId, row.affiliateUserId)).limit(1);
+        if (existingPartner[0]) {
+          resolvedPartnerId = existingPartner[0].id;
+        } else {
+          const createdPartnerId = crypto14.randomUUID();
+          const owner = ownerById.get(row.affiliateUserId);
+          await tx.insert(partnerProfiles).values({
+            id: createdPartnerId,
+            userId: row.affiliateUserId,
+            partnerCode: generatePartnerCode("reseller"),
+            partnerTier: "reseller",
+            businessName: owner?.fullName || `Affiliate ${row.affiliateCode}`,
+            contactPerson: owner?.fullName || row.affiliateName,
+            phoneWhatsapp: owner?.phoneWhatsapp || "-",
+            cityProvince: "Indonesia",
+            verificationStatus: "approved",
+            approvedAt: nowIso
+          });
+          resolvedPartnerId = createdPartnerId;
+        }
+      }
+      const idempotencyKey = row.alreadyRecordedAmount === 0 ? `${row.orderId}:${resolvedPartnerId}:${officialPolicy.id}` : `HIST_DELTA:${row.orderId}:${resolvedPartnerId}:${officialPolicy.id}`;
+      const dupCheck = await tx.select({ id: commissionRecords.id }).from(commissionRecords).where(eq9(commissionRecords.idempotencyKey, idempotencyKey)).limit(1);
+      if (dupCheck.length > 0) {
+        return;
+      }
+      const wallet = await ensureWalletExistsInTx(
+        tx,
+        resolvedPartnerId,
+        row.affiliateUserId,
+        order.currency
+      );
+      let creditedLedgerId = null;
+      await tx.insert(commissionRecords).values({
+        id: commId,
+        commissionNumber: commNumber,
+        partnerId: resolvedPartnerId,
+        partnerUserId: row.affiliateUserId,
+        partnerTier: "reseller",
+        sourceOrderId: order.id,
+        sourceOrderNumber: order.orderNumber,
+        sourcePaymentId: paidPayment.id,
+        policyId: officialPolicy.id,
+        policyVersionId,
+        referralRelationshipId: row.referralRelationshipId,
+        commissionType: "percentage",
+        calculationBasis: "net_eligible_product_sales",
+        eligibleBaseAmount: row.netEligibleBaseAmount,
+        excludedAmount: row.excludedAmount,
+        rateBpsApplied: row.commissionRateBps,
+        fixedAmountApplied: null,
+        commissionAmount: row.deltaCommissionAmount,
+        currency: order.currency,
+        breakdownJson: JSON.stringify(row.lineBreakdowns),
+        idempotencyKey,
+        status: row.targetCommissionStatus,
+        calculatedAt: nowIso,
+        reviewedByUserId: row.targetCommissionStatus === "credited" ? params.actorUserId : null,
+        reviewedAt: row.targetCommissionStatus === "credited" ? nowIso : null,
+        approvedByUserId: row.targetCommissionStatus === "credited" ? params.actorUserId : null,
+        approvedAt: row.targetCommissionStatus === "credited" ? nowIso : null,
+        creditedLedgerId: null,
+        decisionNotes: `Rekonsiliasi Komisi Historis (Super Admin): ${params.auditReason}`,
+        affiliateCode: row.affiliateCode,
+        affiliateLinkId: order.affiliateLinkId ?? null,
+        affiliateClickId: order.affiliateClickId ?? null,
+        affiliateAttributionSource: order.affiliateAttributionSource ?? (row.referralRelationshipId ? "member_referral" : "historical_reconciliation"),
+        customerType: row.customerType,
+        refundedAmount: 0
+      });
+      await tx.insert(commissionStatusHistory).values({
+        id: crypto14.randomUUID(),
+        commissionId: commId,
+        fromStatus: null,
+        toStatus: row.targetCommissionStatus,
+        actorUserId: params.actorUserId,
+        reason: `Rekonsiliasi komisi historis disetujui Super Admin: ${params.auditReason}`
+      });
+      if (row.targetCommissionStatus === "credited") {
+        const ledgerId = crypto14.randomUUID();
+        const ledgerKey = `COMM_CR:${commId}`;
+        await tx.insert(walletLedger).values({
+          id: ledgerId,
+          walletId: wallet.id,
+          partnerId: resolvedPartnerId,
+          entryNumber: generateFinanceCode("LDG"),
+          transactionType: "COMMISSION_CREDIT",
+          direction: "credit",
+          amount: row.deltaCommissionAmount,
+          balanceBeforeAvailable: wallet.availableBalance,
+          balanceAfterAvailable: wallet.availableBalance + row.deltaCommissionAmount,
+          balanceBeforeReserved: wallet.reservedBalance,
+          balanceAfterReserved: wallet.reservedBalance,
+          referenceType: "commission",
+          referenceId: commId,
+          idempotencyKey: ledgerKey,
+          description: `Rekonsiliasi komisi historis ${commNumber} (${order.orderNumber})`,
+          createdByUserId: params.actorUserId,
+          approvedByUserId: params.actorUserId
+        });
+        creditedLedgerId = ledgerId;
+        await tx.update(commissionRecords).set({ creditedLedgerId }).where(eq9(commissionRecords.id, commId));
+      }
+      await recalculateAndSyncWalletInTx(tx, wallet.id, resolvedPartnerId, nowIso);
+      await tx.update(affiliateProfiles).set({
+        totalCommissionEarned: sql4`${affiliateProfiles.totalCommissionEarned} + ${row.deltaCommissionAmount}`,
+        updatedAt: nowIso
+      }).where(eq9(affiliateProfiles.userId, row.affiliateUserId));
+      insertedThisRow = true;
+    });
+    if (!insertedThisRow) {
+      skippedCount += 1;
+      continue;
+    }
+    postedCount += 1;
+    totalPostedAmount += row.deltaCommissionAmount;
+    postedOrderIds.push(row.orderId);
+    await writeFinancialAuditLog(db, {
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole ?? null,
+      eventType: "commission",
+      action: "historical_commission_reconciled",
+      targetTable: "commission_records",
+      targetId: commId,
+      amount: row.deltaCommissionAmount,
+      currency: order.currency,
+      details: {
+        commissionNumber: commNumber,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        affiliateCode: row.affiliateCode,
+        targetStatus: row.targetCommissionStatus,
+        auditReason: params.auditReason
+      }
+    });
+    await createAndQueueBusinessNotification(db, {
+      recipientUserId: row.affiliateUserId,
+      category: "commission",
+      messageGroup: "transactional",
+      notificationType: "commission_reconciled",
+      title: `Rekonsiliasi Komisi Historis ${commNumber}`,
+      message: `Komisi historis sebesar Rp ${row.deltaCommissionAmount.toLocaleString("id-ID")} dari pesanan ${order.orderNumber} telah dipulihkan${row.targetCommissionStatus === "credited" ? " dan dikreditkan ke saldo Approved dompet Anda" : " ke antrean peninjauan"}.`,
+      relatedEntityType: "commission_records",
+      relatedRecordId: commId,
+      priority: "normal",
+      idempotencyKey: `hist_comm:${commId}`
+    }).catch(() => void 0);
+  }
+  await writeAuditLog(
+    db,
+    params.actorUserId,
+    "historical_affiliate_commission_reconciliation",
+    "commission_records",
+    postedOrderIds[0] ?? "batch",
+    {
+      postedCount,
+      skippedCount,
+      totalPostedAmount,
+      postedOrderIds,
+      auditReason: params.auditReason
+    }
+  );
+  return {
+    ok: true,
+    postedCount,
+    skippedCount,
+    totalPostedAmount,
+    postedOrderIds,
+    message: postedCount > 0 ? `Berhasil memposting ${postedCount} komisi historis senilai total Rp ${totalPostedAmount.toLocaleString("id-ID")}.` : "Tidak ada komisi baru yang diposting (seluruh item telah tercatat sebelumnya)."
+  };
 }
 async function processAffiliatePayoutDecision(db, params) {
   const { payoutId, actorUserId, actorRole, decision, paymentReference, notes } = params;
@@ -16497,7 +17596,9 @@ var init_prompt6FinanceRoutes = __esm({
     init_centralPricingHelpers();
     init_stage2Routes();
     init_enterpriseAdminRoutes();
+    init_auth();
     init_affiliateAttributionHelpers();
+    init_historicalCommissionReconciliation();
   }
 });
 
@@ -18969,6 +20070,30 @@ function registerUnifiedPartnershipRoutes(app) {
       return null;
     }
     const sessionUser = await resolveSessionUser(req).catch(() => null);
+    if (sessionUser) {
+      const [affOwner] = await db.select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp }).from(users).where(eq11(users.id, profile.userId)).limit(1);
+      const selfCheck = isSelfReferralByIdentity({
+        affiliateUserId: profile.userId,
+        affiliateEmail: affOwner?.email,
+        affiliatePhone: affOwner?.phoneWhatsapp,
+        buyerUserId: sessionUser.id,
+        buyerEmail: sessionUser.email,
+        buyerPhone: sessionUser.phoneWhatsapp
+      });
+      if (selfCheck.isSelf) {
+        return {
+          affiliateCode: profile.affiliateCode,
+          linkCode: link.linkCode,
+          linkId: link.id,
+          clickId: null,
+          productId: link.productId,
+          targetPath: sanitizeSafeRelativeRedirectPath(link.targetPath, "/#products"),
+          attributed: false,
+          selfReferralBlocked: true,
+          reason: selfCheck.reason
+        };
+      }
+    }
     const ipRaw = (typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",")[0] : req.socket.remoteAddress) || "unknown";
     const ua = String(req.headers["user-agent"] ?? "").slice(0, 180);
     const referer = String(req.headers.referer ?? "").slice(0, 240) || null;
@@ -19046,9 +20171,8 @@ function registerUnifiedPartnershipRoutes(app) {
     try {
       const tracked = await recordAffiliateClick(db, code, req, res);
       if (!tracked) return res.redirect("/#products");
-      return res.redirect(
-        tracked.targetPath || `/#products?ref=${encodeURIComponent(tracked.linkCode || tracked.affiliateCode)}`
-      );
+      const fallbackPath = `/#products?ref=${encodeURIComponent(tracked.linkCode || tracked.affiliateCode)}`;
+      return res.redirect(sanitizeSafeRelativeRedirectPath(tracked.targetPath, fallbackPath));
     } catch {
       return res.redirect("/#products");
     }
@@ -19063,7 +20187,11 @@ function registerUnifiedPartnershipRoutes(app) {
       if (!tracked) {
         return res.status(404).json({ ok: false, message: "Active affiliate link not found." });
       }
-      return res.json({ ok: true, ...tracked });
+      return res.json({
+        ok: true,
+        attributed: tracked.selfReferralBlocked ? false : true,
+        ...tracked
+      });
     } catch (err) {
       return res.status(500).json({
         ok: false,
@@ -19366,7 +20494,7 @@ function registerUnifiedPartnershipRoutes(app) {
             paidCommissionBalance: totalPaidOut,
             guestOrdersCount,
             memberOrdersCount,
-            totalCommissionEarned: Math.max(profile.totalCommissionEarned, totalCommissionEarned),
+            totalCommissionEarned,
             totalPaidOut,
             committedPayouts
           },
@@ -23912,7 +25040,7 @@ async function bootstrapTursoDatabase(options) {
     await client.execute("SELECT 1");
     await client.execute("PRAGMA foreign_keys = ON");
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
-    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:pwa_webpush_v1`).digest("hex").slice(0, 20);
+    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:product_sources_umkm_v1`).digest("hex").slice(0, 20);
     if (!options?.force) {
       const quickTablesRes = await client.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
@@ -24005,7 +25133,7 @@ async function bootstrapTursoDatabase(options) {
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_links`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_payout_requests`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_click_events`/i.test(s)) return 10;
-        if (/^CREATE TABLE IF NOT EXISTS `/i.test(s)) return 11;
+        if (/^CREATE TABLE IF NOT EXISTS\s+/i.test(s)) return 11;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13;
       };
@@ -28037,8 +29165,13 @@ function registerPrompt4OperationsRoutes(app) {
           actor.id,
           `Status pesanan diubah ke ${nextOrderStatus ?? nextPaymentStatus}`
         ).catch(() => void 0);
-      } else if (nextPaymentStatus === "paid") {
-        await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => void 0);
+      } else {
+        if (nextPaymentStatus === "paid" || nextOrderStatus === "completed" || String(nextOrderStatus) === "delivered") {
+          await evaluateAndRecordOrderCommissions(db, orderId, actor.id).catch(() => void 0);
+        }
+        if (nextOrderStatus === "completed" || String(nextOrderStatus) === "delivered") {
+          await autoApproveCommissionOnOrderDelivered(db, orderId, actor.id).catch(() => void 0);
+        }
       }
       if (order.buyerUserId) {
         if (nextPaymentStatus === "paid") {
@@ -28876,6 +30009,7 @@ function registerStage3Routes(app) {
     }));
     const deliveryMode = String(req.body?.deliveryMode ?? "delivery");
     const shippingAddressId = req.body?.shippingAddressId && String(req.body.shippingAddressId).trim() ? String(req.body.shippingAddressId).trim() : null;
+    const topLevelGuestEmail = typeof req.body?.guestEmail === "string" && req.body.guestEmail.trim() ? req.body.guestEmail.trim() : void 0;
     const guestShippingRaw = req.body?.guestShipping ?? null;
     const guestShipping = guestShippingRaw && typeof guestShippingRaw === "object" ? {
       recipientName: String(guestShippingRaw.recipientName ?? "").trim(),
@@ -28885,7 +30019,7 @@ function registerStage3Routes(app) {
       city: String(guestShippingRaw.city ?? "").trim(),
       province: String(guestShippingRaw.province ?? "").trim(),
       postalCode: String(guestShippingRaw.postalCode ?? "").trim() || null,
-      email: String(guestShippingRaw.email ?? "").trim() || void 0
+      email: String(guestShippingRaw.email ?? topLevelGuestEmail ?? "").trim() || void 0
     } : null;
     const paymentMethod = String(req.body?.paymentMethod ?? "bank_transfer");
     const fulfillmentPartnerId = req.body?.fulfillmentPartnerId && String(req.body.fulfillmentPartnerId).trim() ? String(req.body.fulfillmentPartnerId).trim() : null;
@@ -29226,12 +30360,21 @@ function registerStage3Routes(app) {
           matchedAffProfile = affRows[0] ?? null;
         }
         if (matchedAffProfile) {
+          const [affOwner] = await db.select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp }).from(users).where(eq16(users.id, matchedAffProfile.userId)).limit(1);
           const attrCheck = validateAffiliateAttribution({
             affiliateUserId: matchedAffProfile.userId,
             affiliateActivationStatus: String(matchedAffProfile.activationStatus ?? "").toUpperCase(),
             buyerUserId: user?.id ?? null
           });
-          if (attrCheck.eligible) {
+          const identitySelfCheck = isSelfReferralByIdentity({
+            affiliateUserId: matchedAffProfile.userId,
+            affiliateEmail: affOwner?.email,
+            affiliatePhone: affOwner?.phoneWhatsapp,
+            buyerUserId: user?.id ?? null,
+            buyerEmail: user?.email ?? guestShipping?.email ?? null,
+            buyerPhone: user?.phoneWhatsapp ?? guestShipping?.phoneWhatsapp ?? null
+          });
+          if (attrCheck.eligible && !identitySelfCheck.isSelf) {
             resolvedAffiliateCode = matchedAffProfile.affiliateCode;
             resolvedAffiliateUserId = matchedAffProfile.userId;
             resolvedAffiliateProfileId = matchedAffProfile.id;
@@ -30348,8 +31491,13 @@ function registerStage3Routes(app) {
           user.id,
           `Status fulfillment diperbarui ke ${nextOrderStatus ?? nextPaymentStatus}`
         ).catch(() => void 0);
-      } else if (nextPaymentStatus === "paid") {
-        await evaluateAndRecordOrderCommissions(db, orderId, user.id).catch(() => void 0);
+      } else {
+        if (nextPaymentStatus === "paid" || nextOrderStatus === "completed" || String(nextOrderStatus) === "delivered") {
+          await evaluateAndRecordOrderCommissions(db, orderId, user.id).catch(() => void 0);
+        }
+        if (nextOrderStatus === "completed" || String(nextOrderStatus) === "delivered") {
+          await autoApproveCommissionOnOrderDelivered(db, orderId, user.id).catch(() => void 0);
+        }
       }
       if (order.buyerUserId) {
         if (nextPaymentStatus === "paid") {
@@ -40130,6 +41278,7 @@ init_unifiedPartnership();
 init_hubHybridPaymentHelpers();
 init_centralPricing();
 init_centralPricingHelpers();
+init_affiliateAttributionHelpers();
 async function ensureHubProfileRecord(db, partner, userId) {
   const existing = await db.select().from(hubProfiles).where(eq22(hubProfiles.partnerProfileId, partner.id)).limit(1);
   if (existing.length > 0) return existing[0];
@@ -43168,6 +44317,7 @@ function registerDgoinksHubRoutes(app) {
         let buyerPartnerId = null;
         let resolvedBuyerName = buyerNameInput || "Pelanggan Walk-In";
         let resolvedBuyerPhone = buyerPhone;
+        let resolvedBuyerEmail = req.body?.buyerEmail ? String(req.body.buyerEmail).trim() || null : null;
         let resolvedBuyerTier = "retail";
         let buyerResellerPartner = null;
         if (buyerType !== "guest_customer") {
@@ -43184,6 +44334,7 @@ function registerDgoinksHubRoutes(app) {
           buyerUserId = uRows[0].id;
           resolvedBuyerName = uRows[0].fullName;
           resolvedBuyerPhone = resolvedBuyerPhone || uRows[0].phoneWhatsapp || null;
+          resolvedBuyerEmail = resolvedBuyerEmail || uRows[0].email || null;
           const pRows = await db.select().from(partnerProfiles).where(
             and19(
               eq22(partnerProfiles.userId, uRows[0].id),
@@ -43240,6 +44391,21 @@ function registerDgoinksHubRoutes(app) {
             return res.status(400).json({
               ok: false,
               message: affCheck.reason ?? "Kode affiliate tidak memenuhi syarat komisi."
+            });
+          }
+          const [affOwner] = await db.select({ email: users.email, phoneWhatsapp: users.phoneWhatsapp }).from(users).where(eq22(users.id, matchedAff.userId)).limit(1);
+          const posSelfCheck = isSelfReferralByIdentity({
+            affiliateUserId: matchedAff.userId,
+            affiliateEmail: affOwner?.email,
+            affiliatePhone: affOwner?.phoneWhatsapp,
+            buyerUserId,
+            buyerEmail: resolvedBuyerEmail,
+            buyerPhone: resolvedBuyerPhone
+          });
+          if (posSelfCheck.isSelf) {
+            return res.status(400).json({
+              ok: false,
+              message: posSelfCheck.reason ?? "Self-referral tidak diizinkan."
             });
           }
           resolvedPosAffiliateCode = matchedAff.affiliateCode;
@@ -43680,6 +44846,9 @@ function registerDgoinksHubRoutes(app) {
             createdCount: 0
           }));
           commissionCreatedCount = commEval.createdCount;
+          if (fulfillmentKind !== "shipping_order") {
+            await autoApproveCommissionOnOrderDelivered(db, orderId, ctx.userId).catch(() => void 0);
+          }
         }
         await checkAndNotifyHubLowStock(db, {
           warehouseId: ctx.hubWarehouseId,
@@ -46824,7 +47993,8 @@ function registerCentralPricingRoutes(app) {
         imgRows,
         balRows,
         whRows,
-        stockFallbackRows
+        stockFallbackRows,
+        supplierRows
       ] = await Promise.all([
         db.select().from(productCategories).orderBy(asc13(productCategories.sortOrder), asc13(productCategories.name)),
         db.select().from(products).orderBy(desc22(products.createdAt), asc13(products.name)),
@@ -46841,11 +48011,13 @@ function registerCentralPricingRoutes(app) {
         db.select().from(productImages).orderBy(desc22(productImages.isPrimary), asc13(productImages.sortOrder)),
         db.select().from(inventoryBalances),
         db.select().from(warehouses).orderBy(asc13(warehouses.warehouseType), asc13(warehouses.name)),
-        db.select().from(inventoryStocks)
+        db.select().from(inventoryStocks),
+        db.select().from(suppliers).orderBy(asc13(suppliers.name))
       ]);
       const catMap = new Map(cats.map((c) => [c.id, c]));
       const userMap = new Map(userRows.map((u) => [u.id, u]));
       const whMap = new Map(whRows.map((w) => [w.id, w]));
+      const supplierMap = new Map(supplierRows.map((s) => [s.id, s]));
       const allCandidates = [
         ...schedPrices.map((s) => ({
           id: s.id,
@@ -46879,6 +48051,21 @@ function registerCentralPricingRoutes(app) {
           (h) => h.productId === p.id && h.variantKey === "__BASE__" && h.status === "active"
         );
         const hppUnitAmount = activeHpp?.unitHppAmount ?? p.verifiedHppAmount ?? null;
+        const sourceType = p.sourceType ?? activeHpp?.sourceType ?? "SELF_PRODUCED";
+        const supplierRecord = p.supplierId ? supplierMap.get(p.supplierId) ?? null : null;
+        const supplierOrUmkmName = p.supplierOrUmkmName ?? activeHpp?.supplierOrUmkmName ?? supplierRecord?.name ?? null;
+        let unknownCostFields = [];
+        if (activeHpp?.unknownCostFieldsJson) {
+          try {
+            const parsedUnknown = JSON.parse(activeHpp.unknownCostFieldsJson);
+            if (Array.isArray(parsedUnknown)) {
+              unknownCostFields = parsedUnknown.map((x) => String(x));
+            }
+          } catch {
+            unknownCostFields = [];
+          }
+        }
+        const hppCompletenessStatus = hppUnitAmount != null && hppUnitAmount > 0 ? activeHpp?.hppCompletenessStatus ?? p.hppCompletenessStatus ?? "VERIFIED" : "BELUM_DIISI";
         const retailPrice = resolveProductTierWithContext({
           candidates: allCandidates,
           policy,
@@ -46911,8 +48098,11 @@ function registerCentralPricingRoutes(app) {
           fallbackBasePrice: null,
           atIso: nowIso
         });
-        const simulation = simulateCentralPricing({
+        const eligibility = evaluatePricingEligibility({
           hppUnitAmount,
+          hppCompletenessStatus,
+          sourceType,
+          unknownCostFields,
           retailPriceAmount: retailPrice,
           hubPriceAmount: hubPrice,
           companyOpsCostPerUnit: activeHpp?.companyOpsCostPerUnit ?? 0,
@@ -46924,6 +48114,7 @@ function registerCentralPricingRoutes(app) {
           minCentralContributionAmount: policy.minCentralContributionAmount,
           affiliateCalculationRule: policy.promoAffiliateCalculationRule
         });
+        const simulation = eligibility.simulation;
         const prodImages = imgRows.filter((im) => im.productId === p.id);
         const primaryImage = prodImages.find((im) => im.isPrimary)?.imageUrl ?? prodImages[0]?.imageUrl ?? p.imageUrl ?? null;
         const prodBalances = balRows.filter((b) => b.productId === p.id);
@@ -46933,6 +48124,12 @@ function registerCentralPricingRoutes(app) {
         const fallbackAvail = stockFallbackRows.filter((s) => s.productId === p.id).reduce((sum, s) => sum + Number(s.quantityAvailable ?? 0), 0);
         return {
           ...p,
+          sourceType,
+          supplierId: p.supplierId ?? activeHpp?.supplierId ?? null,
+          supplierOrUmkmName,
+          hppCompletenessStatus,
+          pricingEligibilityStatus: eligibility.status,
+          unknownCostFields,
           imageUrl: primaryImage,
           isFeatured: Boolean(p.isFeatured),
           affiliateEligible: Boolean(p.affiliateEligible),
@@ -46959,13 +48156,23 @@ function registerCentralPricingRoutes(app) {
             quantityReserved: Number(b.quantityReserved ?? 0),
             reorderThreshold: Number(b.reorderThreshold ?? 10)
           })),
-          simulation
+          simulation,
+          eligibility
         };
       });
       const activeList = enrichedProducts.filter((p) => p.status === "active");
       const marginSummary = {
         totalActiveProducts: activeList.length,
         missingHppCount: activeList.filter((p) => p.hppStatus === "BELUM DIISI").length,
+        provisionalHppCount: enrichedProducts.filter(
+          (p) => p.hppCompletenessStatus === "PROVISIONAL" || p.hppCompletenessStatus === "NEEDS_UPDATE"
+        ).length,
+        selfProducedCount: enrichedProducts.filter((p) => p.sourceType === "SELF_PRODUCED").length,
+        supplierProductsCount: enrichedProducts.filter((p) => p.sourceType === "SUPPLIER_PURCHASED").length,
+        umkmProductsCount: enrichedProducts.filter((p) => p.sourceType === "UMKM_LOCAL").length,
+        layakCount: enrichedProducts.filter((p) => p.eligibility.status === "LAYAK").length,
+        perluTinjauanCount: enrichedProducts.filter((p) => p.eligibility.status === "PERLU_TINJAUAN").length,
+        tidakLayakCount: enrichedProducts.filter((p) => p.eligibility.status === "TIDAK_LAYAK").length,
         missingHubPriceCount: activeList.filter((p) => p.hubPrice == null || p.hubPrice <= 0).length,
         missingRetailPriceCount: activeList.filter((p) => p.retailPrice == null || p.retailPrice <= 0).length,
         hubMarginBelowTargetCount: activeList.filter(
@@ -46984,6 +48191,7 @@ function registerCentralPricingRoutes(app) {
         ok: true,
         policy,
         categories: cats,
+        suppliers: supplierRows.map((s) => ({ ...s, city: s.cityProvince })),
         warehouses: whRows.filter((w) => w.status === "active"),
         products: enrichedProducts,
         marginSummary,
@@ -47273,32 +48481,135 @@ function registerCentralPricingRoutes(app) {
           return res.status(404).json({ ok: false, message: "Produk yang akan diperbarui tidak ditemukan." });
         }
         const existingProd = existingRows[0] ?? null;
+        const sourceTypeRaw = String(req.body?.sourceType ?? existingProd?.sourceType ?? "SELF_PRODUCED").trim();
+        const sourceType = PRODUCT_SOURCE_TYPES.includes(sourceTypeRaw) ? sourceTypeRaw : "SELF_PRODUCED";
+        const supplierIdRaw = req.body?.supplierId !== void 0 ? String(req.body.supplierId ?? "").trim() || null : existingProd?.supplierId ?? null;
+        let supplierOrUmkmName = req.body?.supplierOrUmkmName !== void 0 ? String(req.body.supplierOrUmkmName ?? "").trim() || null : existingProd?.supplierOrUmkmName ?? null;
+        if (supplierIdRaw && !supplierOrUmkmName) {
+          const sRows = await db.select({ name: suppliers.name }).from(suppliers).where(eq24(suppliers.id, supplierIdRaw)).limit(1);
+          if (sRows[0]?.name) supplierOrUmkmName = sRows[0].name;
+        }
         const hasHppInput = Boolean(req.body?.hpp && typeof req.body.hpp === "object" && req.body.hpp.enabled);
-        let hppCalc = null;
+        let parsedUnitHpp = null;
+        let parsedTotalCost = 0;
+        let parsedBatchUnits = 1;
+        let parsedSellableUnits = 1;
+        let parsedCompleteness = existingProd?.verifiedHppAmount && existingProd.verifiedHppAmount > 0 ? existingProd.hppCompletenessStatus ?? "VERIFIED" : "BELUM_DIISI";
+        let parsedUnknownCostFields = [];
+        let hppPayloadObject = null;
+        const parseNullableCostBody = (v) => {
+          if (v === null || v === void 0 || String(v).trim() === "") return null;
+          const n = Math.round(Number(v));
+          return Number.isFinite(n) ? n : null;
+        };
         if (hasHppInput) {
           const h = req.body.hpp;
-          hppCalc = calculateProductHppFromBreakdown({
-            rawMaterialMainCost: Number(h.rawMaterialMainCost ?? 0),
-            rawMaterialAuxCost: Number(h.rawMaterialAuxCost ?? 0),
-            packagingPrimaryCost: Number(h.packagingPrimaryCost ?? 0),
-            packagingSecondaryLabelCost: Number(h.packagingSecondaryLabelCost ?? 0),
-            directLaborCost: Number(h.directLaborCost ?? 0),
-            productionUtilitiesCost: Number(h.productionUtilitiesCost ?? 0),
-            equipmentDepreciationCost: Number(h.equipmentDepreciationCost ?? 0),
-            qualityControlCost: Number(h.qualityControlCost ?? 0),
-            productionWasteCost: Number(h.productionWasteCost ?? 0),
-            otherProductionCost: Number(h.otherProductionCost ?? 0),
-            batchOutputUnits: Number(h.batchOutputUnits ?? 0),
-            sellableUnits: Number(h.sellableUnits ?? 0),
-            companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
-            hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
-            taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0)
-          });
-          if (!hppCalc.valid) {
-            return res.status(400).json({ ok: false, message: hppCalc.error ?? "Perhitungan HPP belum valid." });
+          const hSourceRaw = String(h.sourceType ?? sourceType).trim();
+          const hSourceType = PRODUCT_SOURCE_TYPES.includes(hSourceRaw) ? hSourceRaw : sourceType;
+          if (hSourceType === "SUPPLIER_PURCHASED" || hSourceType === "UMKM_LOCAL") {
+            const procCalc = calculateProcurementOrUmkmHpp({
+              sourceType: hSourceType,
+              purchasePricePerUnit: Number(h.purchasePricePerUnit ?? 0),
+              purchaseUnitLabel: String(h.purchaseUnitLabel ?? req.body?.unitLabel ?? "Unit"),
+              unitsPerPurchasePack: Number(h.unitsPerPurchasePack ?? 1),
+              purchaseQty: Number(h.purchaseQty ?? 1),
+              purchaseDiscountAmount: Number(h.purchaseDiscountAmount ?? 0),
+              freightCost: parseNullableCostBody(h.freightCost),
+              repackagingCost: parseNullableCostBody(h.repackagingCost),
+              handlingCost: parseNullableCostBody(h.handlingCost),
+              otherDirectCost: parseNullableCostBody(h.otherDirectCost),
+              companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
+              hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
+              taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0),
+              requestedCompletenessStatus: HPP_COMPLETENESS_STATUSES.includes(h.requestedCompletenessStatus) ? h.requestedCompletenessStatus : void 0
+            });
+            if (!procCalc.valid) {
+              return res.status(400).json({ ok: false, message: procCalc.error ?? "Perhitungan modal/HPP belum valid." });
+            }
+            parsedUnitHpp = procCalc.unitHppAmount;
+            parsedTotalCost = procCalc.netPurchaseTotal + procCalc.knownDirectCostsTotal;
+            parsedBatchUnits = procCalc.totalSellableUnits;
+            parsedSellableUnits = procCalc.totalSellableUnits;
+            parsedCompleteness = procCalc.hppCompletenessStatus;
+            parsedUnknownCostFields = procCalc.unknownCostFields;
+            hppPayloadObject = {
+              sourceType: hSourceType,
+              hppCompletenessStatus: procCalc.hppCompletenessStatus,
+              supplierId: supplierIdRaw,
+              supplierOrUmkmName,
+              purchaseUnitLabel: procCalc.purchaseUnitLabel,
+              unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
+              purchasePricePerUnit: Math.round(Number(h.purchasePricePerUnit ?? 0)),
+              purchaseQty: procCalc.purchaseQty,
+              purchaseDiscountAmount: procCalc.purchaseDiscountAmount,
+              freightCost: procCalc.freightCost,
+              repackagingCost: procCalc.repackagingCost,
+              handlingCost: procCalc.handlingCost,
+              otherDirectCost: procCalc.otherDirectCost,
+              purchaseDate: h.purchaseDate ? String(h.purchaseDate).trim() : null,
+              proofUrl: h.proofUrl ? String(h.proofUrl).trim() : null,
+              agreementNotes: h.agreementNotes ? String(h.agreementNotes).trim() : null,
+              unknownCostFields: procCalc.unknownCostFields,
+              rawMaterialMainCost: procCalc.netPurchaseTotal,
+              rawMaterialAuxCost: 0,
+              packagingPrimaryCost: procCalc.repackagingCost ?? 0,
+              packagingSecondaryLabelCost: 0,
+              directLaborCost: 0,
+              productionUtilitiesCost: 0,
+              equipmentDepreciationCost: 0,
+              qualityControlCost: procCalc.handlingCost ?? 0,
+              productionWasteCost: 0,
+              otherProductionCost: (procCalc.freightCost ?? 0) + (procCalc.otherDirectCost ?? 0),
+              batchOutputUnits: parsedBatchUnits,
+              sellableUnits: parsedSellableUnits,
+              totalProductionCost: parsedTotalCost,
+              unitHppAmount: parsedUnitHpp,
+              companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
+              hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
+              taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0)))
+            };
+          } else {
+            const selfCalc = calculateProductHppFromBreakdown({
+              rawMaterialMainCost: Number(h.rawMaterialMainCost ?? 0),
+              rawMaterialAuxCost: Number(h.rawMaterialAuxCost ?? 0),
+              packagingPrimaryCost: Number(h.packagingPrimaryCost ?? 0),
+              packagingSecondaryLabelCost: Number(h.packagingSecondaryLabelCost ?? 0),
+              directLaborCost: Number(h.directLaborCost ?? 0),
+              productionUtilitiesCost: Number(h.productionUtilitiesCost ?? 0),
+              equipmentDepreciationCost: Number(h.equipmentDepreciationCost ?? 0),
+              qualityControlCost: Number(h.qualityControlCost ?? 0),
+              productionWasteCost: Number(h.productionWasteCost ?? 0),
+              otherProductionCost: Number(h.otherProductionCost ?? 0),
+              batchOutputUnits: Number(h.batchOutputUnits ?? 0),
+              sellableUnits: Number(h.sellableUnits ?? 0),
+              companyOpsCostPerUnit: Number(h.companyOpsCostPerUnit ?? 0),
+              hubDistributionCostPerUnit: Number(h.hubDistributionCostPerUnit ?? 0),
+              taxAndTransactionFeePerUnit: Number(h.taxAndTransactionFeePerUnit ?? 0)
+            });
+            if (!selfCalc.valid) {
+              return res.status(400).json({ ok: false, message: selfCalc.error ?? "Perhitungan HPP belum valid." });
+            }
+            parsedUnitHpp = selfCalc.unitHppAmount;
+            parsedTotalCost = selfCalc.totalProductionCost;
+            parsedBatchUnits = selfCalc.batchOutputUnits;
+            parsedSellableUnits = selfCalc.sellableUnits;
+            parsedCompleteness = h.requestedCompletenessStatus === "PROVISIONAL" || h.requestedCompletenessStatus === "NEEDS_UPDATE" ? h.requestedCompletenessStatus : "VERIFIED";
+            hppPayloadObject = {
+              sourceType: "SELF_PRODUCED",
+              hppCompletenessStatus: parsedCompleteness,
+              unknownCostFields: [],
+              ...selfCalc.breakdown,
+              batchOutputUnits: selfCalc.batchOutputUnits,
+              sellableUnits: selfCalc.sellableUnits,
+              totalProductionCost: selfCalc.totalProductionCost,
+              unitHppAmount: selfCalc.unitHppAmount,
+              companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
+              hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
+              taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0)))
+            };
           }
         }
-        const effectiveHppAmount = mode === "publish" && hppCalc?.valid ? hppCalc.unitHppAmount : existingProd?.verifiedHppAmount ?? (hppCalc?.valid ? hppCalc.unitHppAmount : null);
+        const effectiveHppAmount = mode === "publish" && parsedUnitHpp != null ? parsedUnitHpp : existingProd?.verifiedHppAmount ?? parsedUnitHpp;
         const pricingObj = req.body?.pricing && typeof req.body.pricing === "object" ? req.body.pricing : {};
         const parseOptPrice = (val) => {
           if (val == null || String(val).trim() === "") return null;
@@ -47319,11 +48630,27 @@ function registerCentralPricingRoutes(app) {
             return res.status(400).json({ ok: false, message: `${label} harus berupa angka lebih dari Rp 0.` });
           }
         }
+        const eligibility = evaluatePricingEligibility({
+          hppUnitAmount: effectiveHppAmount,
+          hppCompletenessStatus: effectiveHppAmount && effectiveHppAmount > 0 ? parsedCompleteness : "BELUM_DIISI",
+          sourceType,
+          unknownCostFields: parsedUnknownCostFields,
+          retailPriceAmount: retailAmount,
+          hubPriceAmount: hubAmount,
+          companyOpsCostPerUnit: Number(req.body?.hpp?.companyOpsCostPerUnit ?? 0),
+          hubDistributionCostPerUnit: Number(req.body?.hpp?.hubDistributionCostPerUnit ?? 0),
+          taxAndTransactionFeePerUnit: Number(req.body?.hpp?.taxAndTransactionFeePerUnit ?? 0),
+          hubMarginTargetBps: policy.defaultHubMarginTargetBps,
+          affiliateCommissionBps: pricingObj.commissionRateBps ? Number(pricingObj.commissionRateBps) : policy.defaultAffiliateCommissionBps,
+          roundingMode: policy.roundingMode,
+          minCentralContributionAmount: policy.minCentralContributionAmount,
+          affiliateCalculationRule: policy.promoAffiliateCalculationRule
+        });
         if (mode === "publish") {
           if (!effectiveHppAmount || effectiveHppAmount <= 0) {
             return res.status(400).json({
               ok: false,
-              message: "Produk tidak dapat diterbitkan sebelum HPP produksi per unit diisi dengan lengkap."
+              message: "Produk tidak dapat diterbitkan sebelum HPP atau modal beli per unit diisi."
             });
           }
           if (!retailAmount || !hubAmount) {
@@ -47332,22 +48659,12 @@ function registerCentralPricingRoutes(app) {
               message: "Harga Jual Resmi dan Harga Pengadaan DGOINKS HUB wajib diisi sebelum diterbitkan."
             });
           }
-          const sim = simulateCentralPricing({
-            hppUnitAmount: effectiveHppAmount,
-            retailPriceAmount: retailAmount,
-            hubPriceAmount: hubAmount,
-            companyOpsCostPerUnit: Number(req.body?.hpp?.companyOpsCostPerUnit ?? 0),
-            hubDistributionCostPerUnit: Number(req.body?.hpp?.hubDistributionCostPerUnit ?? 0),
-            taxAndTransactionFeePerUnit: Number(req.body?.hpp?.taxAndTransactionFeePerUnit ?? 0),
-            hubMarginTargetBps: policy.defaultHubMarginTargetBps,
-            affiliateCommissionBps: pricingObj.commissionRateBps ? Number(pricingObj.commissionRateBps) : policy.defaultAffiliateCommissionBps,
-            roundingMode: policy.roundingMode,
-            minCentralContributionAmount: policy.minCentralContributionAmount,
-            affiliateCalculationRule: policy.promoAffiliateCalculationRule
-          });
-          const blockingWarning = sim.warnings.find((w) => w.severity === "critical");
-          if (blockingWarning) {
-            return res.status(400).json({ ok: false, message: blockingWarning.message });
+          if (eligibility.status === "TIDAK_LAYAK") {
+            const firstCritical = eligibility.checks.find((c) => c.severity === "critical");
+            return res.status(400).json({
+              ok: false,
+              message: firstCritical?.detail ?? "Struktur harga belum memenuhi syarat kelayakan perusahaan."
+            });
           }
         }
         const requestedStatus = String(req.body?.status ?? "draft").trim();
@@ -47359,15 +48676,17 @@ function registerCentralPricingRoutes(app) {
         const uniqueImages = Array.from(
           new Set([primaryImageUrl, ...rawGallery].filter((u) => Boolean(u)))
         );
-        const affiliateEligibleRequested = Boolean(pricingObj.affiliateEligible);
+        const affiliateEligibleRequested = pricingObj.affiliateEligible !== void 0 ? Boolean(pricingObj.affiliateEligible) : false;
         const commBpsRaw = pricingObj.commissionRateBps;
         const commissionRateBps = commBpsRaw != null && String(commBpsRaw).trim() !== "" ? Math.round(Number(commBpsRaw)) : null;
+        const hppForAffCheck = effectiveHppAmount ?? parsedUnitHpp;
+        const retailForAffCheck = retailAmount ?? existingProd?.priceAmount ?? null;
         let affiliateEligible = false;
         let commissionEligibilityStatus = existingProd?.commissionEligibilityStatus ?? "not_configured";
-        if (affiliateEligibleRequested && effectiveHppAmount && retailAmount) {
+        if (affiliateEligibleRequested && hppForAffCheck && retailForAffCheck) {
           const affCheck = validateProductAffiliateEligibility({
-            priceAmount: retailAmount,
-            verifiedHppAmount: effectiveHppAmount,
+            priceAmount: retailForAffCheck,
+            verifiedHppAmount: hppForAffCheck,
             affiliateEligible: true,
             commissionRateBps,
             defaultRateBps: policy.defaultAffiliateCommissionBps
@@ -47375,11 +48694,22 @@ function registerCentralPricingRoutes(app) {
           if (affCheck.valid) {
             affiliateEligible = true;
             commissionEligibilityStatus = affCheck.eligibilityStatus;
+          } else {
+            affiliateEligible = false;
+            commissionEligibilityStatus = affCheck.eligibilityStatus;
           }
+        } else if (!affiliateEligibleRequested) {
+          affiliateEligible = false;
+          commissionEligibilityStatus = "not_configured";
         }
         if (existingProd) {
           await db.update(products).set({
             categoryId: String(req.body?.categoryId ?? "").trim() || null,
+            sourceType,
+            supplierId: supplierIdRaw,
+            supplierOrUmkmName,
+            hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : existingProd.hppCompletenessStatus,
+            pricingEligibilityStatus: eligibility.status,
             slug,
             sku: cleanSku,
             barcode,
@@ -47412,6 +48742,11 @@ function registerCentralPricingRoutes(app) {
           await db.insert(products).values({
             id: productId,
             categoryId: String(req.body?.categoryId ?? "").trim() || null,
+            sourceType,
+            supplierId: supplierIdRaw,
+            supplierOrUmkmName,
+            hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : "BELUM_DIISI",
+            pricingEligibilityStatus: eligibility.status,
             slug,
             sku: cleanSku,
             barcode,
@@ -47436,8 +48771,9 @@ function registerCentralPricingRoutes(app) {
             status: finalStatus,
             priceAmount: null,
             verifiedHppAmount: null,
-            affiliateEligible: false,
-            commissionEligibilityStatus: "not_configured",
+            affiliateEligible,
+            commissionRateBps,
+            commissionEligibilityStatus,
             createdAt: nowIso,
             updatedAt: nowIso
           });
@@ -47460,20 +48796,11 @@ function registerCentralPricingRoutes(app) {
         }
         const createdProposalNumbers = [];
         const hppSubmitDirect = mode === "publish" && isSuperAdmin;
-        if (hppCalc?.valid && (mode === "publish" || mode === "submit_approval")) {
+        if (parsedUnitHpp != null && hppPayloadObject && (mode === "publish" || mode === "submit_approval")) {
           const h = req.body.hpp;
           const proposalId = crypto30.randomUUID();
           const proposalNumber = generateOperationalCode("HPP", crypto30.randomBytes(3).toString("hex"));
-          const hppPayloadJson = JSON.stringify({
-            ...hppCalc.breakdown,
-            batchOutputUnits: hppCalc.batchOutputUnits,
-            sellableUnits: hppCalc.sellableUnits,
-            totalProductionCost: hppCalc.totalProductionCost,
-            unitHppAmount: hppCalc.unitHppAmount,
-            companyOpsCostPerUnit: Math.max(0, Math.round(Number(h.companyOpsCostPerUnit ?? 0))),
-            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(h.hubDistributionCostPerUnit ?? 0))),
-            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(h.taxAndTransactionFeePerUnit ?? 0)))
-          });
+          const hppPayloadJson = JSON.stringify(hppPayloadObject);
           await db.insert(pricingChangeProposals).values({
             id: proposalId,
             proposalNumber,
@@ -47483,7 +48810,7 @@ function registerCentralPricingRoutes(app) {
             variantKey: "__BASE__",
             targetPriceType: "hpp",
             oldAmount: existingProd?.verifiedHppAmount ?? null,
-            proposedAmount: hppCalc.unitHppAmount,
+            proposedAmount: parsedUnitHpp,
             oldValueJson: existingProd?.verifiedHppAmount != null ? JSON.stringify({ unitHppAmount: existingProd.verifiedHppAmount }) : null,
             newValueJson: hppPayloadJson,
             effectiveFrom: nowIso,
@@ -47646,6 +48973,9 @@ function registerCentralPricingRoutes(app) {
           ok: true,
           id: productId,
           status: finalStatus,
+          sourceType,
+          hppCompletenessStatus: parsedCompleteness,
+          pricingEligibilityStatus: eligibility.status,
           proposalsCreated: createdProposalNumbers,
           message: mode === "publish" ? `Produk "${name}" berhasil diterbitkan dan tersinkron ke Website, POS Hub, dan Persediaan.` : mode === "submit_approval" ? `Produk "${name}" disimpan dan usulan HPP/harga (${createdProposalNumbers.length} pengajuan) dikirim ke antrean persetujuan.` : `Produk "${name}" berhasil disimpan sebagai draf.`
         });
@@ -47738,6 +49068,119 @@ function registerCentralPricingRoutes(app) {
       }
     }
   );
+  app.get("/api/admin/pricing/suppliers", canViewPricing, async (_req, res) => {
+    const db = getDb();
+    try {
+      const rows = await db.select().from(suppliers).orderBy(asc13(suppliers.name));
+      return res.json({
+        ok: true,
+        suppliers: rows.map((s) => ({ ...s, city: s.cityProvince }))
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat data pemasok & UMKM."
+      });
+    }
+  });
+  app.post(
+    "/api/admin/pricing/suppliers",
+    requireSameOriginForCookieMutation,
+    canCreatePricing,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const name = String(req.body?.name ?? "").trim();
+      const partnerKindRaw = String(req.body?.partnerKind ?? "pemasok").trim().toLowerCase();
+      const partnerKind = ["pemasok", "umkm", "produsen"].includes(partnerKindRaw) ? partnerKindRaw : "pemasok";
+      if (name.length < 2) {
+        return res.status(400).json({ ok: false, message: "Nama pemasok atau UMKM minimal 2 karakter." });
+      }
+      const code = String(req.body?.code ?? "").trim().toUpperCase() || generateOperationalCode(partnerKind === "umkm" ? "UMK" : "SUP", crypto30.randomBytes(2).toString("hex"));
+      try {
+        const id = crypto30.randomUUID();
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const cityProvince = String(req.body?.cityProvince ?? req.body?.city ?? "").trim() || "Indonesia";
+        await db.insert(suppliers).values({
+          id,
+          code,
+          name,
+          partnerKind,
+          contactPerson: String(req.body?.contactPerson ?? "").trim() || "-",
+          phone: String(req.body?.phone ?? "").trim() || "-",
+          email: String(req.body?.email ?? "").trim() || null,
+          cityProvince,
+          address: String(req.body?.address ?? "").trim() || null,
+          bankAccountInfo: String(req.body?.bankAccountInfo ?? "").trim() || null,
+          notes: String(req.body?.notes ?? "").trim() || null,
+          status: "active",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        await writeAuditLog(db, actor.id, "central_supplier_umkm_created", "suppliers", id, {
+          name,
+          code,
+          partnerKind
+        });
+        return res.status(201).json({
+          ok: true,
+          id,
+          code,
+          message: `Data ${partnerKind === "umkm" ? "Mitra UMKM" : "Pemasok"} "${name}" berhasil disimpan.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan data pemasok / UMKM."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/admin/pricing/suppliers/:id",
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const id = String(req.params.id ?? "").trim();
+      try {
+        const existing = await db.select().from(suppliers).where(eq24(suppliers.id, id)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: "Data pemasok / UMKM tidak ditemukan." });
+        }
+        const updates = { updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        if (typeof req.body?.name === "string" && req.body.name.trim().length >= 2) {
+          updates.name = req.body.name.trim();
+        }
+        if (typeof req.body?.partnerKind === "string" && ["pemasok", "umkm", "produsen"].includes(req.body.partnerKind)) {
+          updates.partnerKind = req.body.partnerKind;
+        }
+        if (req.body?.contactPerson !== void 0) {
+          updates.contactPerson = String(req.body.contactPerson ?? "").trim() || "-";
+        }
+        if (req.body?.phone !== void 0) {
+          updates.phone = String(req.body.phone ?? "").trim() || "-";
+        }
+        if (req.body?.cityProvince !== void 0 || req.body?.city !== void 0) {
+          updates.cityProvince = String(req.body?.cityProvince ?? req.body?.city ?? "").trim() || "Indonesia";
+        }
+        for (const f of ["email", "address", "bankAccountInfo", "notes", "status"]) {
+          if (req.body?.[f] !== void 0) {
+            updates[f] = String(req.body[f] ?? "").trim() || null;
+          }
+        }
+        await db.update(suppliers).set(updates).where(eq24(suppliers.id, id));
+        await writeAuditLog(db, actor.id, "central_supplier_umkm_updated", "suppliers", id, updates);
+        return res.json({ ok: true, message: "Data pemasok / UMKM berhasil diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui data pemasok / UMKM."
+        });
+      }
+    }
+  );
   app.post(
     "/api/admin/pricing/hpp",
     requireSameOriginForCookieMutation,
@@ -47751,30 +49194,10 @@ function registerCentralPricingRoutes(app) {
       const variantId = req.body?.variantId ? String(req.body.variantId).trim() : null;
       const variantKey = variantId || "__BASE__";
       const effectiveFrom = String(req.body?.effectiveFrom ?? "").trim() || (/* @__PURE__ */ new Date()).toISOString();
-      const changeReason = String(req.body?.changeReason ?? "").trim() || "Pembaruan struktur komponen HPP & biaya produk";
+      const changeReason = String(req.body?.changeReason ?? "").trim() || "Pembaruan struktur HPP / modal produk";
       const applyImmediately = Boolean(req.body?.applyImmediately) && isSuperAdmin;
       if (!productId) {
         return res.status(400).json({ ok: false, message: "Product ID wajib dipilih." });
-      }
-      const hppCalc = calculateProductHppFromBreakdown({
-        rawMaterialMainCost: Number(req.body?.rawMaterialMainCost ?? 0),
-        rawMaterialAuxCost: Number(req.body?.rawMaterialAuxCost ?? 0),
-        packagingPrimaryCost: Number(req.body?.packagingPrimaryCost ?? 0),
-        packagingSecondaryLabelCost: Number(req.body?.packagingSecondaryLabelCost ?? 0),
-        directLaborCost: Number(req.body?.directLaborCost ?? 0),
-        productionUtilitiesCost: Number(req.body?.productionUtilitiesCost ?? 0),
-        equipmentDepreciationCost: Number(req.body?.equipmentDepreciationCost ?? 0),
-        qualityControlCost: Number(req.body?.qualityControlCost ?? 0),
-        productionWasteCost: Number(req.body?.productionWasteCost ?? 0),
-        otherProductionCost: Number(req.body?.otherProductionCost ?? 0),
-        batchOutputUnits: Number(req.body?.batchOutputUnits ?? 0),
-        sellableUnits: Number(req.body?.sellableUnits ?? 0),
-        companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
-        hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
-        taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0)
-      });
-      if (!hppCalc.valid) {
-        return res.status(400).json({ ok: false, message: hppCalc.error });
       }
       try {
         const prodRows = await db.select().from(products).where(eq24(products.id, productId)).limit(1);
@@ -47782,25 +49205,123 @@ function registerCentralPricingRoutes(app) {
           return res.status(404).json({ ok: false, message: "Produk tidak ditemukan." });
         }
         const prod = prodRows[0];
+        const sourceTypeRaw = String(req.body?.sourceType ?? prod.sourceType ?? "SELF_PRODUCED").trim();
+        const sourceType = PRODUCT_SOURCE_TYPES.includes(sourceTypeRaw) ? sourceTypeRaw : "SELF_PRODUCED";
+        const parseNullable = (v) => {
+          if (v === null || v === void 0 || String(v).trim() === "") return null;
+          const n = Math.round(Number(v));
+          return Number.isFinite(n) ? n : null;
+        };
+        let unitHppAmount = 0;
+        let totalCost = 0;
+        let payloadObj = {};
+        let hppCompletenessStatus = "VERIFIED";
+        if (sourceType === "SUPPLIER_PURCHASED" || sourceType === "UMKM_LOCAL") {
+          const supplierId = req.body?.supplierId !== void 0 ? String(req.body.supplierId ?? "").trim() || null : prod.supplierId;
+          let supplierOrUmkmName = req.body?.supplierOrUmkmName !== void 0 ? String(req.body.supplierOrUmkmName ?? "").trim() || null : prod.supplierOrUmkmName;
+          if (supplierId && !supplierOrUmkmName) {
+            const sr = await db.select({ name: suppliers.name }).from(suppliers).where(eq24(suppliers.id, supplierId)).limit(1);
+            if (sr[0]?.name) supplierOrUmkmName = sr[0].name;
+          }
+          const procCalc = calculateProcurementOrUmkmHpp({
+            sourceType,
+            purchasePricePerUnit: Number(req.body?.purchasePricePerUnit ?? 0),
+            purchaseUnitLabel: String(req.body?.purchaseUnitLabel ?? prod.unitLabel ?? "Unit"),
+            unitsPerPurchasePack: Number(req.body?.unitsPerPurchasePack ?? 1),
+            purchaseQty: Number(req.body?.purchaseQty ?? 1),
+            purchaseDiscountAmount: Number(req.body?.purchaseDiscountAmount ?? 0),
+            freightCost: parseNullable(req.body?.freightCost),
+            repackagingCost: parseNullable(req.body?.repackagingCost),
+            handlingCost: parseNullable(req.body?.handlingCost),
+            otherDirectCost: parseNullable(req.body?.otherDirectCost),
+            companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+            hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+            taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+            requestedCompletenessStatus: HPP_COMPLETENESS_STATUSES.includes(req.body?.requestedCompletenessStatus) ? req.body.requestedCompletenessStatus : void 0
+          });
+          if (!procCalc.valid) {
+            return res.status(400).json({ ok: false, message: procCalc.error });
+          }
+          unitHppAmount = procCalc.unitHppAmount;
+          totalCost = procCalc.netPurchaseTotal + procCalc.knownDirectCostsTotal;
+          hppCompletenessStatus = procCalc.hppCompletenessStatus;
+          payloadObj = {
+            sourceType,
+            hppCompletenessStatus,
+            supplierId,
+            supplierOrUmkmName,
+            purchaseUnitLabel: procCalc.purchaseUnitLabel,
+            unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
+            purchasePricePerUnit: Math.round(Number(req.body?.purchasePricePerUnit ?? 0)),
+            purchaseQty: procCalc.purchaseQty,
+            purchaseDiscountAmount: procCalc.purchaseDiscountAmount,
+            freightCost: procCalc.freightCost,
+            repackagingCost: procCalc.repackagingCost,
+            handlingCost: procCalc.handlingCost,
+            otherDirectCost: procCalc.otherDirectCost,
+            purchaseDate: req.body?.purchaseDate ? String(req.body.purchaseDate).trim() : null,
+            proofUrl: req.body?.proofUrl ? String(req.body.proofUrl).trim() : null,
+            agreementNotes: req.body?.agreementNotes ? String(req.body.agreementNotes).trim() : null,
+            unknownCostFields: procCalc.unknownCostFields,
+            rawMaterialMainCost: procCalc.netPurchaseTotal,
+            rawMaterialAuxCost: 0,
+            packagingPrimaryCost: procCalc.repackagingCost ?? 0,
+            packagingSecondaryLabelCost: 0,
+            directLaborCost: 0,
+            productionUtilitiesCost: 0,
+            equipmentDepreciationCost: 0,
+            qualityControlCost: procCalc.handlingCost ?? 0,
+            productionWasteCost: 0,
+            otherProductionCost: (procCalc.freightCost ?? 0) + (procCalc.otherDirectCost ?? 0),
+            batchOutputUnits: procCalc.totalSellableUnits,
+            sellableUnits: procCalc.totalSellableUnits,
+            totalProductionCost: totalCost,
+            unitHppAmount,
+            companyOpsCostPerUnit: Math.max(0, Math.round(Number(req.body?.companyOpsCostPerUnit ?? 0))),
+            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(req.body?.hubDistributionCostPerUnit ?? 0))),
+            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(req.body?.taxAndTransactionFeePerUnit ?? 0)))
+          };
+        } else {
+          const hppCalc = calculateProductHppFromBreakdown({
+            rawMaterialMainCost: Number(req.body?.rawMaterialMainCost ?? 0),
+            rawMaterialAuxCost: Number(req.body?.rawMaterialAuxCost ?? 0),
+            packagingPrimaryCost: Number(req.body?.packagingPrimaryCost ?? 0),
+            packagingSecondaryLabelCost: Number(req.body?.packagingSecondaryLabelCost ?? 0),
+            directLaborCost: Number(req.body?.directLaborCost ?? 0),
+            productionUtilitiesCost: Number(req.body?.productionUtilitiesCost ?? 0),
+            equipmentDepreciationCost: Number(req.body?.equipmentDepreciationCost ?? 0),
+            qualityControlCost: Number(req.body?.qualityControlCost ?? 0),
+            productionWasteCost: Number(req.body?.productionWasteCost ?? 0),
+            otherProductionCost: Number(req.body?.otherProductionCost ?? 0),
+            batchOutputUnits: Number(req.body?.batchOutputUnits ?? 0),
+            sellableUnits: Number(req.body?.sellableUnits ?? 0),
+            companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+            hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+            taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0)
+          });
+          if (!hppCalc.valid) {
+            return res.status(400).json({ ok: false, message: hppCalc.error });
+          }
+          unitHppAmount = hppCalc.unitHppAmount;
+          totalCost = hppCalc.totalProductionCost;
+          hppCompletenessStatus = req.body?.requestedCompletenessStatus === "PROVISIONAL" || req.body?.requestedCompletenessStatus === "NEEDS_UPDATE" ? req.body.requestedCompletenessStatus : "VERIFIED";
+          payloadObj = {
+            sourceType: "SELF_PRODUCED",
+            hppCompletenessStatus,
+            unknownCostFields: [],
+            ...hppCalc.breakdown,
+            batchOutputUnits: hppCalc.batchOutputUnits,
+            sellableUnits: hppCalc.sellableUnits,
+            totalProductionCost: hppCalc.totalProductionCost,
+            unitHppAmount,
+            companyOpsCostPerUnit: Math.max(0, Math.round(Number(req.body?.companyOpsCostPerUnit ?? 0))),
+            hubDistributionCostPerUnit: Math.max(0, Math.round(Number(req.body?.hubDistributionCostPerUnit ?? 0))),
+            taxAndTransactionFeePerUnit: Math.max(0, Math.round(Number(req.body?.taxAndTransactionFeePerUnit ?? 0)))
+          };
+        }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const proposalId = crypto30.randomUUID();
         const proposalNumber = generateOperationalCode("HPP", crypto30.randomBytes(3).toString("hex"));
-        const payloadJson = JSON.stringify({
-          ...hppCalc.breakdown,
-          batchOutputUnits: hppCalc.batchOutputUnits,
-          sellableUnits: hppCalc.sellableUnits,
-          totalProductionCost: hppCalc.totalProductionCost,
-          unitHppAmount: hppCalc.unitHppAmount,
-          companyOpsCostPerUnit: Math.max(0, Math.round(Number(req.body?.companyOpsCostPerUnit ?? 0))),
-          hubDistributionCostPerUnit: Math.max(
-            0,
-            Math.round(Number(req.body?.hubDistributionCostPerUnit ?? 0))
-          ),
-          taxAndTransactionFeePerUnit: Math.max(
-            0,
-            Math.round(Number(req.body?.taxAndTransactionFeePerUnit ?? 0))
-          )
-        });
         await db.insert(pricingChangeProposals).values({
           id: proposalId,
           proposalNumber,
@@ -47810,9 +49331,9 @@ function registerCentralPricingRoutes(app) {
           variantKey,
           targetPriceType: "hpp",
           oldAmount: prod.verifiedHppAmount ?? null,
-          proposedAmount: hppCalc.unitHppAmount,
+          proposedAmount: unitHppAmount,
           oldValueJson: prod.verifiedHppAmount != null ? JSON.stringify({ unitHppAmount: prod.verifiedHppAmount }) : null,
-          newValueJson: payloadJson,
+          newValueJson: JSON.stringify(payloadObj),
           effectiveFrom,
           changeReason,
           status: applyImmediately ? "APPROVED" : "PENDING_FINANCE_REVIEW",
@@ -47828,17 +49349,21 @@ function registerCentralPricingRoutes(app) {
         }
         await writeAuditLog(db, actor.id, "central_hpp_submitted", "pricing_change_proposals", proposalId, {
           productId,
-          unitHppAmount: hppCalc.unitHppAmount,
+          sourceType,
+          hppCompletenessStatus,
+          unitHppAmount,
           applyImmediately
         });
         return res.status(201).json({
           ok: true,
           proposalId,
           proposalNumber,
-          unitHppAmount: hppCalc.unitHppAmount,
-          totalProductionCost: hppCalc.totalProductionCost,
+          sourceType,
+          hppCompletenessStatus,
+          unitHppAmount,
+          totalProductionCost: totalCost,
           status: applyImmediately ? "APPLIED" : "PENDING_FINANCE_REVIEW",
-          message: applyImmediately ? `HPP per unit Rp${hppCalc.unitHppAmount.toLocaleString("id-ID")} langsung diaktifkan & dicatat ke riwayat.` : `Usulan HPP ${proposalNumber} (Rp${hppCalc.unitHppAmount.toLocaleString("id-ID")}/unit) dikirim ke antrean verifikasi Admin Keuangan.`
+          message: applyImmediately ? `HPP per unit Rp${unitHppAmount.toLocaleString("id-ID")} (${hppCompletenessStatus}) langsung diaktifkan.` : `Usulan HPP ${proposalNumber} (Rp${unitHppAmount.toLocaleString("id-ID")}/unit) dikirim ke antrean verifikasi Admin Keuangan.`
         });
       } catch (err) {
         return res.status(500).json({
@@ -47869,6 +49394,31 @@ function registerCentralPricingRoutes(app) {
       affiliateCalculationRule: policy.promoAffiliateCalculationRule
     });
     return res.json({ ok: true, simulation: result });
+  });
+  app.post("/api/admin/pricing/feasibility/evaluate", canViewPricing, async (req, res) => {
+    const db = getDb();
+    const policy = await getCentralPricingPolicy(db);
+    const eligibility = evaluatePricingEligibility({
+      hppUnitAmount: req.body?.hppUnitAmount != null ? Number(req.body.hppUnitAmount) : null,
+      hppCompletenessStatus: req.body?.hppCompletenessStatus ?? null,
+      sourceType: req.body?.sourceType ?? "SELF_PRODUCED",
+      unknownCostFields: Array.isArray(req.body?.unknownCostFields) ? req.body.unknownCostFields : [],
+      retailPriceAmount: req.body?.retailPriceAmount != null ? Number(req.body.retailPriceAmount) : null,
+      hubPriceAmount: req.body?.hubPriceAmount != null ? Number(req.body.hubPriceAmount) : null,
+      companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+      hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+      taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+      promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
+      promoBorneBy: req.body?.promoBorneBy === "hub" ? "hub" : "company",
+      hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
+      affiliateCommissionBps: Number(
+        req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
+      ),
+      roundingMode: req.body?.roundingMode ?? policy.roundingMode,
+      minCentralContributionAmount: policy.minCentralContributionAmount,
+      affiliateCalculationRule: policy.promoAffiliateCalculationRule
+    });
+    return res.json({ ok: true, eligibility });
   });
   app.post(
     "/api/admin/pricing/proposals",
