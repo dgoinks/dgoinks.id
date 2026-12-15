@@ -196,25 +196,21 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
       ])
       .onConflictDoNothing();
 
-    for (const [pid, base, rPrice, rec, minS, maxS] of [
-      [prodAId, 30000, 42000, 55000, 48000, 62000],
-      [prodBId, 45000, 65000, 85000, 75000, 95000],
-    ] as const) {
-      const pr = await apiJson('/api/operations/reseller-pricing', {
-        method: 'PUT',
-        cookie: superAdminCookie,
-        body: {
-          productId: pid,
-          companyBasePrice: base,
-          resellerSpecialPrice: rPrice,
-          recommendedRetailPrice: rec,
-          minSellingPrice: minS,
-          maxSellingPrice: maxS,
-          isActive: true,
-        },
-      });
-      assert.equal(pr.status, 200);
-    }
+    // Legacy 3-tier stock-reseller pricing mutation is deprecated (410 Gone under Zero-Stock Affiliate model)
+    const legacyPricing = await apiJson('/api/operations/reseller-pricing', {
+      method: 'PUT',
+      cookie: superAdminCookie,
+      body: {
+        productId: prodAId,
+        companyBasePrice: 30000,
+        resellerSpecialPrice: 42000,
+        recommendedRetailPrice: 55000,
+        minSellingPrice: 48000,
+        maxSellingPrice: 62000,
+        isActive: true,
+      },
+    });
+    assert.equal(legacyPricing.status, 410);
 
     // Seed Central Warehouse stock
     for (const pid of [prodAId, prodBId]) {
@@ -635,139 +631,107 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     assert.equal(resGrn.status, 200);
   });
 
-  test('3. Dropship Hub Lifecycle: Payment Gate, Margin Redaction, Cross-Hub Isolation & Cancel Release', async () => {
-    // Reseller creates customer and places a Dropship Hub order against Hub A
-    const custRes = await apiJson('/api/reseller/customers', {
+  test('3. Hub Delivery Fulfillment Lifecycle & Deprecation of Stock-Reseller Dropship', async () => {
+    // Legacy stock-reseller endpoints MUST return 410 Gone under Zero-Stock Affiliate Reseller Policy
+    const legacyCustRes = await apiJson('/api/reseller/customers', {
       method: 'POST',
       cookie: resellerCookie,
-      body: {
-        fullName: 'Pelanggan Reseller Budi',
-        phoneWhatsapp: '+6281900001111',
-        streetLine: 'Jl. Setiabudi No. 10',
-        city: 'Bandung',
-        province: 'Jawa Barat',
-      },
+      body: { fullName: 'Legacy Cust', phoneWhatsapp: '+6281900001111' },
     });
-    assert.equal(custRes.status, 201);
-    const resellerCustId = custRes.data.item.id;
+    assert.equal(legacyCustRes.status, 410);
 
-    const dsCreate1 = await apiJson('/api/reseller/orders', {
+    const legacyOrdRes = await apiJson('/api/reseller/orders', {
       method: 'POST',
       cookie: resellerCookie,
-      body: {
-        resellerCustomerId: resellerCustId,
-        items: [
-          {
-            productId: prodAId,
-            quantity: 3,
-            fulfillmentSourceType: 'dropship_hub',
-            warehouseId: hubAWarehouseId,
-            actualSellingPrice: 55000,
-            shippingFeeForSource: 12000,
-          },
-        ],
-      },
+      body: { items: [{ productId: prodAId, quantity: 1 }] },
     });
-    assert.equal(dsCreate1.status, 201);
-    const dsOrder1Id = dsCreate1.data.id;
+    assert.equal(legacyOrdRes.status, 410);
 
-    // Create a second Dropship order to test cancellation stock release
-    const dsCreate2 = await apiJson('/api/reseller/orders', {
+    // Enable delivery & verify Hub A payment profile so Hub Delivery checkout runs end-to-end
+    await apiJson(`/api/enterprise/hubs/${hubAPartnerId}/config`, {
+      method: 'PATCH',
+      cookie: superAdminCookie,
+      body: { deliveryEnabled: true, deliveryTariffMode: 'flat', deliveryFlatFeeAmount: 12000 },
+    });
+
+    const delivOrd1 = await apiJson('/api/orders', {
       method: 'POST',
-      cookie: resellerCookie,
+      cookie: customerCookie,
       body: {
-        resellerCustomerId: resellerCustId,
-        items: [
-          {
-            productId: prodAId,
-            quantity: 2,
-            fulfillmentSourceType: 'dropship_hub',
-            warehouseId: hubAWarehouseId,
-            actualSellingPrice: 54000,
-          },
-        ],
+        deliveryMode: 'delivery',
+        fulfillmentPartnerId: hubAPartnerId,
+        warehouseId: hubAWarehouseId,
+        paymentMethod: 'bank_transfer',
+        guestShipping: {
+          recipientName: 'Siti Pelanggan',
+          phoneWhatsapp: '+6281211112222',
+          streetLine: 'Jl. Pelajar Pejuang 45 No. 12',
+          city: 'Bandung',
+          province: 'Jawa Barat',
+        },
+        items: [{ productId: prodAId, quantity: 3 }],
       },
     });
-    assert.equal(dsCreate2.status, 201);
-    const dsOrder2Id = dsCreate2.data.id;
+    assert.equal(delivOrd1.status, 201, JSON.stringify(delivOrd1.data));
+    const delivOrder1Id = delivOrd1.data.order.id;
 
-    // Cross-Hub Isolation: Hub B cannot see or mutate Hub A dropship orders
-    const hubBDsList = await apiJson('/api/hub/dropship-orders', { cookie: hubBCookie });
-    assert.equal(hubBDsList.data.items.some((o: any) => o.id === dsOrder1Id), false);
-    const hubBMutate = await apiJson(`/api/hub/dropship-orders/${dsOrder1Id}/status`, {
+    const delivOrd2 = await apiJson('/api/orders', {
+      method: 'POST',
+      cookie: customerCookie,
+      body: {
+        deliveryMode: 'delivery',
+        fulfillmentPartnerId: hubAPartnerId,
+        warehouseId: hubAWarehouseId,
+        paymentMethod: 'bank_transfer',
+        guestShipping: {
+          recipientName: 'Siti Pelanggan',
+          phoneWhatsapp: '+6281211112222',
+          streetLine: 'Jl. Pelajar Pejuang 45 No. 12',
+          city: 'Bandung',
+          province: 'Jawa Barat',
+        },
+        items: [{ productId: prodAId, quantity: 2 }],
+      },
+    });
+    assert.equal(delivOrd2.status, 201, JSON.stringify(delivOrd2.data));
+    const delivOrder2Id = delivOrd2.data.order.id;
+
+    // Cross-Hub Isolation: Hub B cannot see or mutate Hub A orders
+    const hubBList = await apiJson('/api/hub/orders', { cookie: hubBCookie });
+    assert.equal(hubBList.data.items.some((o: any) => o.id === delivOrder1Id), false);
+    const hubBMutate = await apiJson(`/api/hub/orders/${delivOrder1Id}/status`, {
       method: 'PATCH',
       cookie: hubBCookie,
-      body: { status: 'PROCESSING' },
+      body: { status: 'processing' },
     });
     assert.equal(hubBMutate.status, 403);
 
-    // Hub A views Dropship orders -> Reseller margin/profit MUST BE REDACTED!
-    const hubADsList = await apiJson('/api/hub/dropship-orders', { cookie: hubACookie });
-    const foundDs1 = hubADsList.data.items.find((o: any) => o.id === dsOrder1Id);
-    assert.ok(foundDs1);
-    assert.equal(foundDs1.estimatedGrossProfit, undefined);
-    assert.equal(foundDs1.resellerSellingMargin, undefined);
-    assert.equal(foundDs1.resellerWalletBalance, undefined);
-    assert.equal(foundDs1.items[0].resellerProfitPerUnit, undefined);
-
-    // Cannot dispatch unpaid dropship order
-    assert.equal(
-      (await apiJson(`/api/hub/dropship-orders/${dsOrder1Id}/status`, {
-        method: 'PATCH',
-        cookie: hubACookie,
-        body: { status: 'PROCESSING' },
-      })).status,
-      200
-    );
-    assert.equal(
-      (await apiJson(`/api/hub/dropship-orders/${dsOrder1Id}/status`, {
-        method: 'PATCH',
-        cookie: hubACookie,
-        body: { status: 'PACKING' },
-      })).status,
-      200
-    );
-    const unpaidShip = await apiJson(`/api/hub/dropship-orders/${dsOrder1Id}/status`, {
-      method: 'PATCH',
-      cookie: hubACookie,
-      body: { status: 'READY_TO_SHIP' },
-    });
-    assert.equal(unpaidShip.status, 400);
-
-    // Mark payment as paid and complete shipment
+    // Unpaid delivery order cannot ship yet -> verify payment then ship
     const db = getDb()!;
     await db
       .update(payments)
       .set({ paymentStatus: 'paid', paidAt: new Date().toISOString() })
-      .where(eq(payments.orderId, dsOrder1Id));
+      .where(eq(payments.orderId, delivOrder1Id));
 
-    assert.equal(
-      (await apiJson(`/api/hub/dropship-orders/${dsOrder1Id}/status`, {
-        method: 'PATCH',
-        cookie: hubACookie,
-        body: { status: 'READY_TO_SHIP' },
-      })).status,
-      200
-    );
-    const shippedRes = await apiJson(`/api/hub/dropship-orders/${dsOrder1Id}/status`, {
+    const shipRes = await apiJson(`/api/hub/orders/${delivOrder1Id}/status`, {
       method: 'PATCH',
       cookie: hubACookie,
-      body: { status: 'SHIPPED', courierName: 'JNE', trackingNumber: 'JNE-HUB-9988' },
+      body: { status: 'shipped', courierName: 'JNE', trackingNumber: 'JNE-HUB-9988' },
     });
-    assert.equal(shippedRes.status, 200);
+    assert.equal(shipRes.status, 200, JSON.stringify(shipRes.data));
 
-    // Cancel Dropship order 2 -> reserved 2 units must return cleanly to Hub A available stock (28 - 3 = 25)
-    const cancelDs2 = await apiJson(`/api/hub/dropship-orders/${dsOrder2Id}/status`, {
+    // Cancel delivery order 2 -> reserved 2 units return to Hub A stock (28 - 3 = 25)
+    const cancelOrd2 = await apiJson(`/api/hub/orders/${delivOrder2Id}/status`, {
       method: 'PATCH',
       cookie: hubACookie,
-      body: { status: 'CANCELLED', notes: 'Dibatalkan sebelum pembayaran selesai.' },
+      body: { status: 'cancelled', notes: 'Dibatalkan sebelum pembayaran selesai.' },
     });
-    assert.equal(cancelDs2.status, 200);
+    assert.equal(cancelOrd2.status, 200, JSON.stringify(cancelOrd2.data));
 
-    const invAfterDs = await apiJson('/api/hub/inventory', { cookie: hubACookie });
-    const balAAfterDs = invAfterDs.data.items.find((i: any) => i.productId === prodAId);
-    assert.equal(balAAfterDs.quantityAvailable, 25);
-    assert.equal(balAAfterDs.quantityReserved, 0);
+    const invAfterDeliv = await apiJson('/api/hub/inventory', { cookie: hubACookie });
+    const balAAfterDeliv = invAfterDeliv.data.items.find((i: any) => i.productId === prodAId);
+    assert.equal(balAAfterDeliv.quantityAvailable, 25);
+    assert.equal(balAAfterDeliv.quantityReserved, 0);
   });
 
   test('4. Public Pickup Point Checkout -> PKP Code & QR Generation -> Verify & Handover Complete', async () => {
@@ -917,8 +881,8 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     assert.equal(memberPos.status, 201);
     assert.equal(memberPos.data.transaction.totalAmount, 50000);
 
-    // Reseller Own-Stock POS sale at Hub (uses resellerSpecialPrice 42000 & credits Reseller warehouse!)
-    const resellerPos = await apiJson('/api/hub/pos/transactions', {
+    // Legacy reseller_stock_purchase MUST be blocked (410 Gone) under Zero-Stock Affiliate policy
+    const blockedResellerStockPos = await apiJson('/api/hub/pos/transactions', {
       method: 'POST',
       cookie: hubACookie,
       body: {
@@ -930,8 +894,22 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
         items: [{ productId: prodAId, quantity: 2 }],
       },
     });
-    assert.equal(resellerPos.status, 201);
-    assert.equal(resellerPos.data.transaction.totalAmount, 84000);
+    assert.equal(blockedResellerStockPos.status, 410);
+
+    // Direct 2-unit Guest POS sale at retail price 55000 = 110000
+    const walkinBulkPos = await apiJson('/api/hub/pos/transactions', {
+      method: 'POST',
+      cookie: hubACookie,
+      body: {
+        buyerType: 'guest_customer',
+        fulfillmentKind: 'direct_sale',
+        buyerName: 'Pelanggan Walk-In Grosir',
+        paymentMethod: 'bank_transfer',
+        items: [{ productId: prodAId, quantity: 2 }],
+      },
+    });
+    assert.equal(walkinBulkPos.status, 201);
+    assert.equal(walkinBulkPos.data.transaction.totalAmount, 110000);
 
     // Hub A stock A: 25 - 1 - 1 - 2 = 21
     const invAfterPos = await apiJson('/api/hub/inventory', { cookie: hubACookie });
@@ -984,16 +962,16 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     assert.equal(reportRes.status, 200);
     assert.equal(reportRes.data.summary.operationalCostTotal, 75000);
     assert.equal(reportRes.data.summary.approvedCommissionTotal, 0);
-    assert.equal(reportRes.data.summary.posSalesTotal, 105000); // 55000 walk-in + 50000 member
-    assert.ok(reportRes.data.summary.resellerStockSalesTotal >= 84000);
-    assert.ok(reportRes.data.summary.salesTotal >= 189000);
+    assert.equal(reportRes.data.summary.posSalesTotal, 215000); // 55000 + 50000 + 110000
+    assert.equal(reportRes.data.summary.resellerStockSalesTotal, 0);
+    assert.ok(reportRes.data.summary.salesTotal >= 215000);
 
     // Verify Dashboard 10 KPIs match real database values
     const dashRes = await apiJson('/api/hub/dashboard', { cookie: hubACookie });
     assert.equal(dashRes.status, 200);
     assert.equal(dashRes.data.kpis.totalHubStock, 38); // 20 (prodA) + 18 (prodB)
     assert.equal(dashRes.data.kpis.posTransactionsCount, 3);
-    assert.equal(dashRes.data.kpis.resellersServedCount, 1);
+    assert.equal(dashRes.data.kpis.resellersServedCount, 0);
 
     // Admin disables POS menu permission & dropship service flag -> Hub A receives 403
     const cfgDisable = await apiJson(`/api/enterprise/hubs/${hubAPartnerId}/config`, {

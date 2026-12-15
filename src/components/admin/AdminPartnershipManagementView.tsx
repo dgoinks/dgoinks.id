@@ -395,6 +395,7 @@ export function AdminPartnershipManagementView({
     applicationId: string,
     action:
       | 'mark_under_review'
+      | 'initial_approve'
       | 'request_revision'
       | 'verify_payment'
       | 'reject_payment'
@@ -871,7 +872,11 @@ export function AdminPartnershipManagementView({
                         <td className="py-3 pr-3 align-top">
                           <StatusBadge
                             tone={getAppStatusTone(app.applicationStatus)}
-                            label={formatUnifiedApplicationStatus(app.applicationStatus, language)}
+                            label={formatUnifiedApplicationStatus(
+                              app.applicationStatus,
+                              language,
+                              app.partnershipTier
+                            )}
                           />
                         </td>
                         <td className="py-3 pr-3 align-top">
@@ -1170,7 +1175,11 @@ export function AdminPartnershipManagementView({
             <div className="flex flex-wrap gap-2">
               <StatusBadge
                 tone={getAppStatusTone(selectedApp.applicationStatus)}
-                label={`${bi('Pengajuan', 'Application')}: ${formatUnifiedApplicationStatus(selectedApp.applicationStatus, language)}`}
+                label={`${bi('Pengajuan', 'Application')}: ${formatUnifiedApplicationStatus(
+                  selectedApp.applicationStatus,
+                  language,
+                  selectedApp.partnershipTier
+                )}`}
               />
               <StatusBadge
                 tone={getPayStatusTone(selectedApp.paymentStatus)}
@@ -1743,6 +1752,67 @@ export function AdminPartnershipManagementView({
                         <span>
                           {bi('Aktifkan Mitra DGOINKS HUB (ACTIVE)', 'Activate DGOINKS HUB (ACTIVE)')}
                         </span>
+                      </Button>
+                    ) : null}
+                  </>
+                ) : selectedApp.partnershipTier === 'reseller' ? (
+                  <>
+                    {['SUBMITTED', 'UNDER_REVIEW'].includes(selectedApp.applicationStatus) ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="deep"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'initial_approve', false)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>
+                            {bi(
+                              'Persetujuan Awal & Terbitkan Tagihan Rp50.000',
+                              'Initial Approval & Issue Rp50,000 Invoice'
+                            )}
+                          </span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'request_revision')}
+                        >
+                          <span>{bi('Minta Revisi', 'Request Revision')}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={actionBusy}
+                          onClick={() => handleApplicationAction(selectedApp.id, 'reject')}
+                        >
+                          <XCircle className="h-3.5 w-3.5 text-[#9F303F]" />
+                          <span className="text-[#9F303F]">{bi('Tolak Pengajuan', 'Reject')}</span>
+                        </Button>
+                      </>
+                    ) : null}
+
+                    {selectedApp.applicationStatus === 'APPROVED_PENDING_PAYMENT' ? (
+                      <div className="rounded-[10px] border border-[#D8C49A] bg-[#FFF8E6] px-3 py-2 text-xs text-[#664A12]">
+                        {bi(
+                          'Gerbang 2/3: Menunggu pemohon membayar Rp50.000 & Verifikasi Pembayaran Keuangan (tombol Verifikasi PAID tersedia pada kartu Pembayaran di atas).',
+                          'Gate 2/3: Awaiting Rp50,000 payment & Finance verification above.'
+                        )}
+                      </div>
+                    ) : null}
+
+                    {(['PAYMENT_VERIFIED', 'APPROVED'].includes(selectedApp.applicationStatus) &&
+                      selectedApp.paymentStatus === 'PAID' &&
+                      selectedApp.activationStatus !== 'ACTIVE') ? (
+                      <Button
+                        size="sm"
+                        variant="deep"
+                        disabled={actionBusy}
+                        onClick={() => handleApplicationAction(selectedApp.id, 'activate', true)}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{bi('Aktifkan Akun Affiliate (ACTIVE)', 'Activate Affiliate Account (ACTIVE)')}</span>
                       </Button>
                     ) : null}
                   </>

@@ -4018,10 +4018,15 @@ export function registerDgoinksHubRoutes(app: Express) {
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
 
-      if (fulfillmentKind === 'reseller_stock_purchase' && !ctx.hubProfile.resellerStockSaleEnabled) {
-        return res.status(403).json({
+      if (
+        String(fulfillmentKind) === 'reseller_stock_purchase' ||
+        String(buyerType) === 'reseller_stock_purchase'
+      ) {
+        return res.status(410).json({
           ok: false,
-          message: 'Penjualan stok ke Reseller dinonaktifkan oleh Administrator untuk Hub ini.',
+          code: 'DEPRECATED_STOCK_RESELLER',
+          message:
+            'Model Reseller DGOINKS adalah Affiliate Reseller tanpa stok. Pembelian stok reseller di POS Hub dinonaktifkan.',
         });
       }
 
@@ -4115,7 +4120,7 @@ export function registerDgoinksHubRoutes(app: Express) {
         let resolvedPosAffiliateUserId: string | null = null;
         let resolvedPosAffiliateProfileId: string | null = null;
         let resolvedPosAffiliateLinkId: string | null = null;
-        if (rawAffiliateCode && fulfillmentKind !== 'reseller_stock_purchase') {
+        if (rawAffiliateCode && String(fulfillmentKind) !== 'reseller_stock_purchase') {
           const affRows = await db
             .select()
             .from(affiliateProfiles)
@@ -4468,7 +4473,7 @@ export function registerDgoinksHubRoutes(app: Express) {
             currency: 'IDR',
             resellerPartnerId: buyerResellerPartner?.id ?? null,
             fulfillmentMode:
-              fulfillmentKind === 'reseller_stock_purchase' ? 'own_stock' : 'hub_pos_direct',
+              String(fulfillmentKind) === 'reseller_stock_purchase' ? 'own_stock' : 'hub_pos_direct',
             affiliateCode: resolvedPosAffiliateCode,
             affiliateUserId: resolvedPosAffiliateUserId,
             affiliateLinkId: resolvedPosAffiliateLinkId,
@@ -4638,39 +4643,11 @@ export function registerDgoinksHubRoutes(app: Express) {
               actorUserId: ctx.userId,
             });
 
-            // If a Reseller purchases Own Stock directly at Hub POS, credit reseller's warehouse cleanly
-            if (fulfillmentKind === 'reseller_stock_purchase' && buyerResellerPartner) {
-              const rWh = await ensureResellerWarehouse(tx, {
-                id: buyerResellerPartner.id,
-                partnerCode: buyerResellerPartner.partnerCode,
-                businessName: buyerResellerPartner.businessName,
-                contactPerson: buyerResellerPartner.contactPerson,
-                phoneWhatsapp: buyerResellerPartner.phoneWhatsapp,
-                cityProvince: buyerResellerPartner.cityProvince,
-                publicAddress: buyerResellerPartner.publicAddress,
-              });
-              const rBal = await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: line.productId,
-                variantId: line.variantId,
-                warehouseId: rWh.id,
-                availableDelta: line.quantity,
-              });
-              await tx.insert(inventoryMovements).values({
-                id: crypto.randomUUID(),
-                productId: line.productId,
-                variantId: line.variantId,
-                warehouseId: rWh.id,
-                movementType: 'purchase_receipt',
-                quantityDelta: line.quantity,
-                quantityBefore: rBal.beforeAvailable,
-                quantityAfter: rBal.afterAvailable,
-                referenceType: 'hub_pos_reseller_stock',
-                referenceId: posId,
-                stockOwnerType: 'reseller',
-                stockOwnerPartnerId: buyerResellerPartner.id,
-                reason: `Pembelian stok Own Stock di ${ctx.hubName} (${receiptNumber})`,
-                actorUserId: ctx.userId,
-              });
+            // Legacy reseller_stock_purchase removed under Zero-Stock Affiliate Reseller policy
+            if (String(fulfillmentKind) === 'reseller_stock_purchase') {
+              throw new Error(
+                'Model Reseller DGOINKS adalah Affiliate Reseller tanpa stok. Pembelian stok reseller di POS Hub dinonaktifkan.'
+              );
             }
           }
 

@@ -7,6 +7,7 @@ export interface AffiliateProfileSummary {
   totalClicks: number;
   totalOrders: number;
   totalAttributedSales: number;
+  conversionRatePct?: number;
   totalCommissionEarned: number;
   availableForPayout: number;
   pendingCommissionBalance?: number;
@@ -16,9 +17,37 @@ export interface AffiliateProfileSummary {
   memberOrdersCount?: number;
   totalPaidOut: number;
   committedPayouts: number;
+  activeReservedPayouts?: number;
   defaultChannel: string | null;
   bio: string | null;
   activatedAt: string | null;
+}
+
+export interface AffiliateWalletLedgerItem {
+  id: string;
+  entryType: string;
+  amount: number;
+  balanceAfter: number;
+  referenceType: string | null;
+  referenceId: string | null;
+  description: string | null;
+  createdAt: string;
+}
+
+export interface AffiliateWalletSummary {
+  walletNumber: string | null;
+  availableBalance: number;
+  pendingBalance: number;
+  reservedBalance: number;
+  totalCredited: number;
+  totalPaidOut: number;
+  ledgerEntries: AffiliateWalletLedgerItem[];
+}
+
+export interface AffiliateBankProfile {
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountHolder: string;
 }
 
 export interface AffiliateLinkItem {
@@ -33,6 +62,7 @@ export interface AffiliateLinkItem {
   clicksCount: number;
   ordersCount: number;
   attributedSalesAmount: number;
+  conversionRatePct?: number;
   isActive: boolean;
   createdAt: string;
 }
@@ -56,6 +86,8 @@ export interface AffiliateOrderItem {
   paymentStatus: string;
   customerType?: 'guest' | 'member';
   subtotalAmount: number;
+  discountAmount?: number | null;
+  shippingCostAmount?: number | null;
   totalAmount: number;
   affiliateCode: string | null;
   cityLabel: string;
@@ -65,6 +97,8 @@ export interface AffiliateOrderItem {
   primaryProductId?: string | null;
   commissionStatus?: string | null;
   commissionAmount?: number | null;
+  commissionBaseAmount?: number | null;
+  commissionRateBps?: number | null;
   createdAt: string;
 }
 
@@ -125,6 +159,10 @@ export interface AffiliateCatalogProductItem {
   commissionEligibilityStatus?: string | null;
   effectiveCommissionRateBps?: number;
   estimatedCommissionAmount?: number;
+  clicksCount?: number;
+  ordersCount?: number;
+  attributedSalesAmount?: number;
+  conversionRatePct?: number;
 }
 
 export interface AffiliatePromoMaterialItem {
@@ -137,9 +175,12 @@ export interface AffiliatePromoMaterialItem {
 export interface AffiliateOverviewData {
   defaultCommissionRateBps?: number;
   profile: AffiliateProfileSummary;
+  wallet?: AffiliateWalletSummary;
+  bankProfile?: AffiliateBankProfile;
   links: AffiliateLinkItem[];
   recentClicks: AffiliateClickItem[];
   orders: AffiliateOrderItem[];
+  sales?: AffiliateOrderItem[];
   commissions: AffiliateCommissionItem[];
   payouts: AffiliatePayoutItem[];
   catalogProducts: AffiliateCatalogProductItem[];

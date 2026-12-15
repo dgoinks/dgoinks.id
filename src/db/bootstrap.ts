@@ -164,7 +164,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:product_sources_umkm_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:affiliate_master_rebuild_v2`)
       .digest('hex')
       .slice(0, 20);
 
@@ -1201,6 +1201,57 @@ export async function bootstrapTursoDatabase(options?: {
               VALUES (?, 'security', 'rbac.central_pricing_seeded', 'true', 1)`,
         args: ['set_rbac_central_pricing_seeded'],
       });
+    }
+
+    // One-time RBAC seed for affiliate_center oversight console
+    const affCenterRbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.affiliate_center_seeded'],
+    });
+    if (affCenterRbacRow.rows.length === 0) {
+      const affCenterGrants: Array<[string, string, string]> = [
+        ['role_admin', 'affiliate_center', 'view'],
+        ['role_admin', 'affiliate_center', 'create'],
+        ['role_admin', 'affiliate_center', 'update'],
+        ['role_admin', 'affiliate_center', 'approve'],
+        ['role_admin', 'affiliate_center', 'reject'],
+        ['role_admin', 'affiliate_center', 'export'],
+        ['role_admin', 'affiliate_center', 'manage'],
+        ['role_finance_officer', 'affiliate_center', 'view'],
+        ['role_finance_officer', 'affiliate_center', 'update'],
+        ['role_finance_officer', 'affiliate_center', 'approve'],
+        ['role_finance_officer', 'affiliate_center', 'reject'],
+        ['role_finance_officer', 'affiliate_center', 'export'],
+        ['role_ceo', 'affiliate_center', 'view'],
+        ['role_ceo', 'affiliate_center', 'approve'],
+        ['role_ceo', 'affiliate_center', 'export'],
+        ['role_director', 'affiliate_center', 'view'],
+        ['role_director', 'affiliate_center', 'export'],
+      ];
+      for (const [roleId, mod, act] of affCenterGrants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.affiliate_center_seeded', 'true', 1)`,
+        args: ['set_rbac_affiliate_center_seeded'],
+      });
+    }
+
+    // Additive non-destructive performance & traceability indexes for Affiliate Master Rebuild
+    const affIndexes: string[] = [
+      'CREATE INDEX IF NOT EXISTS orders_affiliate_user_idx ON orders(affiliate_user_id)',
+      'CREATE INDEX IF NOT EXISTS orders_affiliate_code_idx ON orders(affiliate_code)',
+      'CREATE INDEX IF NOT EXISTS affiliate_click_events_code_created_idx ON affiliate_click_events(link_code, created_at)',
+      'CREATE INDEX IF NOT EXISTS commission_records_partner_status_idx ON commission_records(partner_user_id, status)',
+      'CREATE INDEX IF NOT EXISTS affiliate_payout_requests_user_status_idx ON affiliate_payout_requests(user_id, status)',
+    ];
+    for (const idxSql of affIndexes) {
+      await client.execute(idxSql);
     }
 
     const tablesAfterRes = await client.execute(

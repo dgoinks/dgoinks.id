@@ -1,9 +1,7 @@
 import {
   CheckCircle2,
   Clock,
-  CreditCard,
   Info,
-  Package,
   RefreshCw,
   ShieldAlert,
   UserPlus,
@@ -11,7 +9,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   formatCurrencyAmount,
-  formatPartnerTierLabel,
   getLocalizedPartnershipTiers,
   type AppRoute,
   type AuthenticatedUser,
@@ -19,15 +16,11 @@ import {
   type PartnershipTierCode,
 } from '../shared/ecosystem';
 import {
-  formatReviewStatusLabel,
   getLocalizedPartnerCategoryFields,
   validatePrompt3PartnerApplication,
   type Prompt3PartnerApplicationInput,
 } from '../shared/portal';
-import {
-  formatPackagePaymentStatusLabel,
-  formatPartnershipLifecycleLabel,
-} from '../shared/resellerPackages';
+import { AFFILIATE_RESELLER_REGISTRATION_FEE_IDR } from '../shared/unifiedPartnership';
 import {
   DGOINKS_HUB_PACKAGE_NAME,
   DGOINKS_HUB_PACKAGE_PRICE_IDR,
@@ -41,7 +34,7 @@ import { PartnershipCard } from '../components/PartnershipCard';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { SelectField, TextAreaField, TextField } from '../components/ui/FormFields';
-import { DatabaseStatusBanner, EmptyState } from '../components/ui/StateViews';
+import { DatabaseStatusBanner } from '../components/ui/StateViews';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useLocalizedCopy } from '../utils/languageContext';
 import { apiFetch } from '../utils/sessionClient';
@@ -114,42 +107,9 @@ export function PartnershipPage({
     null
   );
 
-  // Purchasable Reseller Packages (from Turso; only valid HPP + SKU + stock)
-  const [packagesLoading, setPackagesLoading] = useState(true);
-  const [resellerPackages, setResellerPackages] = useState<any[]>([]);
-  const [selectedPackageId, setSelectedPackageId] = useState<string>('');
-  const [lifecycleStatus, setLifecycleStatus] = useState<string>('CUSTOMER');
-  const [packageOrders, setPackageOrders] = useState<any[]>([]);
+  // Legacy starter-stock reseller package registration state removed in favor of Zero-Stock Affiliate Reseller (Portal -> Kemitraan Saya)
 
-  // Single-account reseller package registration form state
-  const [rslApplicantName, setRslApplicantName] = useState(authUser?.fullName ?? '');
-  const [rslStoreName, setRslStoreName] = useState('');
-  const [rslPhone, setRslPhone] = useState(authUser?.phoneWhatsapp ?? '');
-  const [rslCityProvince, setRslCityProvince] = useState(
-    authUser?.customerProfile?.preferredCity ?? ''
-  );
-  const [rslDistrict, setRslDistrict] = useState('');
-  const [rslStreetAddress, setRslStreetAddress] = useState('');
-  const [rslPostalCode, setRslPostalCode] = useState('');
-  const [rslBusinessSummary, setRslBusinessSummary] = useState('');
-  const [rslPaymentMethod, setRslPaymentMethod] = useState('bank_transfer');
-  const [rslAcceptTerms, setRslAcceptTerms] = useState(false);
-  const [rslSubmitting, setRslSubmitting] = useState(false);
-  const [rslFeedback, setRslFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
-    null
-  );
-
-  // Payment instruction & proof form state
-  const [proofRefDraft, setProofRefDraft] = useState('');
-  const [proofUrlDraft, setProofUrlDraft] = useState('');
-  const [proofNotesDraft, setProofNotesDraft] = useState('');
-  const [paymentActionBusy, setPaymentActionBusy] = useState(false);
-  const [paymentFeedback, setPaymentFeedback] = useState<{
-    type: 'success' | 'error';
-    message: string;
-  } | null>(null);
-
-  // Non-reseller institutional/Supplier form state
+  // Institutional/Supplier form state
   const [form, setForm] = useState<Prompt3PartnerApplicationInput>({
     applicantName: authUser?.fullName ?? '',
     applicantMemberId: authUser?.memberId ?? '',
@@ -179,38 +139,6 @@ export function PartnershipPage({
   const [revisePhone, setRevisePhone] = useState('');
   const [reviseSummary, setReviseSummary] = useState('');
   const [resubmitting, setResubmitting] = useState(false);
-
-  const loadResellerPackagesAndStatus = useCallback(async () => {
-    setPackagesLoading(true);
-    try {
-      const pkgRes = await apiFetch('/api/reseller-packages', { credentials: 'same-origin' });
-      const pkgJson = await pkgRes.json();
-      const pkgList: any[] = Array.isArray(pkgJson.items) ? pkgJson.items : [];
-      setResellerPackages(pkgList);
-      setSelectedPackageId((prev) => {
-        if (prev && pkgList.some((p) => p.id === prev)) return prev;
-        return pkgList[0]?.id ?? '';
-      });
-
-      if (authUser) {
-        const stRes = await apiFetch('/api/reseller-packages/my-status', {
-          credentials: 'same-origin',
-        });
-        if (stRes.ok) {
-          const stJson = await stRes.json();
-          setLifecycleStatus(stJson.lifecycleStatus ?? 'CUSTOMER');
-          setPackageOrders(Array.isArray(stJson.packageOrders) ? stJson.packageOrders : []);
-        }
-      } else {
-        setLifecycleStatus('CUSTOMER');
-        setPackageOrders([]);
-      }
-    } catch {
-      // Non-fatal fallback
-    } finally {
-      setPackagesLoading(false);
-    }
-  }, [authUser]);
 
   const loadHubStatus = useCallback(async () => {
     try {
@@ -310,29 +238,14 @@ export function PartnershipPage({
         phoneWhatsapp: prev.phoneWhatsapp || authUser.phoneWhatsapp || '',
         cityProvince: prev.cityProvince || authUser.customerProfile?.preferredCity || '',
       }));
-      setRslApplicantName((prev) => prev || authUser.fullName);
-      setRslPhone((prev) => prev || authUser.phoneWhatsapp || '');
-      setRslCityProvince((prev) => prev || authUser.customerProfile?.preferredCity || '');
       setHubOwnerName((prev) => prev || authUser.fullName);
       setHubOperationalPhone((prev) => prev || authUser.phoneWhatsapp || '');
       setHubEmail((prev) => prev || authUser.email);
       setHubCityProvince((prev) => prev || authUser.customerProfile?.preferredCity || '');
     }
     loadMyApplications();
-    loadResellerPackagesAndStatus();
     loadHubStatus();
-  }, [authUser, loadMyApplications, loadResellerPackagesAndStatus, loadHubStatus]);
-
-  const selectedPackage = useMemo(
-    () => resellerPackages.find((p) => p.id === selectedPackageId) ?? null,
-    [resellerPackages, selectedPackageId]
-  );
-
-  const handleChoosePackage = (pkgId: string) => {
-    setSelectedPackageId(pkgId);
-    setRslFeedback(null);
-    packageFlowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
+  }, [authUser, loadMyApplications, loadHubStatus]);
 
   const handleSelectTier = (tierCode: PartnershipTierCode) => {
     if (tierCode === 'reseller') {
@@ -415,131 +328,7 @@ export function PartnershipPage({
     }
   };
 
-  const handleSubmitResellerRegistration = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRslFeedback(null);
-    if (!authUser) {
-      setRslFeedback({
-        type: 'error',
-        message: bi(
-          'Silakan buat akun atau masuk terlebih dahulu agar ID Member Anda tetap tunggal.',
-          'Please register or sign in first so your single Member ID is preserved.'
-        ),
-      });
-      return;
-    }
-    if (!selectedPackage) {
-      setRslFeedback({
-        type: 'error',
-        message: bi('Pilih paket reseller terlebih dahulu.', 'Please select a reseller package first.'),
-      });
-      return;
-    }
-
-    setRslSubmitting(true);
-    try {
-      const res = await apiFetch('/api/reseller/register-application', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          packageId: selectedPackage.id,
-          applicantName: rslApplicantName,
-          companyOrStoreName: rslStoreName,
-          phoneWhatsapp: rslPhone,
-          cityProvince: rslCityProvince,
-          district: rslDistrict,
-          streetAddress: rslStreetAddress,
-          postalCode: rslPostalCode,
-          businessSummary: rslBusinessSummary,
-          paymentMethod: rslPaymentMethod,
-          acceptedTerms: rslAcceptTerms,
-        }),
-      });
-      const json = await res.json();
-      setRslFeedback({
-        type: res.ok ? 'success' : 'error',
-        message:
-          json.message ??
-          (res.ok
-            ? bi('Pengajuan reseller dan pesanan paket berhasil tercatat.', 'Reseller application submitted.')
-            : bi('Gagal mengirim pengajuan reseller.', 'Unable to submit reseller application.')),
-      });
-      if (res.ok) {
-        setRslStoreName('');
-        setRslStreetAddress('');
-        setRslBusinessSummary('');
-        setRslAcceptTerms(false);
-        await loadMyApplications();
-        await loadResellerPackagesAndStatus();
-      }
-    } catch {
-      setRslFeedback({
-        type: 'error',
-        message: bi('Terjadi kendala jaringan saat mendaftar reseller.', 'Network error submitting registration.'),
-      });
-    } finally {
-      setRslSubmitting(false);
-    }
-  };
-
-  const handleInitiatePackagePayment = async (orderId: string, method: string) => {
-    setPaymentActionBusy(true);
-    setPaymentFeedback(null);
-    try {
-      const res = await apiFetch(
-        `/api/reseller-packages/orders/${encodeURIComponent(orderId)}/initiate-payment`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ paymentMethod: method }),
-        }
-      );
-      const json = await res.json();
-      setPaymentFeedback({
-        type: res.ok ? 'success' : 'error',
-        message: json.message ?? bi('Instruksi pembayaran diperbarui.', 'Payment initiated.'),
-      });
-      if (res.ok) await loadResellerPackagesAndStatus();
-    } finally {
-      setPaymentActionBusy(false);
-    }
-  };
-
-  const handleSubmitPaymentProof = async (e: React.FormEvent, orderId: string) => {
-    e.preventDefault();
-    setPaymentActionBusy(true);
-    setPaymentFeedback(null);
-    try {
-      const res = await apiFetch(
-        `/api/reseller-packages/orders/${encodeURIComponent(orderId)}/payment-proof`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({
-            proofReference: proofRefDraft,
-            proofImageUrl: proofUrlDraft.trim() || undefined,
-            notes: proofNotesDraft.trim() || undefined,
-          }),
-        }
-      );
-      const json = await res.json();
-      setPaymentFeedback({
-        type: res.ok ? 'success' : 'error',
-        message: json.message ?? bi('Bukti pembayaran dikirim.', 'Payment proof submitted.'),
-      });
-      if (res.ok) {
-        setProofRefDraft('');
-        setProofUrlDraft('');
-        setProofNotesDraft('');
-        await loadResellerPackagesAndStatus();
-      }
-    } finally {
-      setPaymentActionBusy(false);
-    }
-  };
+  // Deprecated stock reseller registration & package proof handlers removed (Zero-Stock Affiliate uses /portal -> Kemitraan Saya).
 
   const activeCategorySpecs = form.partnershipTier
     ? getLocalizedPartnerCategoryFields(form.partnershipTier as PartnershipTierCode, language) ?? []
@@ -614,7 +403,6 @@ export function PartnershipPage({
   };
 
   const latestApp = myApps[0] ?? null;
-  const latestPkgOrder = packageOrders[0] ?? null;
 
   const handleResubmitRevision = async (e: React.FormEvent, appId: string) => {
     e.preventDefault();
@@ -648,743 +436,229 @@ export function PartnershipPage({
     <div className="bg-[#FAFFF4] min-h-[75vh] py-10 sm:py-14">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-10">
         <div className="max-w-3xl">
-          <p className="text-sm font-semibold text-[#28643B]">
-            {bi('Pendaftaran Reseller & Kemitraan DGOINKS', 'DGOINKS Reseller Registration & Partnership')}
+          <p className="text-sm font-semibold text-[#174B3D]">
+            {bi('Pendaftaran Affiliate Reseller & Kemitraan DGOINKS', 'DGOINKS Affiliate Reseller & Partnership Registration')}
           </p>
-          <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#17211B] sm:text-4xl">
+          <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#171A18] sm:text-4xl">
             {bi(
-              'Daftar Menjadi Reseller dengan Akun & ID Member Tunggal',
-              'Register as a Reseller Using Your Single Member ID'
+              'Affiliate Reseller Tanpa Stok dengan Akun & ID Member Tunggal',
+              'Zero-Stock Affiliate Reseller with Your Single Member ID'
             )}
           </h1>
-          <p className="mt-3 text-base leading-relaxed text-[#5A695E]">
+          <p className="mt-3 text-base leading-relaxed text-[#68716B]">
             {bi(
-              'Semua calon reseller menggunakan akun pelanggan dan ID Member yang sudah dimiliki (contoh ID00001). Pilih paket kemitraan resmi dengan rincian biaya transparan, selesaikan pembayaran paket, dan akses Reseller Dashboard aktif setelah persetujuan admin.',
-              'Every reseller uses their existing customer account and Member ID. Select an official package with transparent itemized pricing, complete payment verification, and unlock your Reseller Dashboard upon admin approval.'
+              'Setiap Affiliate Reseller DGOINKS menggunakan akun pelanggan dan ID Member tunggal (misal ID00001) tanpa kewajiban membeli stok produk fisik. Anda mempromosikan produk resmi perusahaan melalui link Affiliate unik & QR Code, dan memperoleh komisi 5% dari penjualan bersih yang memenuhi syarat.',
+              'Every DGOINKS Affiliate Reseller uses their single Member ID (e.g. ID00001) without mandatory inventory purchases. Share official links & QR codes and earn a 5% net commission from PT AINK JAYA SEJAHTERA.'
             )}
           </p>
         </div>
 
-        {/* Signed-in Single Account Lifecycle Tracker */}
-        {authUser ? (
+        {authUser && latestApp && latestApp.reviewStatus === 'revision_required' ? (
           <Card padding="lg">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-[#28643B]">
-                  {bi('Status Akun Tunggal', 'Single-Account Lifecycle')} ·{' '}
-                  <span className="font-mono font-bold">{authUser.memberId}</span>
-                </p>
-                <h2 className="mt-0.5 font-display text-lg font-bold text-[#17211B]">
-                  {bi(
-                    'PELANGGAN → PILIH PAKET → PENGAJUAN → PEMBAYARAN → PENINJAUAN ADMIN → RESELLER AKTIF',
-                    'CUSTOMER → SELECT PACKAGE → APPLICATION → PAYMENT → ADMIN REVIEW → ACTIVE RESELLER'
-                  )}
-                </h2>
-                <p className="mt-0.5 text-xs text-[#5A695E]">
-                  {bi(
-                    'Sistem tidak membuat akun ganda. Hak akses reseller ditambahkan langsung pada akun ini setelah verifikasi.',
-                    'No duplicate account is created. Reseller permissions activate on this same account.'
-                  )}
-                </p>
+            <form
+              onSubmit={(e) => handleResubmitRevision(e, latestApp.id)}
+              className="space-y-3 rounded-[12px] border border-[#E7CB97] bg-[#FFF8EB] p-4"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#8F5810]">
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                <span>{bi('Pengajuan Memerlukan Revisi', 'Revision Required — Update & Resubmit')}</span>
               </div>
-              <StatusBadge
-                tone={
-                  lifecycleStatus === 'ACTIVE' || lifecycleStatus === 'APPROVED'
-                    ? 'success'
-                    : ['SUSPENDED', 'TERMINATED', 'REJECTED'].includes(lifecycleStatus)
-                      ? 'error'
-                      : 'warning'
-                }
-                label={formatPartnershipLifecycleLabel(lifecycleStatus)}
-              />
-            </div>
-
-            {latestPkgOrder ? (
-              <div className="mt-4 rounded-[14px] border border-[#B9DBA0] bg-[#FAFFF4] p-4 text-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-mono text-sm font-bold text-[#17211B]">
-                      {latestPkgOrder.orderNumber}
-                    </span>{' '}
-                    · <strong className="text-[#28643B]">{latestPkgOrder.packageNameSnapshot}</strong>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge
-                      tone={
-                        latestPkgOrder.paymentStatus === 'PAID'
-                          ? 'success'
-                          : ['FAILED', 'EXPIRED', 'REFUNDED'].includes(latestPkgOrder.paymentStatus)
-                            ? 'error'
-                            : 'warning'
-                      }
-                      label={formatPackagePaymentStatusLabel(latestPkgOrder.paymentStatus)}
-                    />
-                    <span className="font-bold tabular-nums text-[#17211B]">
-                      {formatCurrencyAmount(latestPkgOrder.totalAmountSnapshot, latestPkgOrder.currency)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Separated Cost Snapshot */}
-                <div className="grid gap-2 sm:grid-cols-4 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 tabular-nums">
-                  <div>
-                    <span className="text-[#5A695E]">{bi('Biaya Paket Kemitraan:', 'Partnership Fee:')}</span>
-                    <p className="font-semibold">
-                      {formatCurrencyAmount(latestPkgOrder.packageFeeSnapshot, latestPkgOrder.currency)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[#5A695E]">{bi('Nilai Produk Fisik:', 'Physical Products:')}</span>
-                    <p className="font-semibold">
-                      {formatCurrencyAmount(latestPkgOrder.productValueSnapshot, latestPkgOrder.currency)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[#5A695E]">{bi('Biaya Pengiriman:', 'Shipping Cost:')}</span>
-                    <p className="font-semibold">
-                      {formatCurrencyAmount(latestPkgOrder.shippingCostSnapshot, latestPkgOrder.currency)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[#5A695E]">{bi('Biaya Transaksi Lain:', 'Other Fees:')}</span>
-                    <p className="font-semibold">
-                      {formatCurrencyAmount(latestPkgOrder.otherFeesSnapshot, latestPkgOrder.currency)}
-                    </p>
-                  </div>
-                </div>
-
-                {latestPkgOrder.payment ? (
-                  <p className="text-[#5A695E]">
-                    {bi('Referensi Pembayaran:', 'Payment Reference:')}{' '}
-                    <strong className="font-mono text-[#17211B]">
-                      {latestPkgOrder.payment.paymentReference}
-                    </strong>
-                    {latestPkgOrder.payment.proofReference
-                      ? ` · ${bi('Bukti:', 'Proof:')} ${latestPkgOrder.payment.proofReference}`
-                      : ''}
-                  </p>
-                ) : null}
-
-                {!['PAID', 'REFUNDED'].includes(latestPkgOrder.paymentStatus) ? (
-                  <form
-                    onSubmit={(e) => handleSubmitPaymentProof(e, latestPkgOrder.id)}
-                    className="rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 space-y-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-semibold text-[#17211B] flex items-center gap-1.5">
-                        <CreditCard className="h-4 w-4 text-[#28643B]" aria-hidden="true" />
-                        <span>
-                          {bi(
-                            'Konfirmasi / Kirim Referensi Pembayaran Paket',
-                            'Submit Package Payment Reference / Proof'
-                          )}
-                        </span>
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={paymentActionBusy}
-                        onClick={() =>
-                          handleInitiatePackagePayment(
-                            latestPkgOrder.id,
-                            latestPkgOrder.payment?.paymentMethod || 'bank_transfer'
-                          )
-                        }
-                      >
-                        {bi('Muat Ulang Instruksi Bayar', 'Initiate Payment Instruction')}
-                      </Button>
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-3">
-                      <input
-                        type="text"
-                        required
-                        value={proofRefDraft}
-                        onChange={(e) => setProofRefDraft(e.target.value)}
-                        placeholder={bi('No. Referensi Transfer / VA *', 'Transfer / VA Ref *')}
-                        className="h-9 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={proofUrlDraft}
-                        onChange={(e) => setProofUrlDraft(e.target.value)}
-                        placeholder={bi('URL Bukti Transfer (Opsional)', 'Proof Image URL (Optional)')}
-                        className="h-9 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={proofNotesDraft}
-                        onChange={(e) => setProofNotesDraft(e.target.value)}
-                        placeholder={bi('Catatan pengirim (Nama bank/rekening)', 'Sender notes')}
-                        className="h-9 rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-2.5 text-xs"
-                      />
-                    </div>
-                    {paymentFeedback ? (
-                      <p
-                        className={`font-medium ${
-                          paymentFeedback.type === 'success' ? 'text-[#28643B]' : 'text-[#9F303F]'
-                        }`}
-                      >
-                        {paymentFeedback.message}
-                      </p>
-                    ) : null}
-                    <Button type="submit" variant="primary" size="sm" disabled={paymentActionBusy}>
-                      {paymentActionBusy
-                        ? bi('Mengirim...', 'Submitting...')
-                        : bi('Kirim Bukti Pembayaran Paket', 'Submit Package Payment Proof')}
-                    </Button>
-                  </form>
-                ) : null}
-
-                {latestPkgOrder.fulfillmentStatus === 'DISPATCHED' ? (
-                  <p className="font-semibold text-[#28643B]">
-                    {bi(
-                      `Paket telah dikirim (${latestPkgOrder.courierName ?? ''} · ${latestPkgOrder.trackingNumber ?? ''}). Setelah diterima, buka Portal → Reseller Dashboard → Paket Kemitraan Saya untuk konfirmasi terima barang.`,
-                      `Package dispatched. Open Portal → My Package to confirm delivery into your Own Stock.`
-                    )}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-
-            {latestApp && latestApp.reviewStatus === 'revision_required' ? (
-              <form
-                onSubmit={(e) => handleResubmitRevision(e, latestApp.id)}
-                className="mt-4 space-y-3 rounded-[12px] border border-[#E7CB97] bg-[#FFF8EB] p-4"
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#8F5810]">
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  <span>{bi('Pengajuan Memerlukan Revisi', 'Revision Required — Update & Resubmit')}</span>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <TextField
-                    id="revise-company"
-                    label={bi('Nama Toko / Usaha', 'Store Name')}
-                    value={reviseCompany}
-                    onChange={(e) => setReviseCompany(e.target.value)}
-                  />
-                  <TextField
-                    id="revise-phone"
-                    label={bi('WhatsApp / HP', 'WhatsApp / Phone')}
-                    value={revisePhone}
-                    onChange={(e) => setRevisePhone(e.target.value)}
-                  />
-                  <TextField
-                    id="revise-city"
-                    label={bi('Kota & Provinsi', 'City & Province')}
-                    value={reviseCity}
-                    onChange={(e) => setReviseCity(e.target.value)}
-                  />
-                  <TextField
-                    id="revise-district"
-                    label={bi('Kecamatan', 'District')}
-                    value={reviseDistrict}
-                    onChange={(e) => setReviseDistrict(e.target.value)}
-                  />
-                </div>
-                <TextAreaField
-                  id="revise-summary"
-                  label={bi('Ringkasan Usaha Revisi', 'Revised Summary')}
-                  rows={2}
-                  value={reviseSummary}
-                  onChange={(e) => setReviseSummary(e.target.value)}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <TextField
+                  id="revise-company"
+                  label={bi('Nama Toko / Usaha', 'Store Name')}
+                  value={reviseCompany}
+                  onChange={(e) => setReviseCompany(e.target.value)}
                 />
-                <Button type="submit" variant="primary" size="sm" disabled={resubmitting}>
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{resubmitting ? bi('Mengirim...', 'Sending...') : bi('Kirim Ulang Revisi', 'Resubmit')}</span>
-                </Button>
-              </form>
-            ) : null}
+                <TextField
+                  id="revise-phone"
+                  label={bi('WhatsApp / HP', 'WhatsApp / Phone')}
+                  value={revisePhone}
+                  onChange={(e) => setRevisePhone(e.target.value)}
+                />
+                <TextField
+                  id="revise-city"
+                  label={bi('Kota & Provinsi', 'City & Province')}
+                  value={reviseCity}
+                  onChange={(e) => setReviseCity(e.target.value)}
+                />
+                <TextField
+                  id="revise-district"
+                  label={bi('Kecamatan', 'District')}
+                  value={reviseDistrict}
+                  onChange={(e) => setReviseDistrict(e.target.value)}
+                />
+              </div>
+              <TextAreaField
+                id="revise-summary"
+                label={bi('Ringkasan Usaha Revisi', 'Revised Summary')}
+                rows={2}
+                value={reviseSummary}
+                onChange={(e) => setReviseSummary(e.target.value)}
+              />
+              <Button type="submit" variant="primary" size="sm" disabled={resubmitting}>
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{resubmitting ? bi('Mengirim...', 'Sending...') : bi('Kirim Ulang Revisi', 'Resubmit')}</span>
+              </Button>
+            </form>
           </Card>
         ) : null}
 
         {/* ================================================================= */}
-        {/* C. RESELLER PACKAGE CARDS & COMPARISON MATRIX                     */}
+        {/* C. AFFILIATE RESELLER TANPA STOK (BIAYA PENDAFTARAN Rp50.000)      */}
         {/* ================================================================= */}
-        <section id="paket-reseller" className="space-y-6">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#28643B]">
-              {bi('Pilihan Paket Kemitraan Reseller', 'Reseller Partnership Packages')}
-            </p>
-            <h2 className="mt-1 font-display text-2xl font-bold text-[#17211B]">
-              {bi('Pilih Paket Kemitraan Transparan & Berbasis Produk Fisik', 'Choose Your Physical-Product Reseller Package')}
-            </h2>
-            <p className="mt-1 text-sm text-[#5A695E]">
-              {bi(
-                'Setiap paket hanya tampil apabila harga berbasis HPP, komposisi SKU fisik, dan ketersediaan stok gudang telah ditetapkan admin. Kami menyajikan rincian biaya secara jujur tanpa klaim pendapatan pasti.',
-                'Packages appear only after administrators configure HPP pricing, physical SKU composition, and live warehouse stock.'
-              )}
-            </p>
-          </div>
+        <section id="daftar-affiliate" ref={packageFlowRef} className="scroll-mt-24">
+          <Card padding="lg" className="border-[#B9DBA0] bg-[#FFFFFF]">
+            <div className="grid gap-8 lg:grid-cols-12 items-start">
+              <div className="lg:col-span-6 space-y-4">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#174B3D]">
+                  {bi('Program Resmi Affiliate Reseller Tanpa Stok', 'Official Zero-Stock Affiliate Reseller')}
+                </p>
+                <h2 className="font-display text-2xl font-bold text-[#171A18]">
+                  {bi(
+                    'Pendaftaran Affiliate Reseller — Rp50.000 (Sekali Aktivasi)',
+                    'Affiliate Reseller Registration — Rp50,000 One-Time Fee'
+                  )}
+                </h2>
+                <p className="text-sm leading-relaxed text-[#68716B]">
+                  {bi(
+                    'Model Affiliate Reseller DGOINKS sepenuhnya tanpa stok, tanpa gudang pribadi, tanpa keharusan beli paket produk, tanpa downline/MLM, dan tanpa biaya komisi perekrutan.',
+                    'DGOINKS Affiliate Reseller operates purely without inventory, warehouses, stock starter packages, downlines, or recruitment commissions.'
+                  )}
+                </p>
 
-          {packagesLoading ? (
-            <Card padding="lg">
-              <p className="text-sm text-[#5A695E]">{bi('Memuat paket reseller...', 'Loading packages...')}</p>
-            </Card>
-          ) : resellerPackages.length === 0 ? (
-            <Card padding="lg">
-              <EmptyState
-                title={bi('Belum Ada Paket Reseller yang Dibuka untuk Pembelian', 'No Reseller Packages Ready for Purchase Yet')}
-                description={bi(
-                  'Administrator DGOINKS belum mengaktifkan paket kemitraan berharga resmi dan komposisi stok produk fisik saat ini. Silakan hubungi admin atau pantau pembaruan pada halaman ini.',
-                  'DGOINKS administrators have not activated priced physical-SKU reseller packages yet. Please check back once package setup is completed.'
-                )}
-              />
-            </Card>
-          ) : (
-            <>
-              <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-                {resellerPackages.map((pkg) => {
-                  const isSelected = selectedPackageId === pkg.id;
-                  return (
-                    <Card
-                      key={pkg.id}
-                      padding="md"
-                      className={`flex flex-col justify-between transition-all ${
-                        isSelected ? 'ring-2 ring-[#28643B] border-[#28643B]' : ''
-                      }`}
-                    >
-                      <div className="space-y-4">
-                        {pkg.imageUrl ? (
-                          <div className="aspect-[16/9] overflow-hidden rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4]">
-                            <img
-                              src={pkg.imageUrl}
-                              alt={pkg.name}
-                              className="h-full w-full object-cover"
-                            />
-                          </div>
-                        ) : (
-                          <div className="flex h-28 items-center justify-center rounded-[12px] border border-[#DCE8D0] bg-gradient-to-br from-[#DDF2C5] to-[#FAFFF4]">
-                            <Package className="h-10 w-10 text-[#28643B]" aria-hidden="true" />
-                          </div>
-                        )}
-
-                        <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <h3 className="font-display text-xl font-bold text-[#17211B]">{pkg.name}</h3>
-                            {pkg.isMandatory ? (
-                              <StatusBadge tone="success" label={bi('Paket Utama', 'Starter Kit')} />
-                            ) : (
-                              <StatusBadge tone="neutral" label={bi('Opsional', 'Optional')} />
-                            )}
-                          </div>
-                          {pkg.description ? (
-                            <p className="mt-1.5 text-xs leading-relaxed text-[#5A695E]">
-                              {pkg.description}
-                            </p>
-                          ) : null}
-                        </div>
-
-                        {/* Itemized Cost Summary */}
-                        <div className="rounded-[12px] border border-[#B9DBA0] bg-[#FAFFF4] p-3.5 text-xs space-y-1.5 tabular-nums">
-                          <div className="flex justify-between text-[#5A695E]">
-                            <span>{bi('Biaya Kemitraan / Operasional:', 'Partnership Fee:')}</span>
-                            <span className="font-semibold text-[#17211B]">
-                              {formatCurrencyAmount(pkg.breakdown.packageFeeAmount, pkg.currency)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-[#5A695E]">
-                            <span>{bi('Nilai Produk Fisik:', 'Physical Product Value:')}</span>
-                            <span className="font-semibold text-[#17211B]">
-                              {formatCurrencyAmount(pkg.breakdown.productValueAmount, pkg.currency)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-[#5A695E]">
-                            <span>{bi('Biaya Pengiriman:', 'Shipping Cost:')}</span>
-                            <span className="font-semibold text-[#17211B]">
-                              {formatCurrencyAmount(pkg.breakdown.shippingCostSeparatelyAmount, pkg.currency)}
-                            </span>
-                          </div>
-                          {pkg.breakdown.otherTransactionFeesAmount > 0 ? (
-                            <div className="flex justify-between text-[#5A695E]">
-                              <span>{bi('Biaya Transaksi Lain:', 'Other Fees:')}</span>
-                              <span>
-                                {formatCurrencyAmount(pkg.breakdown.otherTransactionFeesAmount, pkg.currency)}
-                              </span>
-                            </div>
-                          ) : null}
-                          <div className="flex justify-between border-t border-[#DCE8D0] pt-2 text-sm font-bold text-[#28643B]">
-                            <span>{bi('Total Pembayaran:', 'Total Package Price:')}</span>
-                            <span>{formatCurrencyAmount(pkg.breakdown.totalCheckoutAmount, pkg.currency)}</span>
-                          </div>
-                        </div>
-
-                        {/* Physical SKU Items */}
-                        <div>
-                          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#5A695E]">
-                            {bi('Isi Produk Fisik dalam Paket', 'Physical Product Contents')} ({pkg.totalUnits} unit)
-                          </p>
-                          <ul className="mt-1.5 space-y-1 text-xs">
-                            {pkg.items.map((it: any, idx: number) => (
-                              <li
-                                key={`${it.productId}-${idx}`}
-                                className="flex items-center justify-between rounded-[8px] border border-[#DCE8D0] bg-[#FFFFFF] px-2.5 py-1.5"
-                              >
-                                <span className="font-medium text-[#17211B]">
-                                  {it.productNameSnapshot || it.productId}
-                                  {it.variantNameSnapshot ? ` (${it.variantNameSnapshot})` : ''}
-                                </span>
-                                <span className="font-mono font-bold text-[#28643B]">
-                                  {it.quantity} unit
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        {pkg.benefitsText ? (
-                          <div className="text-xs text-[#5A695E]">
-                            <p className="font-semibold text-[#17211B]">
-                              {bi('Manfaat & Fasilitas:', 'Facilities & Benefits:')}
-                            </p>
-                            <p className="mt-0.5 leading-relaxed">{pkg.benefitsText}</p>
-                          </div>
-                        ) : null}
-
-                        <div className="text-[11px] text-[#5A695E] space-y-0.5">
-                          <p>
-                            {bi('Batas Pembelian:', 'Max Purchases:')}{' '}
-                            <strong>{pkg.maxPurchasesPerUser}×</strong> {bi('per akun', 'per account')} ·{' '}
-                            {pkg.validityDays
-                              ? bi(`Masa berlaku ${pkg.validityDays} hari`, `${pkg.validityDays} days validity`)
-                              : bi('Tanpa masa kedaluwarsa wajib', 'No mandatory expiry')}
-                          </p>
-                          <p>
-                            {bi('Gudang Asal Paket:', 'Fulfillment Warehouse:')} {pkg.sourceWarehouseName}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="mt-5">
-                        <Button
-                          variant={isSelected ? 'primary' : 'outline'}
-                          className="w-full"
-                          onClick={() => handleChoosePackage(pkg.id)}
-                        >
-                          <span>
-                            {isSelected
-                              ? bi(`Paket Dipilih: ${pkg.name}`, `Selected: ${pkg.name}`)
-                              : bi('Pilih Paket', 'Select Package')}
-                          </span>
-                        </Button>
-                      </div>
-                    </Card>
-                  );
-                })}
+                <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#68716B]">{bi('Biaya Pendaftaran Resmi:', 'Official Registration Fee:')}</span>
+                    <span className="font-mono text-base font-extrabold text-[#174B3D] tabular-nums">
+                      {formatCurrencyAmount(AFFILIATE_RESELLER_REGISTRATION_FEE_IDR, 'IDR')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#68716B]">{bi('Komisi Referral Langsung:', 'Direct Referral Commission:')}</span>
+                    <span className="font-semibold text-[#174B3D]">
+                      {bi('5% dari penjualan bersih memenuhi syarat', '5% of net eligible product sales')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#68716B]">{bi('Pembayar Komisi:', 'Commission Funded By:')}</span>
+                    <span className="font-semibold text-[#171A18]">PT AINK JAYA SEJAHTERA</span>
+                  </div>
+                </div>
               </div>
 
-              {/* Package Comparison Table */}
-              <Card padding="none" className="overflow-hidden">
-                <div className="border-b border-[#DCE8D0] bg-[#FAFFF4] px-5 py-3.5">
-                  <h3 className="font-display text-base font-bold text-[#17211B]">
-                    {bi('Perbandingan Paket Reseller', 'Reseller Package Comparison')}
-                  </h3>
+              <div className="lg:col-span-6 space-y-4">
+                <div className="rounded-[16px] border border-[#E7EBE8] bg-[#F8FAF8] p-4 space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#174B3D]">
+                    {bi('Alur 4 Gerbang Resmi Aktivasi Affiliate', '4-Gate Official Activation Workflow')}
+                  </p>
+                  <ol className="space-y-2 text-xs text-[#171A18]">
+                    <li className="flex items-start gap-2.5">
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#174B3D] font-mono text-[11px] font-bold text-[#FFFFFF]">
+                        1
+                      </span>
+                      <span>
+                        <strong>{bi('Pengajuan & Persetujuan Awal Admin:', 'Submit & Initial Admin Approval:')}</strong>{' '}
+                        {bi(
+                          'Ajukan melalui Portal → Kemitraan Saya. Pembayaran Rp50.000 terkunci hingga Admin menyetujui pengajuan awal.',
+                          'Submit via Portal → My Partnerships. The Rp50,000 fee stays locked until Admin grants initial approval.'
+                        )}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#174B3D] font-mono text-[11px] font-bold text-[#FFFFFF]">
+                        2
+                      </span>
+                      <span>
+                        <strong>{bi('Pembayaran Biaya Pendaftaran Rp50.000:', 'Rp50,000 Registration Payment:')}</strong>{' '}
+                        {bi(
+                          'Setelah persetujuan awal, selesaikan pembayaran dan unggah referensi bukti transfer resmi.',
+                          'Once initially approved, settle Rp50,000 and submit payment proof.'
+                        )}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#174B3D] font-mono text-[11px] font-bold text-[#FFFFFF]">
+                        3
+                      </span>
+                      <span>
+                        <strong>{bi('Verifikasi Keuangan Perusahaan:', 'Finance Payment Verification:')}</strong>{' '}
+                        {bi(
+                          'Tim Finance/Super Admin memverifikasi pelunasan menjadi terverifikasi sebelum akun diaktifkan.',
+                          'Finance/Super Admin verifies funds before account activation.'
+                        )}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#8FD85B] font-mono text-[11px] font-bold text-[#171A18]">
+                        4
+                      </span>
+                      <span>
+                        <strong>{bi('Aktivasi Virtual Office Affiliate:', 'Virtual Office Activation:')}</strong>{' '}
+                        {bi(
+                          'Admin menekan Aktifkan Akun Affiliate. Virtual Office, Link Referral unik, dan Dompet Komisi langsung aktif pada ID Member tunggal Anda.',
+                          'Admin triggers activation, unlocking your Virtual Office, referral links, and wallet on your single Member ID.'
+                        )}
+                      </span>
+                    </li>
+                  </ol>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#28643B] text-[#FFFFFF]">
-                      <tr>
-                        <th className="px-4 py-3 font-semibold">{bi('Kriteria', 'Criteria')}</th>
-                        {resellerPackages.map((p) => (
-                          <th key={p.id} className="px-4 py-3 font-semibold">
-                            {p.name}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#DCE8D0] bg-[#FFFFFF] tabular-nums">
-                      <tr>
-                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
-                          {bi('Total Harga Paket', 'Total Checkout Price')}
-                        </td>
-                        {resellerPackages.map((p) => (
-                          <td key={p.id} className="px-4 py-2.5 font-bold text-[#28643B]">
-                            {formatCurrencyAmount(p.breakdown.totalCheckoutAmount, p.currency)}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
-                          {bi('Nilai Produk Fisik', 'Physical Product Value')}
-                        </td>
-                        {resellerPackages.map((p) => (
-                          <td key={p.id} className="px-4 py-2.5">
-                            {formatCurrencyAmount(p.breakdown.productValueAmount, p.currency)}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
-                          {bi('Biaya Pengiriman', 'Shipping Fee')}
-                        </td>
-                        {resellerPackages.map((p) => (
-                          <td key={p.id} className="px-4 py-2.5">
-                            {formatCurrencyAmount(p.breakdown.shippingCostSeparatelyAmount, p.currency)}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
-                          {bi('Total Unit Produk Fisik', 'Total Physical Units')}
-                        </td>
-                        {resellerPackages.map((p) => (
-                          <td key={p.id} className="px-4 py-2.5 font-semibold">
-                            {p.totalUnits} unit ({p.items.length} SKU)
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <td className="px-4 py-2.5 font-semibold text-[#5A695E]">
-                          {bi('Perpanjangan / Pembelian Ulang', 'Renewal / Repeat Limit')}
-                        </td>
-                        {resellerPackages.map((p) => (
-                          <td key={p.id} className="px-4 py-2.5">
-                            {p.isRenewable ? bi('Dapat diperbarui', 'Renewable') : bi('Sekali aktivasi', 'One-time')} (
-                            {bi(`Maks ${p.maxPurchasesPerUser}×`, `Max ${p.maxPurchasesPerUser}×`)})
-                          </td>
-                        ))}
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-            </>
-          )}
-        </section>
 
-        {/* ================================================================= */}
-        {/* A & D. SINGLE-ACCOUNT RESELLER PACKAGE CHECKOUT FORM              */}
-        {/* ================================================================= */}
-        <section ref={packageFlowRef} className="scroll-mt-24">
-          <Card padding="lg">
-            <div className="grid gap-8 lg:grid-cols-12">
-              <div className="lg:col-span-5 space-y-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#28643B]">
-                  {bi('Formulir Pengajuan & Checkout Paket Reseller', 'Reseller Application & Package Checkout')}
-                </p>
-                <h2 className="font-display text-2xl font-bold text-[#17211B]">
-                  {bi('Daftar Menjadi Reseller DGOINKS', 'Register as a DGOINKS Reseller')}
-                </h2>
-
-                {!authUser ? (
+                {authUser ? (
+                  <div className="rounded-[14px] border border-[#B9DBA0] bg-[#EAF6E5] p-4 space-y-3">
+                    <p className="text-xs text-[#174B3D]">
+                      {bi('Akun Tunggal Terhubung:', 'Connected Single Account:')}{' '}
+                      <strong className="font-mono">{authUser.memberId}</strong> · {authUser.fullName}
+                    </p>
+                    <DatabaseStatusBanner
+                      configured={dbConfigured}
+                      connected={dbConnected}
+                      message={dbMessage}
+                    />
+                    {onNavigate ? (
+                      <Button
+                        variant="primary"
+                        size="lg"
+                        className="w-full"
+                        onClick={() => onNavigate('portal')}
+                      >
+                        {bi(
+                          'Buka Portal → Kemitraan Saya (Daftar Affiliate)',
+                          'Open Portal → My Partnerships (Apply Now)'
+                        )}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : (
                   <div className="rounded-[14px] border border-[#E7CB97] bg-[#FFF8EB] p-4 space-y-3 text-xs text-[#8F5810]">
                     <p className="font-semibold flex items-center gap-2">
                       <UserPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
                         {bi(
-                          'Langkah Wajib: Buat Akun / Masuk Pelanggan Terlebih Dahulu',
-                          'Required First Step: Sign In or Register a Customer Account'
+                          'Langkah Wajib: Masuk atau Buat Akun Member Tunggal Dahulu',
+                          'Required First Step: Sign In or Register a Member Account'
                         )}
                       </span>
                     </p>
                     <p className="leading-relaxed">
                       {bi(
-                        'Sistem memberikan ID Member berurutan (misal ID00001) pada akun pelanggan Anda, lalu mengaktifkan hak akses reseller di akun yang sama setelah disetujui admin.',
-                        'The system assigns a sequential Member ID to your customer account and activates reseller access on that exact account after approval.'
+                        'Setelah masuk, buka menu Kemitraan Saya untuk mengajukan pendaftaran Affiliate Reseller Rp50.000 dengan ID Member yang sama.',
+                        'Once signed in, open My Partnerships to submit your Rp50,000 Affiliate Reseller application.'
                       )}
                     </p>
-                    <div className="flex flex-wrap gap-2">
-                      {onNavigate ? (
-                        <>
-                          <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>
-                            {bi('Buat Akun Pelanggan', 'Create Customer Account')}
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => onNavigate('login')}>
-                            {bi('Masuk Akun Saya', 'Sign In')}
-                          </Button>
-                        </>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5] p-4 text-xs text-[#28643B] space-y-1">
-                    <p className="font-semibold">
-                      {bi('Terhubung ke Akun & Member ID Tunggal Anda:', 'Linked to Your Single Account:')}
-                    </p>
-                    <p className="font-mono text-sm font-bold">{authUser.memberId}</p>
-                    <p>
-                      {authUser.fullName} ({authUser.email})
-                    </p>
+                    {onNavigate ? (
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>
+                          {bi('Buat Akun Member', 'Create Member Account')}
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => onNavigate('login')}>
+                          {bi('Masuk Akun Saya', 'Sign In')}
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                 )}
-
-                {selectedPackage ? (
-                  <div className="rounded-[14px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 text-xs space-y-2 tabular-nums">
-                    <p className="font-display text-sm font-bold text-[#17211B]">
-                      {bi('Ringkasan Pembayaran Paket:', 'Package Payment Summary:')} {selectedPackage.name}
-                    </p>
-                    <div className="flex justify-between">
-                      <span>{bi('1. Biaya Paket Kemitraan', '1. Partnership Package Fee')}</span>
-                      <span className="font-semibold">
-                        {formatCurrencyAmount(selectedPackage.breakdown.packageFeeAmount, selectedPackage.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>{bi('2. Nilai Produk Fisik Diterima', '2. Physical Product Value')}</span>
-                      <span className="font-semibold">
-                        {formatCurrencyAmount(selectedPackage.breakdown.productValueAmount, selectedPackage.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>{bi('3. Biaya Pengiriman', '3. Shipping Cost')}</span>
-                      <span className="font-semibold">
-                        {formatCurrencyAmount(
-                          selectedPackage.breakdown.shippingCostSeparatelyAmount,
-                          selectedPackage.currency
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>{bi('4. Biaya Transaksi Lainnya', '4. Other Transaction Fees')}</span>
-                      <span className="font-semibold">
-                        {formatCurrencyAmount(
-                          selectedPackage.breakdown.otherTransactionFeesAmount,
-                          selectedPackage.currency
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex justify-between border-t border-[#DCE8D0] pt-2 text-sm font-bold text-[#28643B]">
-                      <span>{bi('Total Pembayaran Paket', 'Total Payable Amount')}</span>
-                      <span>
-                        {formatCurrencyAmount(
-                          selectedPackage.breakdown.totalCheckoutAmount,
-                          selectedPackage.currency
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                ) : null}
-
-                <DatabaseStatusBanner
-                  configured={dbConfigured}
-                  connected={dbConnected}
-                  message={dbMessage}
-                />
               </div>
-
-              <form onSubmit={handleSubmitResellerRegistration} className="lg:col-span-7 space-y-4">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <TextField
-                    id="rsl-reg-name"
-                    label={bi('Nama Lengkap Pemohon *', 'Applicant Full Name *')}
-                    value={rslApplicantName}
-                    onChange={(e) => setRslApplicantName(e.target.value)}
-                  />
-                  <TextField
-                    id="rsl-reg-member-id"
-                    label={bi('ID Member Aktif (Akun Tunggal)', 'Active Member ID')}
-                    value={authUser?.memberId ?? bi('Masuk / Daftar Dahulu', 'Sign In First')}
-                    readOnly
-                  />
-                  <TextField
-                    id="rsl-reg-store"
-                    label={bi('Nama Toko / Usaha Reseller *', 'Store / Reseller Business Name *')}
-                    placeholder={bi('Contoh: Gerai Sehat Nusantara', 'e.g. Healthy Nusantara Store')}
-                    value={rslStoreName}
-                    onChange={(e) => setRslStoreName(e.target.value)}
-                  />
-                  <TextField
-                    id="rsl-reg-phone"
-                    label={bi('Nomor WhatsApp Aktif *', 'Active WhatsApp Number *')}
-                    placeholder="+62 812..."
-                    value={rslPhone}
-                    onChange={(e) => setRslPhone(e.target.value)}
-                  />
-                  <TextField
-                    id="rsl-reg-city"
-                    label={bi('Kota & Provinsi *', 'City & Province *')}
-                    placeholder={bi('Contoh: Bandung, Jawa Barat', 'e.g. Bandung, Jawa Barat')}
-                    value={rslCityProvince}
-                    onChange={(e) => setRslCityProvince(e.target.value)}
-                  />
-                  <TextField
-                    id="rsl-reg-district"
-                    label={bi('Kecamatan', 'District')}
-                    value={rslDistrict}
-                    onChange={(e) => setRslDistrict(e.target.value)}
-                  />
-                </div>
-
-                <TextField
-                  id="rsl-reg-street"
-                  label={bi('Alamat Lengkap Pengiriman Paket *', 'Complete Package Delivery Address *')}
-                  placeholder={bi('Nama jalan, nomor rumah/toko, patokan', 'Street, number, landmark')}
-                  value={rslStreetAddress}
-                  onChange={(e) => setRslStreetAddress(e.target.value)}
-                />
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <TextField
-                    id="rsl-reg-postal"
-                    label={bi('Kode Pos', 'Postal Code')}
-                    value={rslPostalCode}
-                    onChange={(e) => setRslPostalCode(e.target.value)}
-                  />
-                  <SelectField
-                    id="rsl-reg-paymethod"
-                    label={bi('Metode Pembayaran Paket', 'Package Payment Method')}
-                    value={rslPaymentMethod}
-                    onChange={(e) => setRslPaymentMethod(e.target.value)}
-                    options={[
-                      { value: 'bank_transfer', label: bi('Transfer Bank Resmi Perusahaan', 'Official Bank Transfer') },
-                      { value: 'virtual_account', label: 'Virtual Account' },
-                      { value: 'qris', label: 'QRIS' },
-                    ]}
-                  />
-                </div>
-
-                <TextAreaField
-                  id="rsl-reg-summary"
-                  label={bi('Rencana Pemasaran & Saluran Penjualan (Min 10 karakter) *', 'Sales Channel & Retail Plan *')}
-                  rows={3}
-                  placeholder={bi(
-                    'Jelaskan saluran penjualan Anda (toko fisik, marketplace, atau komunitas lokal)...',
-                    'Describe your sales channels (retail outlet, marketplace, local community)...'
-                  )}
-                  value={rslBusinessSummary}
-                  onChange={(e) => setRslBusinessSummary(e.target.value)}
-                />
-
-                <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
-                  <input
-                    id="rsl-reg-terms"
-                    type="checkbox"
-                    checked={rslAcceptTerms}
-                    onChange={(e) => setRslAcceptTerms(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-[#28643B]"
-                  />
-                  <span>
-                    {bi(
-                      'Saya menyetujui Syarat & Ketentuan Kemitraan Reseller PT AINK JAYA SEJAHTERA dan memahami bahwa hak akses reseller aktif setelah verifikasi pembayaran dan persetujuan admin resmi.',
-                      'I agree to the Reseller Partnership Terms and understand reseller activation requires verified payment and admin approval.'
-                    )}
-                  </span>
-                </label>
-
-                {rslFeedback ? (
-                  <div
-                    role="status"
-                    className={`rounded-[12px] border px-4 py-3 text-sm ${
-                      rslFeedback.type === 'success'
-                        ? 'border-[#B9DBA0] bg-[#DDF2C5] text-[#28643B]'
-                        : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
-                    }`}
-                  >
-                    {rslFeedback.message}
-                  </div>
-                ) : null}
-
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="lg"
-                  disabled={rslSubmitting || !authUser || !selectedPackage}
-                >
-                  {rslSubmitting
-                    ? bi('Memproses Pengajuan & Reservasi Stok...', 'Processing Application & Stock Reservation...')
-                    : bi('Ajukan Reseller & Buat Pesanan Paket', 'Submit Reseller Application & Package Order')}
-                </Button>
-              </form>
             </div>
           </Card>
         </section>

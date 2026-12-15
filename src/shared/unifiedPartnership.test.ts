@@ -9,8 +9,10 @@ import {
   AFFILIATE_VO_MOBILE_BOTTOM_TABS,
   canActivatePartnerMembership,
   canAdminApproveApplication,
+  canAdminInitialApproveAffiliate,
   canCancelPartnerApplication,
   canSubmitPartnerApplication,
+  computeAffiliateConversionRate,
   computeAffiliatePerformanceSnapshot,
   evaluateSupplierProductProposalInput,
   filterAdminApplicationsBySubmenu,
@@ -138,9 +140,35 @@ test('Admin approval & activation enforce non-self-approval and Rp50.000 PAID ga
   assert.equal(paidReseller.allowed, true);
 
   assert.equal(
+    canAdminInitialApproveAffiliate({
+      actorUserId: 'user-1',
+      actorEmail: 'admin@dgoinks.com',
+      applicantUserId: 'user-1',
+      applicantEmail: 'admin@dgoinks.com',
+      tier: 'reseller',
+      applicationStatus: 'SUBMITTED',
+      hasAcceptedAgreement: true,
+    }).allowed,
+    false
+  );
+
+  assert.equal(
+    canAdminInitialApproveAffiliate({
+      actorUserId: 'admin-1',
+      actorEmail: 'admin@dgoinks.com',
+      applicantUserId: 'member-1',
+      applicantEmail: 'member@example.com',
+      tier: 'reseller',
+      applicationStatus: 'SUBMITTED',
+      hasAcceptedAgreement: true,
+    }).allowed,
+    true
+  );
+
+  assert.equal(
     canActivatePartnerMembership({
       tier: 'reseller',
-      applicationStatus: 'APPROVED',
+      applicationStatus: 'PAYMENT_VERIFIED',
       paymentStatus: 'UNPAID',
     }).allowed,
     false
@@ -148,7 +176,7 @@ test('Admin approval & activation enforce non-self-approval and Rp50.000 PAID ga
   assert.equal(
     canActivatePartnerMembership({
       tier: 'reseller',
-      applicationStatus: 'APPROVED',
+      applicationStatus: 'PAYMENT_VERIFIED',
       paymentStatus: 'PAID',
     }).allowed,
     true
@@ -276,10 +304,11 @@ test('Virtual Office post-login routing enforces server-verified roles & blocks 
   assert.equal(multiRoleSaved.workspaceRole, 'dgoinks_hub');
 });
 
-test('Virtual Office grouped 13 menus, 5 mobile tabs, 5 onboarding steps, commission summary & order filters', () => {
+test('Virtual Office grouped 15 menus, 5 mobile tabs, 5 onboarding steps, commission summary & order filters', () => {
   const allGroupedItems = AFFILIATE_VO_MENU_GROUPS.flatMap((g) => g.items);
-  assert.equal(allGroupedItems.length, 13);
+  assert.equal(allGroupedItems.length, 15);
   assert.equal(AFFILIATE_VO_MOBILE_BOTTOM_TABS.length, 5);
+  assert.equal(AFFILIATE_VO_MOBILE_BOTTOM_TABS[3].key, 'commission');
   assert.equal(AFFILIATE_ONBOARDING_STEPS.length, 5);
 
   const bannedLabels = ['My Stock', 'Buy Stock', 'Own Stock', 'Dropship', 'Stock Opname', 'Stock Movement'];
@@ -289,6 +318,10 @@ test('Virtual Office grouped 13 menus, 5 mobile tabs, 5 onboarding steps, commis
       assert.equal(item.labelId.toLowerCase().includes(banned.toLowerCase()), false);
     }
   }
+
+  assert.equal(computeAffiliateConversionRate(0, 0), 0);
+  assert.equal(computeAffiliateConversionRate(100, 5), 5);
+  assert.equal(computeAffiliateConversionRate(20, 30), 100);
 
   const commSummary = summarizeAffiliateCommissions(
     [

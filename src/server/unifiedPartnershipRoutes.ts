@@ -37,6 +37,7 @@ import {
   userProfiles,
   userRoles,
   users,
+  walletLedger,
 } from '../db/schema';
 import {
   mapCommissionLifecycleStatus,
@@ -54,8 +55,10 @@ import {
   AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
   canActivatePartnerMembership,
   canAdminApproveApplication,
+  canAdminInitialApproveAffiliate,
   canCancelPartnerApplication,
   canSubmitPartnerApplication,
+  computeAffiliateConversionRate,
   evaluateSupplierProductProposalInput,
   filterAdminApplicationsBySubmenu,
   getInitialPaymentStatusForTier,
@@ -80,7 +83,6 @@ import {
 } from './stage2Routes';
 import { emitAdminNotification } from './enterpriseNotifications';
 import { createAndQueueBusinessNotification } from './notificationEngine';
-import { ensureResellerWarehouse } from './inventoryHelpers';
 import { processAffiliatePayoutDecision } from './prompt6FinanceRoutes';
 import {
   buildAffiliateCookieHeaders,
@@ -1669,6 +1671,16 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             });
           }
         } else {
+          if (
+            requiresRegistrationFee(appRow.partnershipTier) &&
+            appRow.applicationStatus !== 'APPROVED_PENDING_PAYMENT'
+          ) {
+            return res.status(400).json({
+              ok: false,
+              message:
+                'Tagihan pendaftaran Rp50.000 Affiliate Reseller baru dibuka setelah Admin menyetujui pengajuan awal Anda (APPROVED_PENDING_PAYMENT).',
+            });
+          }
           const amountCheck = validateRegistrationPaymentAmount(appRow.partnershipTier, requestedAmount);
           if (!amountCheck.valid) {
             return res.status(400).json({ ok: false, message: amountCheck.reason });
@@ -1801,6 +1813,15 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           return res.status(400).json({
             ok: false,
             message: 'Kategori kemitraan ini tidak memerlukan biaya pendaftaran.',
+          });
+        } else if (
+          appRow.applicationStatus !== 'APPROVED_PENDING_PAYMENT' &&
+          appRow.paymentStatus !== 'FAILED'
+        ) {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Bukti pembayaran Rp50.000 Affiliate Reseller hanya dapat dikirim setelah pengajuan memperoleh Persetujuan Awal Admin.',
           });
         }
 
@@ -2468,6 +2489,46 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           nowIso
         );
 
+        const walletRow = walletRows[0] ?? null;
+        const [ledgerRows, partnerProfileRows] = await Promise.all([
+          walletRow
+            ? db
+                .select()
+                .from(walletLedger)
+                .where(eq(walletLedger.walletId, walletRow.id))
+                .orderBy(desc(walletLedger.createdAt))
+                .limit(100)
+            : Promise.resolve([]),
+          db
+            .select({
+              bankName: partnerProfiles.bankName,
+              bankAccountNumber: partnerProfiles.bankAccountNumber,
+              bankAccountHolder: partnerProfiles.bankAccountHolder,
+              businessName: partnerProfiles.businessName,
+              partnerCode: partnerProfiles.partnerCode,
+            })
+            .from(partnerProfiles)
+            .where(eq(partnerProfiles.userId, user.id))
+            .limit(1),
+        ]);
+
+        const perProductStatsMap = new Map<
+          string,
+          { clicksCount: number; ordersCount: number; attributedSalesAmount: number }
+        >();
+        for (const lnk of links) {
+          if (!lnk.productId) continue;
+          const prev = perProductStatsMap.get(lnk.productId) ?? {
+            clicksCount: 0,
+            ordersCount: 0,
+            attributedSalesAmount: 0,
+          };
+          prev.clicksCount += Number(lnk.clicksCount || 0);
+          prev.ordersCount += Number(lnk.ordersCount || 0);
+          prev.attributedSalesAmount += Number(lnk.attributedSalesAmount || 0);
+          perProductStatsMap.set(lnk.productId, prev);
+        }
+
         const activeProducts = activeProductsRaw.map((p) => {
           const effectiveRetailPrice = resolveProductTierWithContext({
             candidates: pricingCtx.candidates,
@@ -2486,6 +2547,11 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             isEligible && effectiveRetailPrice != null && effectiveRetailPrice > 0
               ? Math.round((effectiveRetailPrice * effectiveRateBps) / 10000)
               : 0;
+          const prodStats = perProductStatsMap.get(p.id) ?? {
+            clicksCount: 0,
+            ordersCount: 0,
+            attributedSalesAmount: 0,
+          };
           return {
             ...p,
             priceAmount: effectiveRetailPrice,
@@ -2493,6 +2559,13 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             effectiveCommissionRateBps: effectiveRateBps,
             estimatedCommissionAmount,
             availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id)! : null,
+            clicksCount: prodStats.clicksCount,
+            ordersCount: prodStats.ordersCount,
+            attributedSalesAmount: prodStats.attributedSalesAmount,
+            conversionRatePct: computeAffiliateConversionRate(
+              prodStats.clicksCount,
+              prodStats.ordersCount
+            ),
           };
         });
 
@@ -2524,7 +2597,15 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             } catch {
               qrDataUrl = null;
             }
-            return { ...lnk, sharePath, qrDataUrl };
+            return {
+              ...lnk,
+              sharePath,
+              qrDataUrl,
+              conversionRatePct: computeAffiliateConversionRate(
+                Number(lnk.clicksCount || 0),
+                Number(lnk.ordersCount || 0)
+              ),
+            };
           })
         );
 
@@ -2543,24 +2624,30 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
                     productId: orderItems.productId,
                     productNameSnapshot: orderItems.productNameSnapshot,
                     quantity: orderItems.quantity,
+                    lineTotal: orderItems.lineTotalAmount,
                   })
                   .from(orderItems)
                   .where(inArray(orderItems.orderId, ordIds)),
               ])
             : [[], []];
         const payStatusMap = new Map(ordPayRows.map((p) => [p.orderId, p.paymentStatus]));
-        const commByOrderId = new Map<string, { status: string; amount: number }>();
+        const commByOrderId = new Map<
+          string,
+          { status: string; amount: number; baseSalesAmount: number; commissionRateBps: number }
+        >();
         for (const c of commRows) {
           if (!commByOrderId.has(c.sourceOrderId)) {
             commByOrderId.set(c.sourceOrderId, {
               status: c.status,
               amount: Number(c.commissionAmount || 0),
+              baseSalesAmount: Number(c.eligibleBaseAmount || 0),
+              commissionRateBps: Number(c.rateBpsApplied || 0),
             });
           }
         }
         const itemsByOrderId = new Map<
           string,
-          Array<{ productId: string; name: string; quantity: number }>
+          Array<{ productId: string; name: string; quantity: number; lineTotal: number }>
         >();
         for (const it of ordItemRows) {
           const list = itemsByOrderId.get(it.orderId) ?? [];
@@ -2568,6 +2655,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             productId: it.productId,
             name: it.productNameSnapshot,
             quantity: Number(it.quantity || 0),
+            lineTotal: Number(it.lineTotal || 0),
           });
           itemsByOrderId.set(it.orderId, list);
         }
@@ -2603,6 +2691,8 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
                 ? 'member'
                 : 'guest') as 'guest' | 'member',
             subtotalAmount: o.subtotalAmount,
+            discountAmount: o.discountAmount,
+            shippingCostAmount: o.shippingCostAmount,
             totalAmount: o.totalAmount,
             affiliateCode: o.affiliateCode,
             cityLabel,
@@ -2612,6 +2702,8 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             primaryProductId: oItems[0]?.productId ?? null,
             commissionStatus: commMeta?.status ?? null,
             commissionAmount: commMeta?.amount ?? null,
+            commissionBaseAmount: commMeta?.baseSalesAmount ?? null,
+            commissionRateBps: commMeta?.commissionRateBps ?? null,
             createdAt: o.createdAt,
           };
         });
@@ -2623,7 +2715,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           .filter((c) => c.status === 'pending_review')
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
         const approvedCommissionBalance = commRows
-          .filter((c) => c.status === 'approved' || c.status === 'credited')
+          .filter((c) => (c.status === 'approved' || c.status === 'credited') && !c.paidAt)
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
         const totalPaidOut = payoutRows
           .filter((p) => p.status === 'paid')
@@ -2631,15 +2723,31 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         const activeReservedPayouts = payoutRows
           .filter((p) => p.status === 'requested' || p.status === 'approved')
           .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
-        const walletAvailable = Number(walletRows[0]?.availableBalance ?? 0);
-        const unpaidApprovedCommission = Math.max(0, approvedCommissionBalance - totalPaidOut);
-        const committedPayouts = activeReservedPayouts + totalPaidOut;
+        const walletAvailable = Number(walletRow?.availableBalance ?? 0);
         const availableForPayout = Math.max(
           0,
-          Math.max(walletAvailable, unpaidApprovedCommission) - activeReservedPayouts
+          Math.max(walletAvailable, approvedCommissionBalance) - activeReservedPayouts
         );
         const guestOrdersCount = enrichedOrders.filter((o) => o.customerType === 'guest').length;
         const memberOrdersCount = enrichedOrders.filter((o) => o.customerType === 'member').length;
+
+        const eligibleSalesOrders = enrichedOrders.filter(
+          (o) =>
+            o.paymentStatus === 'paid' &&
+            !['cancelled', 'refunded'].includes(String(o.orderStatus).toLowerCase())
+        );
+        const actualAttributedSalesTotal = eligibleSalesOrders.reduce(
+          (sum, o) => sum + Number(o.subtotalAmount || o.totalAmount || 0),
+          0
+        );
+        const totalClicksActual = Math.max(
+          Number(profile.totalClicks || 0),
+          links.reduce((s, l) => s + Number(l.clicksCount || 0), 0)
+        );
+        const conversionRatePct = computeAffiliateConversionRate(
+          totalClicksActual,
+          enrichedOrders.length
+        );
 
         const enrichedCommissions = commRows.map((c) => ({
           ...c,
@@ -2648,11 +2756,20 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           }),
         }));
 
+        const ppBank = partnerProfileRows[0] ?? null;
+
         return res.json({
           ok: true,
           defaultCommissionRateBps,
           profile: {
             ...profile,
+            totalClicks: totalClicksActual,
+            totalOrders: Math.max(Number(profile.totalOrders || 0), enrichedOrders.length),
+            totalAttributedSales: Math.max(
+              Number(profile.totalAttributedSales || 0),
+              actualAttributedSalesTotal
+            ),
+            conversionRatePct,
             availableForPayout,
             pendingCommissionBalance,
             approvedCommissionBalance,
@@ -2661,11 +2778,27 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             memberOrdersCount,
             totalCommissionEarned,
             totalPaidOut,
-            committedPayouts,
+            committedPayouts: activeReservedPayouts + totalPaidOut,
+            activeReservedPayouts,
+          },
+          wallet: {
+            walletNumber: walletRow?.id ?? null,
+            availableBalance: availableForPayout,
+            pendingBalance: pendingCommissionBalance,
+            reservedBalance: activeReservedPayouts,
+            totalCredited: Number(walletRow?.totalCredited ?? totalCommissionEarned),
+            totalPaidOut,
+            ledgerEntries: ledgerRows,
+          },
+          bankProfile: {
+            bankName: ppBank?.bankName ?? '',
+            bankAccountNumber: ppBank?.bankAccountNumber ?? '',
+            bankAccountHolder: ppBank?.bankAccountHolder ?? '',
           },
           links: linksWithQr,
           recentClicks,
           orders: enrichedOrders,
+          sales: eligibleSalesOrders,
           commissions: enrichedCommissions,
           payouts: payoutRows,
           catalogProducts: activeProducts,
@@ -2686,7 +2819,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               id: 'mat-qr-poster',
               title: 'Panduan Promosi QR Code Offline & Kartu Nama',
               channel: 'Cetak / Toko / Acara Komunitas',
-              caption: `Gunakan QR Code pada menu Promosi QR untuk dipasang di meja kasir, brosur acara, atau status media sosial agar pelanggan dapat langsung melihat produk resmi melalui atribusi link Anda.`,
+              caption: `Gunakan QR Code pada menu QR Promosi untuk dipasang di meja kasir, brosur acara, atau status media sosial agar pelanggan dapat langsung melihat produk resmi melalui atribusi link Anda.`,
             },
           ],
         });
@@ -2802,6 +2935,133 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
     }
   );
 
+  app.patch(
+    '/api/affiliate/links/:id/toggle',
+    requireSameOriginForCookieMutation,
+    requireActiveAffiliateReseller,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const user = req.authUser!;
+      const linkId = String(req.params.id ?? '').trim();
+      try {
+        const rows = await db
+          .select()
+          .from(affiliateLinks)
+          .where(and(eq(affiliateLinks.id, linkId), eq(affiliateLinks.userId, user.id)))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Link affiliate tidak ditemukan.' });
+        }
+        const nextActive =
+          typeof req.body?.isActive === 'boolean' ? req.body.isActive : !rows[0].isActive;
+        const nowIso = new Date().toISOString();
+        await db
+          .update(affiliateLinks)
+          .set({ isActive: nextActive, updatedAt: nowIso })
+          .where(eq(affiliateLinks.id, linkId));
+        return res.json({
+          ok: true,
+          link: { ...rows[0], isActive: nextActive, updatedAt: nowIso },
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui status link.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/affiliate/links/:id/qr',
+    requireActiveAffiliateReseller,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const user = req.authUser!;
+      const linkId = String(req.params.id ?? '').trim();
+      try {
+        const rows = await db
+          .select()
+          .from(affiliateLinks)
+          .where(and(eq(affiliateLinks.id, linkId), eq(affiliateLinks.userId, user.id)))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Link affiliate tidak ditemukan.' });
+        }
+        const lnk = rows[0];
+        const shareUrl = `${req.protocol}://${req.get('host') || 'dgoinks.id'}/api/r/${encodeURIComponent(lnk.linkCode)}`;
+        const qrDataUrl = await QRCode.toDataURL(shareUrl, { width: 280, margin: 1 });
+        return res.json({
+          ok: true,
+          linkId: lnk.id,
+          linkCode: lnk.linkCode,
+          shareUrl,
+          targetPath: lnk.targetPath,
+          qrDataUrl,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal membuat QR Code link affiliate.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/affiliate/bank-profile',
+    requireSameOriginForCookieMutation,
+    requireActiveAffiliateReseller,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const user = req.authUser!;
+      const bankName = String(req.body?.bankName ?? '').trim();
+      const bankAccountNumber = String(req.body?.bankAccountNumber ?? '').trim();
+      const bankAccountHolder = String(req.body?.bankAccountHolder ?? '').trim();
+
+      if (!bankName || !bankAccountNumber || !bankAccountHolder) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Nama bank, nomor rekening, dan pemilik rekening wajib diisi.',
+        });
+      }
+
+      try {
+        const nowIso = new Date().toISOString();
+        const existing = await db
+          .select()
+          .from(partnerProfiles)
+          .where(eq(partnerProfiles.userId, user.id))
+          .limit(1);
+        if (existing.length > 0) {
+          await db
+            .update(partnerProfiles)
+            .set({
+              bankName,
+              bankAccountNumber,
+              bankAccountHolder,
+              updatedAt: nowIso,
+            })
+            .where(eq(partnerProfiles.id, existing[0].id));
+        }
+        await writeAuditLog(db, user.id, 'affiliate_bank_profile_updated', 'partner_profiles', existing[0]?.id ?? user.id, {
+          bankName,
+          bankAccountNumberMasked: bankAccountNumber.slice(-4),
+        });
+        return res.json({
+          ok: true,
+          bankProfile: { bankName, bankAccountNumber, bankAccountHolder },
+          message: 'Data rekening pencairan Affiliate berhasil disimpan.',
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menyimpan rekening bank.',
+        });
+      }
+    }
+  );
+
   app.post(
     '/api/affiliate/payouts',
     requireSameOriginForCookieMutation,
@@ -2855,17 +3115,13 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         }
         const profile = affRows[0];
         const approvedCommSum = commRows
-          .filter((c) => c.status === 'approved' || c.status === 'credited')
+          .filter((c) => (c.status === 'approved' || c.status === 'credited') && !c.paidAt)
           .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
-        const paidOutSum = userPayouts
-          .filter((p) => p.status === 'paid')
-          .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
         const committed = userPayouts
           .filter((p) => p.status === 'requested' || p.status === 'approved')
           .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
         const walletBalance = Number(walletRows[0]?.availableBalance ?? 0);
-        const unpaidApproved = Math.max(0, approvedCommSum - paidOutSum);
-        const available = Math.max(0, Math.max(walletBalance, unpaidApproved) - committed);
+        const available = Math.max(0, Math.max(walletBalance, approvedCommSum) - committed);
 
         if (requestedAmount > available) {
           return res.status(400).json({
@@ -3193,6 +3449,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         ![
           'mark_under_review',
           'request_revision',
+          'initial_approve',
           'verify_payment',
           'reject_payment',
           'prepare_hub_package',
@@ -3237,7 +3494,15 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
 
         // Non-self-approval rule on all approval/payment verification/rejection actions
         if (
-          ['verify_payment', 'approve', 'activate', 'reject', 'prepare_hub_package', 'deliver_hub_package'].includes(action) &&
+          [
+            'initial_approve',
+            'verify_payment',
+            'approve',
+            'activate',
+            'reject',
+            'prepare_hub_package',
+            'deliver_hub_package',
+          ].includes(action) &&
           ((application.userId && application.userId === actor.id) ||
             application.email.toLowerCase() === actor.email.toLowerCase())
         ) {
@@ -3348,6 +3613,13 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               message: 'Belum ada tagihan atau bukti pembayaran Rp50.000 pada pengajuan ini.',
             });
           }
+          if (application.applicationStatus !== 'APPROVED_PENDING_PAYMENT') {
+            return res.status(400).json({
+              ok: false,
+              message:
+                'Pembayaran Rp50.000 hanya dapat diverifikasi setelah Admin memberikan Persetujuan Awal (APPROVED_PENDING_PAYMENT).',
+            });
+          }
           if (pay.amount !== AFFILIATE_RESELLER_REGISTRATION_FEE_IDR) {
             return res.status(400).json({
               ok: false,
@@ -3368,14 +3640,20 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               .where(eq(partnerPayments.id, pay.id));
             await tx
               .update(partnerApplications)
-              .set({ paymentStatus: 'PAID' })
+              .set({
+                paymentStatus: 'PAID',
+                applicationStatus: 'PAYMENT_VERIFIED',
+                activationStatus: 'INACTIVE',
+              })
               .where(eq(partnerApplications.id, appId));
             await tx.insert(partnerApprovalHistory).values({
               id: crypto.randomUUID(),
               applicationId: appId,
               fromStatus: pay.paymentStatus,
-              toStatus: 'PAYMENT_PAID',
-              decisionReason: reason || 'Pembayaran pendaftaran Rp50.000 terverifikasi lunas (PAID).',
+              toStatus: 'PAYMENT_VERIFIED',
+              decisionReason:
+                reason ||
+                'Pembayaran pendaftaran Rp50.000 terverifikasi lunas (PAID). Menunggu aktivasi Admin.',
               actorUserId: actor.id,
               actorEmail: actor.email,
             });
@@ -3460,6 +3738,75 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               fromStatus: pay.paymentStatus,
               toStatus: 'PAYMENT_FAILED',
               decisionReason: reason,
+              actorUserId: actor.id,
+              actorEmail: actor.email,
+            });
+          });
+        } else if (
+          action === 'initial_approve' ||
+          (action === 'approve' &&
+            tier === 'reseller' &&
+            ['SUBMITTED', 'UNDER_REVIEW'].includes(application.applicationStatus) &&
+            application.paymentStatus !== 'PAID')
+        ) {
+          const initCheck = canAdminInitialApproveAffiliate({
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            applicantUserId: application.userId,
+            applicantEmail: application.email,
+            tier,
+            applicationStatus: application.applicationStatus,
+            hasAcceptedAgreement: Boolean(application.acceptedTermsAt || application.agreement),
+          });
+          if (!initCheck.allowed) {
+            return res.status(400).json({ ok: false, message: initCheck.reason });
+          }
+          await db.transaction(async (tx) => {
+            await tx
+              .update(partnerApplications)
+              .set({
+                applicationStatus: 'APPROVED_PENDING_PAYMENT',
+                paymentStatus: application.paymentStatus === 'PAID' ? 'PAID' : 'UNPAID',
+                activationStatus: 'INACTIVE',
+                reviewStatus: 'under_review',
+                reviewNotes: reason,
+                reviewedByUserId: actor.id,
+                reviewedAt: nowIso,
+                approvedAt: nowIso,
+                statusReason:
+                  reason || 'Persetujuan awal diberikan. Tagihan pendaftaran Affiliate Rp50.000 dibuka.',
+              })
+              .where(eq(partnerApplications.id, appId));
+
+            const existingPay = await tx
+              .select({ id: partnerPayments.id })
+              .from(partnerPayments)
+              .where(eq(partnerPayments.applicationId, appId))
+              .limit(1);
+            if (existingPay.length === 0 && application.userId) {
+              await tx.insert(partnerPayments).values({
+                id: crypto.randomUUID(),
+                paymentNumber: generateDocCode('REGPAY'),
+                applicationId: appId,
+                userId: application.userId,
+                partnershipTier: 'reseller',
+                amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+                currency: 'IDR',
+                paymentMethod: 'bank_transfer',
+                paymentChannel: 'manual_transfer',
+                paymentStatus: 'UNPAID',
+                expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+              });
+            }
+
+            await tx.insert(partnerApprovalHistory).values({
+              id: crypto.randomUUID(),
+              applicationId: appId,
+              fromStatus: application.applicationStatus,
+              toStatus: 'APPROVED_PENDING_PAYMENT',
+              decisionReason:
+                reason ||
+                'Persetujuan awal disetujui Admin; pemohon dipersilakan melunasi biaya pendaftaran Rp50.000.',
               actorUserId: actor.id,
               actorEmail: actor.email,
             });
@@ -3563,7 +3910,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             await tx
               .update(partnerApplications)
               .set({
-                applicationStatus: 'APPROVED',
+                applicationStatus: action === 'activate' ? 'ACTIVE' : 'APPROVED',
                 activationStatus: finalActivationStatus,
                 reviewStatus: 'approved',
                 reviewNotes: reason,
@@ -3625,7 +3972,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
               }
 
               // Keep legacy partnerProfiles in sync ONLY if user has no incompatible primary partner_profile,
-              // so Hub / Distributor operational tools continue working seamlessly
+              // so Hub / Operational tools continue working seamlessly (ZERO physical warehouse created for Affiliate Resellers)
               const existingLegacy = await tx
                 .select()
                 .from(partnerProfiles)
@@ -3664,18 +4011,6 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
                     })
                     .where(eq(partnerProfiles.id, legacyPartnerId));
                 }
-              }
-
-              if (tier === 'reseller') {
-                await ensureResellerWarehouse(tx, {
-                  id: legacyPartnerId,
-                  partnerCode: membership.partnerCode,
-                  businessName: application.companyOrStoreName,
-                  contactPerson: application.applicantName,
-                  phoneWhatsapp: application.phoneWhatsapp,
-                  cityProvince: application.cityProvince,
-                  publicAddress: application.cityProvince,
-                });
               }
             }
           });

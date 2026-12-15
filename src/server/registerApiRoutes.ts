@@ -56,6 +56,7 @@ import { registerUnifiedPartnershipRoutes } from './unifiedPartnershipRoutes';
 import { registerHubPackageRoutes } from './hubPackageRoutes';
 import { registerCentralPricingRoutes } from './centralPricingRoutes';
 import { registerPwaPushRoutes } from './pwaPushRoutes';
+import { registerAffiliateCenterRoutes } from './affiliateCenterRoutes';
 import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
 
 function isMissingTableError(err: unknown): boolean {
@@ -845,4 +846,7 @@ export function registerApiRoutes(
 
   // 23. PWA Web Push Notification Subscription, Revocation & Dispatch
   registerPwaPushRoutes(app);
+
+  // 24. Super Admin 18-Menu Affiliate Oversight Center & 8-Stage Traceability
+  registerAffiliateCenterRoutes(app);
 }

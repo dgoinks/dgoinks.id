@@ -1,93 +1,30 @@
-# Security Summary
+# DGOINKS Affiliate Reseller — Master Rebuild & System Reorganization Walkthrough
 
-**Reviewed Files**: 14
-**Issues Resolved**: 5
+## Ringkasan Implementasi
 
-### Issues Resolved
-| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
-|---|---|---|---|---|---|---|
-| Open Redirect Prevention | `src/server/unifiedPartnershipRoutes.ts` | 2190 | Referral redirect target paths from query/link metadata could potentially redirect outside the application if malformed or protocol-relative. | Medium | Fixed | Enforced `sanitizeSafeRelativeRedirectPath` (`src/server/affiliateAttributionHelpers.ts:60`) to allow only safe internal `/` relative paths (stripping protocol-relative `//`, scheme URLs, and control characters). |
-| Guest & POS Self-Referral Bypass | `src/server/stage3Routes.ts` | 1056 | Guest checkouts and POS sales could bypass `affiliateUserId === buyerUserId` checks when an affiliate used their own email (including top-level `guestEmail`) or phone number (`08...` vs `+628...`) without signing in. | High | Fixed | Implemented `isSelfReferralByIdentity` (`src/server/affiliateAttributionHelpers.ts:94`) comparing normalized Indonesian phone numbers (`62...`) and case-insensitive emails across `POST /api/affiliate/click`, `POST /api/orders`, `POST /api/hub/pos/transactions`, and the commission engine (`evaluateAndRecordOrderCommissions` / historical reconciliation). |
-| Signed Cookie Ephemeral Fallback Secret | `src/server/affiliateAttributionHelpers.ts` | 44 | When environment cookie secret was unset in non-production environments, HMAC verification risked falling back to a predictable static string literal. | High | Fixed | Replaced static literal fallback with `EPHEMERAL_RUNTIME_FALLBACK_SECRET` generated via `crypto.randomBytes(32).toString('hex')` at server startup (reading `process.env` in configured deployments). |
-| Privilege Boundary on Historical Commission Posting | `src/server/prompt6FinanceRoutes.ts` | 4889 | Historical reconciliation posting credits real partner ledger balances (`walletLedger`) and must strictly require explicit Super Admin approval after Dry-Run preview. | High | Fixed | Added server-side `isSuperAdmin` check returning HTTP `403` for all non-Super-Admin roles (including Finance Officer), plus mandatory explicit confirmation flag (`confirmApproval: true`) and audit reason (`>= 5` chars) plus full idempotency keys. |
-| Click & Client Attribution Tampering | `src/server/unifiedPartnershipRoutes.ts` | 2058 | Authenticated affiliates clicking their own referral link could still register attribution state if only checked at checkout. | Medium | Fixed | Enforced server-side `isSelfReferralByIdentity` check in `POST /api/affiliate/click` returning `selfReferralBlocked: true` and `attributed: false`, causing the client to clear invalid local attribution state. |
+Penataan ulang penuh modul **Affiliate Reseller Tanpa Stok** di atas arsitektur tunggal DGOINKS (`React + TypeScript + Node.js/Express + Turso/libSQL + Drizzle ORM + RBAC server-side + PWA`), menjaga seluruh data produksi dan modul **DGOINKS HUB** tetap utuh.
 
-### Safeguards Verified
-| Area | File | How It's Protected |
-|---|---|---|
-| Affiliate Context Cookie Integrity | `src/server/affiliateAttributionHelpers.ts` | Signs `dgoinks_aff_ctx` with HMAC-SHA256 (`httpOnly`, `sameSite=lax`) so client-side scripts cannot forge referral attribution timestamps or affiliate IDs. |
-| SQL & Query Safety | `src/server/prompt6FinanceRoutes.ts` | All historical scans, commission insertions, and wallet ledger updates use Drizzle ORM parameterized queries and transactional `idempotencyKey` uniqueness constraints. |
-| Buyer PII Protection | `src/server/unifiedPartnershipRoutes.ts` | Affiliate Virtual Office overview masks/omits buyer full names, emails, street addresses, and phone numbers while preserving order commission metrics. |
-| Commission & Wallet Separation | `src/server/prompt6FinanceRoutes.ts` | Affiliate commissions are funded exclusively by PT AINK JAYA SEJAHTERA (`affiliate_commission` expense), never deducted from DGOINKS HUB gross margin, and strictly limited to Level-1 direct referrals (`mlmProhibited = true`). |
+### Kebijakan Inti yang Diterapkan
+1. **Zero-Stock Affiliate Reseller Policy**:
+   - Reseller tidak memiliki gudang, tidak wajib membeli stok awal, tidak mengelola stok, dan tidak mengatur HPP/harga jual/komisi.
+   - Endpoint & rute warisan stock-reseller (`reseller_stock_purchase`, `/api/reseller/customers`, `/api/reseller/orders`, `/api/operations/reseller-pricing`, `/api/reseller-packages`) dinonaktifkan penuh dengan `410 Gone` (`DEPRECATED_STOCK_RESELLER`).
+2. **Alur Pendaftaran Ketat 4 Gerbang (Rp50.000)**:
+   - `SUBMITTED` -> Gerbang 1 (`initial_approve` -> `APPROVED_PENDING_PAYMENT`) -> Gerbang 2 (Pemohon unggah bukti bayar Rp50.000 -> `PAYMENT_PENDING_VERIFICATION`) -> Gerbang 3 (Finance/Admin `verify_payment` -> `PAYMENT_VERIFIED` / `PAID`) -> Gerbang 4 (Super Admin/Admin `activate` -> `ACTIVE` & provisi profil/kode `DGA-...` + link default tanpa membuat `warehouses`).
+3. **Mesin Atribusi & Komisi 5% PT AINK JAYA SEJAHTERA**:
+   - Mendukung Guest Checkout & Member Checkout serta pemenuhan oleh DGOINKS HUB (`delivery`, `pickup`, maupun `hub_pos`).
+   - Komisi 5% dibayar dari PT AINK JAYA SEJAHTERA atas nilai penjualan bersih produk yang memenuhi syarat (`product_order`), tidak memotong margin kotor HUB, menolak self-referral (email/WA/userId), menolak komisi atas biaya pendaftaran Rp50.000, menolak komisi ganda (idempoten), dan melakukan koreksi/rekening balik (`reversal`) otomatis saat pesanan dibatalkan atau diretur.
+4. **Affiliate Virtual Office Mobile-First (15 Menu & 5 Tab Bawah)**:
+   - Terdiri dari 15 menu terstruktur dengan 14 elemen Beranda, tab bawah (`Beranda`, `Produk`, `Link`, `Komisi`, `Menu`), generator link + QR Code PNG (`/api/affiliate/links/:id/qr`), tombol bagikan WhatsApp, dompet komisi, dan pengajuan pencairan ke rekening bank pribadi.
+5. **Pusat Pengawasan Affiliate Super Admin (18 Menu)**:
+   - `AdminAffiliateCenterView.tsx` + `/api/enterprise/affiliate-center/*`: Daftar Affiliate, Pendaftaran 4 Gerbang, Pembayaran Rp50.000, Aktivasi, Link Affiliate, Klik & Tracking, Pesanan Referral, Penjualan Affiliate, Komisi Affiliate, Dompet & Saldo, Permintaan Pencairan, Pembayaran Pencairan, Aturan & Tarif Komisi, Audit & Anti-Fraud, Penelusuran 8 Tahap, Kesehatan DB (6 pemeriksaan integritas), Log Aktivitas, dan Rekonsiliasi & Kebijakan.
+6. **DGOINKS HUB Tetap Utuh**:
+   - Pendaftaran Hub tunggal Rp500.000, pengadaan stok PO/GRN, pickup point PKP/QR, delivery fulfillment, opname, dan POS Hub berjalan 100%.
 
-## PoC Verification
-
-### Guest & POS Self-Referral Identity Bypass Blocked
-#### Summary
-| Field | Value |
-|---|---|
-| Issue Type | Business Logic / Self-Referral Identity Bypass |
-| Impact | High |
-| Affected File | `src/server/stage3Routes.ts:1056` |
-| Test Scenario | Unauthenticated guest order submitted with `affiliateCode: "DGA-..."` and matching affiliate email (`AFF-A@dgoinks.test`) or equivalent local phone format (`08123400001` matching `+628123400001`) |
-
-#### How It Was Fixed
-Added `isSelfReferralByIdentity` in `src/server/affiliateAttributionHelpers.ts`, normalizing emails to lowercase and Indonesian phone numbers (`08...` -> `628...`) and extracting both `guestShipping.email` and top-level `req.body.guestEmail` in `POST /api/orders`, `POST /api/hub/pos/transactions`, and the commission engine.
-
-#### Step-by-Step Trace
-| Step | What Happens in the Code | Outcome |
-|---|---|---|
-| 1 | Guest checkout payload arrives at `POST /api/orders` (`src/server/stage3Routes.ts:502`) with `guestEmail: 'AFF-A@dgoinks.test'` and `affiliateCode: affACode`. | Request enters handler and merges top-level `guestEmail` (`stage3Routes.ts:545-559`). |
-| 2 | Handler resolves `matchedAffProfile` owner email/phone and executes `isSelfReferralByIdentity(...)` (`stage3Routes.ts:1056`). | Normalized email/phone matches affiliate owner (`isSelf: true`). |
-| 3 | Branch at `stage3Routes.ts:1064` rejects attribution (`resolvedAffiliateCode = null`, `resolvedAffiliateUserId = null`) and records zero commissions. | **Handled Safely** |
-
-#### Conclusion
-**Fix Verified** - Affiliates cannot earn self-referral commissions by checking out as a guest or POS walk-in using their own email or normalized phone number.
-
----
-
-### Referral Link Redirect Open-Redirect Defense
-#### Summary
-| Field | Value |
-|---|---|
-| Issue Type | Unvalidated Redirect Target |
-| Impact | Medium |
-| Affected File | `src/server/unifiedPartnershipRoutes.ts:2190` |
-| Test Scenario | `GET /api/r/DGA-...?to=https://evil.example/phish` or `GET /api/r/DGA-...?to=//evil.example` |
-
-#### How It Was Fixed
-Applied `sanitizeSafeRelativeRedirectPath` (`src/server/affiliateAttributionHelpers.ts:60`) to all referral link redirect targets (`POST /api/affiliate/click` and `GET /api/r/:code`), rejecting external hosts, protocol-relative URLs, and non-root paths and falling back to safe internal `/#products`.
-
-#### Step-by-Step Trace
-| Step | What Happens in the Code | Outcome |
-|---|---|---|
-| 1 | Malicious `to=https://evil.example/phish` arrives at `GET /api/r/:code` (`src/server/unifiedPartnershipRoutes.ts:2190`). | Input enters redirect helper. |
-| 2 | `sanitizeSafeRelativeRedirectPath` checks leading `/`, rejects `//` and scheme protocols (`affiliateAttributionHelpers.ts:64-72`). | Unsafe external URL rejected. |
-| 3 | Response issues HTTP `302` redirect strictly to `/#products`. | **Handled Safely** |
-
-#### Conclusion
-**Fix Verified** - Referral links can only redirect browsers to safe internal application routes.
-
----
-
-### Non-Super-Admin Blocked from Historical Commission Ledger Posting
-#### Summary
-| Field | Value |
-|---|---|
-| Issue Type | Missing Role Escalation Boundary on Financial Ledger Recovery |
-| Impact | High |
-| Affected File | `src/server/prompt6FinanceRoutes.ts:4889` |
-| Test Scenario | Authenticated Finance Officer calls `POST /api/enterprise/finance/affiliate-reconciliation/approve` with `confirmApproval: true` |
-
-#### How It Was Fixed
-Enforced `const { isSuperAdmin } = await resolveUserGrants(db, user); if (!isSuperAdmin) return res.status(403)...` before calling `approveHistoricalCommissionReconciliation`, ensuring read-only Dry-Run preview never writes to the DB and ledger posting requires Super Admin authorization + explicit confirmation + audit reason.
-
-#### Step-by-Step Trace
-| Step | What Happens in the Code | Outcome |
-|---|---|---|
-| 1 | Request with Finance Officer session arrives at `POST /api/enterprise/finance/affiliate-reconciliation/approve` (`src/server/prompt6FinanceRoutes.ts:4885`). | Authenticated session resolved. |
-| 2 | Server evaluates `resolveUserGrants(db, user)` and checks `if (!isSuperAdmin)` (`src/server/prompt6FinanceRoutes.ts:4889-4890`). | Role check fails for non-Super-Admin (`isSuperAdmin === false`). |
-| 3 | Server immediately returns HTTP `403 Forbidden` with zero changes to `commission_records` or `wallet_ledger`. | **Handled Safely** |
-
-#### Conclusion
-**Fix Verified** - Only an authenticated Super Admin can approve and post historical commission reconciliation batches after reviewing the Dry-Run audit.
+## Hasil Pengujian & Verifikasi Terbaru
+- `src/shared/unifiedPartnership.test.ts` + `src/shared/historicalCommissionReconciliation.test.ts`: **12/12 subtest PASS (0 gagal)**
+- `src/server/affiliateMasterRebuild30Scenarios.test.ts` (30 Skenario Master Rebuild): **5/5 grup / 30 skenario PASS (0 gagal)**
+- `src/server/affiliateAudit20Scenarios.integration.test.ts` (20 Skenario Audit): **7/7 subtest PASS (0 gagal)**
+- `src/server/dgoinksHub.integration.test.ts` (Regresi DGOINKS HUB): **6/6 subtest PASS (0 gagal)**
+- `compile_applet` & `lint_applet`: **Lulus tanpa galat**
+- Verifikasi browser Playwright (`http://localhost:3000`, `1440x900` & `390x844`):
+  - `#home`, `#partnership`, `#login`, dan `/?ref=DGA-DEMO#products` dirender responsif (`scrollWidth: 390 === innerWidth: 390`), zero horizontal overflow, dan 0 galat server `5xx`.

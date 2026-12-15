@@ -2415,24 +2415,7 @@ export function registerStage2Routes(app: Express) {
                 });
               }
 
-              if (tierCode === 'reseller') {
-                const wh = await ensureResellerWarehouse(tx, {
-                  id: provisionedPartnerId,
-                  partnerCode: provisionedPartnerCode,
-                  businessName: application.companyOrStoreName,
-                  contactPerson: application.applicantName,
-                  phoneWhatsapp: application.phoneWhatsapp,
-                  cityProvince: application.cityProvince,
-                  publicAddress: provisionedPublicAddress,
-                });
-
-                if (linkedPkgOrder) {
-                  await tx
-                    .update(resellerPackageOrders)
-                    .set({ targetResellerWarehouseId: wh.id, updatedAt: nowIso })
-                    .where(eq(resellerPackageOrders.id, linkedPkgOrder.id));
-                }
-              }
+              // Zero-stock Affiliate Reseller model: do NOT create any physical reseller warehouse.
 
               if (tierCode === 'dgoinks_hub') {
                 let detailsObj: Record<string, unknown> = {};

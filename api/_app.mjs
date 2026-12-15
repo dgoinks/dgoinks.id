@@ -1242,6 +1242,7 @@ var init_enterpriseAdmin = __esm({
       "customers",
       "partners",
       "partnership_management",
+      "affiliate_center",
       "distributors",
       "hubs",
       "resellers",
@@ -1320,6 +1321,13 @@ var init_enterpriseAdmin = __esm({
         label: "Partnership Management",
         group: "PARTNERSHIP MANAGEMENT",
         description: "Centralized application verification, Rp50.000 Affiliate payment approval, partner activation, and audit trail across all tiers.",
+        actions: ["view", "create", "update", "approve", "reject", "export", "manage"]
+      },
+      {
+        key: "affiliate_center",
+        label: "Pusat Pengawasan Affiliate",
+        group: "PARTNERSHIP MANAGEMENT",
+        description: "Unified 18-menu Super Admin Affiliate oversight console: registration, Rp50k payments, activation, 8-stage traceability, wallets, payouts, fraud & DB audit.",
         actions: ["view", "create", "update", "approve", "reject", "export", "manage"]
       },
       {
@@ -1627,6 +1635,11 @@ var init_enterpriseAdmin = __esm({
           { moduleKey: "partnership_management", actionKey: "view" },
           { moduleKey: "partnership_management", actionKey: "approve" },
           { moduleKey: "partnership_management", actionKey: "export" },
+          { moduleKey: "affiliate_center", actionKey: "view" },
+          { moduleKey: "affiliate_center", actionKey: "update" },
+          { moduleKey: "affiliate_center", actionKey: "approve" },
+          { moduleKey: "affiliate_center", actionKey: "reject" },
+          { moduleKey: "affiliate_center", actionKey: "export" },
           { moduleKey: "finance", actionKey: "view" },
           { moduleKey: "finance", actionKey: "create" },
           { moduleKey: "finance", actionKey: "update" },
@@ -1687,6 +1700,7 @@ var init_enterpriseAdmin = __esm({
           { moduleKey: "customers", actionKey: "view" },
           { moduleKey: "partners", actionKey: "view" },
           { moduleKey: "partnership_management", actionKey: "view" },
+          { moduleKey: "affiliate_center", actionKey: "view" },
           { moduleKey: "distributors", actionKey: "view" },
           { moduleKey: "hubs", actionKey: "view" },
           { moduleKey: "resellers", actionKey: "view" },
@@ -5213,7 +5227,7 @@ function canSubmitPartnerApplication(params) {
 function canCancelPartnerApplication(status) {
   return status === "DRAFT" || status === "SUBMITTED" || status === "UNDER_REVIEW" || status === "REVISION_REQUIRED" || status === "APPROVED_PENDING_PAYMENT";
 }
-function canAdminApproveApplication(params) {
+function canAdminInitialApproveAffiliate(params) {
   if (params.applicantUserId && params.applicantUserId === params.actorUserId) {
     return { allowed: false, reason: "Admin tidak diperbolehkan menyetujui pengajuan miliknya sendiri." };
   }
@@ -5223,7 +5237,26 @@ function canAdminApproveApplication(params) {
   if (params.applicationStatus !== "SUBMITTED" && params.applicationStatus !== "UNDER_REVIEW") {
     return {
       allowed: false,
-      reason: `Pengajuan harus berada pada status SUBMITTED atau UNDER_REVIEW (saat ini: ${params.applicationStatus}).`
+      reason: `Persetujuan awal hanya dapat diberikan saat status SUBMITTED atau UNDER_REVIEW (saat ini: ${params.applicationStatus}).`
+    };
+  }
+  if (!params.hasAcceptedAgreement) {
+    return { allowed: false, reason: "Perjanjian kemitraan belum ditandatangani pemohon." };
+  }
+  return { allowed: true };
+}
+function canAdminApproveApplication(params) {
+  if (params.applicantUserId && params.applicantUserId === params.actorUserId) {
+    return { allowed: false, reason: "Admin tidak diperbolehkan menyetujui pengajuan miliknya sendiri." };
+  }
+  if (params.applicantEmail.trim().toLowerCase() === params.actorEmail.trim().toLowerCase()) {
+    return { allowed: false, reason: "Admin tidak diperbolehkan menyetujui pengajuan dengan email yang sama." };
+  }
+  const allowedAppStatuses = requiresRegistrationFee(params.tier) ? ["SUBMITTED", "UNDER_REVIEW", "APPROVED_PENDING_PAYMENT", "PAYMENT_VERIFIED"] : ["SUBMITTED", "UNDER_REVIEW"];
+  if (!allowedAppStatuses.includes(params.applicationStatus)) {
+    return {
+      allowed: false,
+      reason: `Pengajuan harus berada pada status peninjauan/pembayaran terverifikasi (saat ini: ${params.applicationStatus}).`
     };
   }
   if (!params.hasAcceptedAgreement) {
@@ -5238,14 +5271,23 @@ function canAdminApproveApplication(params) {
   return { allowed: true };
 }
 function canActivatePartnerMembership(params) {
+  if (requiresRegistrationFee(params.tier)) {
+    if (params.paymentStatus !== "PAID") {
+      return {
+        allowed: false,
+        reason: "Affiliate Reseller hanya dapat diaktifkan setelah pembayaran Rp50.000 terverifikasi PAID."
+      };
+    }
+    if (params.applicationStatus !== "APPROVED" && params.applicationStatus !== "PAYMENT_VERIFIED" && params.applicationStatus !== "APPROVED_PENDING_PAYMENT") {
+      return {
+        allowed: false,
+        reason: "Affiliate hanya dapat diaktifkan setelah persetujuan awal dan verifikasi pembayaran."
+      };
+    }
+    return { allowed: true };
+  }
   if (params.applicationStatus !== "APPROVED") {
     return { allowed: false, reason: "Mitra hanya dapat diaktifkan setelah pengajuan berstatus APPROVED." };
-  }
-  if (requiresRegistrationFee(params.tier) && params.paymentStatus !== "PAID") {
-    return {
-      allowed: false,
-      reason: "Affiliate Reseller hanya dapat diaktifkan setelah pembayaran Rp50.000 berstatus PAID."
-    };
   }
   return { allowed: true };
 }
@@ -5370,7 +5412,7 @@ function filterAdminApplicationsBySubmenu(rows, submenu) {
       return rows.filter((r) => {
         const appSt = getAppStatus(r);
         const actSt = getActStatus(r);
-        return appSt === "APPROVED" || appSt === "PRODUCT_DELIVERED" || appSt === "ACTIVE" || actSt === "ACTIVE" || actSt === "PENDING_ACTIVATION" || actSt === "SUSPENDED" || actSt === "REVOKED";
+        return appSt === "PAYMENT_VERIFIED" || appSt === "APPROVED" || appSt === "PRODUCT_DELIVERED" || appSt === "ACTIVE" || actSt === "ACTIVE" || actSt === "PENDING_ACTIVATION" || actSt === "SUSPENDED" || actSt === "REVOKED";
       });
     default:
       return rows;
@@ -5405,6 +5447,12 @@ function normalizeUnifiedToLegacyReview(status) {
     default:
       return "pending_review";
   }
+}
+function computeAffiliateConversionRate(clicks, orders2) {
+  if (!Number.isFinite(clicks) || clicks <= 0 || !Number.isFinite(orders2) || orders2 <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.round(orders2 / clicks * 1e3) / 10);
 }
 var AFFILIATE_RESELLER_REGISTRATION_FEE_IDR, AFFILIATE_RESELLER_AGREEMENT_VERSION, ACTIVE_PARTNERSHIP_TIERS;
 var init_unifiedPartnership = __esm({
@@ -9077,631 +9125,8 @@ var init_notificationEngine = __esm({
   }
 });
 
-// src/shared/resellerHybrid.ts
-function isNonNegativeIntOrNull(val) {
-  if (val === null || val === void 0) return true;
-  return Number.isInteger(val) && val >= 0;
-}
-function validateResellerPricingRuleInput(input) {
-  const errors = {};
-  if (!isNonNegativeIntOrNull(input.companyBasePrice)) {
-    errors.companyBasePrice = "Harga dasar perusahaan harus bilangan bulat >= 0.";
-  }
-  if (!isNonNegativeIntOrNull(input.resellerSpecialPrice)) {
-    errors.resellerSpecialPrice = "Harga khusus reseller harus bilangan bulat >= 0.";
-  }
-  if (!isNonNegativeIntOrNull(input.recommendedRetailPrice)) {
-    errors.recommendedRetailPrice = "Harga jual rekomendasi harus bilangan bulat >= 0.";
-  }
-  if (!isNonNegativeIntOrNull(input.minSellingPrice)) {
-    errors.minSellingPrice = "Batas minimum harga jual harus bilangan bulat >= 0.";
-  }
-  if (!isNonNegativeIntOrNull(input.maxSellingPrice)) {
-    errors.maxSellingPrice = "Batas maksimum harga jual harus bilangan bulat >= 0.";
-  }
-  if (input.minSellingPrice != null && input.maxSellingPrice != null && input.minSellingPrice > input.maxSellingPrice) {
-    errors.minSellingPrice = "Batas minimum harga jual tidak boleh lebih besar dari batas maksimum.";
-  }
-  if (input.recommendedRetailPrice != null) {
-    if (input.minSellingPrice != null && input.recommendedRetailPrice < input.minSellingPrice) {
-      errors.recommendedRetailPrice = "Harga jual rekomendasi tidak boleh di bawah batas minimum.";
-    }
-    if (input.maxSellingPrice != null && input.recommendedRetailPrice > input.maxSellingPrice) {
-      errors.recommendedRetailPrice = "Harga jual rekomendasi tidak boleh melebihi batas maksimum.";
-    }
-  }
-  if (input.isActive !== false) {
-    if (input.resellerSpecialPrice == null || input.resellerSpecialPrice <= 0) {
-      errors.resellerSpecialPrice = "Harga khusus reseller wajib diisi (> 0) saat kebijakan aktif.";
-    }
-    if (input.minSellingPrice == null || input.minSellingPrice <= 0) {
-      errors.minSellingPrice = "Batas minimum harga jual wajib diisi (> 0) saat kebijakan aktif.";
-    }
-    if (input.maxSellingPrice == null || input.maxSellingPrice <= 0) {
-      errors.maxSellingPrice = "Batas maksimum harga jual wajib diisi (> 0) saat kebijakan aktif.";
-    }
-  }
-  return {
-    valid: Object.keys(errors).length === 0,
-    errors
-  };
-}
-function validateResellerSellingPrice(params) {
-  const { rule, actualSellingPrice, productName } = params;
-  const label = productName ? `"${productName}"` : "produk ini";
-  if (!rule || rule.isActive === false) {
-    return {
-      valid: false,
-      reason: `Kebijakan harga reseller untuk ${label} belum diaktifkan oleh administrator.`,
-      normalizedPrice: 0,
-      resellerSpecialPrice: 0,
-      companyBasePrice: null
-    };
-  }
-  if (rule.resellerSpecialPrice == null || rule.resellerSpecialPrice <= 0 || rule.minSellingPrice == null || rule.maxSellingPrice == null) {
-    return {
-      valid: false,
-      reason: `Harga khusus reseller atau batas harga jual ${label} belum lengkap dikonfigurasi oleh administrator.`,
-      normalizedPrice: 0,
-      resellerSpecialPrice: 0,
-      companyBasePrice: rule.companyBasePrice ?? null
-    };
-  }
-  const candidate = actualSellingPrice == null ? rule.recommendedRetailPrice ?? rule.minSellingPrice : Number(actualSellingPrice);
-  if (!Number.isInteger(candidate) || candidate <= 0) {
-    return {
-      valid: false,
-      reason: `Harga jual aktual untuk ${label} harus bilangan bulat positif.`,
-      normalizedPrice: 0,
-      resellerSpecialPrice: rule.resellerSpecialPrice,
-      companyBasePrice: rule.companyBasePrice ?? null
-    };
-  }
-  if (candidate < rule.minSellingPrice) {
-    return {
-      valid: false,
-      reason: `Harga jual ${label} (Rp${candidate.toLocaleString("id-ID")}) di bawah batas minimum perusahaan (Rp${rule.minSellingPrice.toLocaleString("id-ID")}).`,
-      normalizedPrice: candidate,
-      resellerSpecialPrice: rule.resellerSpecialPrice,
-      companyBasePrice: rule.companyBasePrice ?? null
-    };
-  }
-  if (candidate > rule.maxSellingPrice) {
-    return {
-      valid: false,
-      reason: `Harga jual ${label} (Rp${candidate.toLocaleString("id-ID")}) melebihi batas maksimum perusahaan (Rp${rule.maxSellingPrice.toLocaleString("id-ID")}).`,
-      normalizedPrice: candidate,
-      resellerSpecialPrice: rule.resellerSpecialPrice,
-      companyBasePrice: rule.companyBasePrice ?? null
-    };
-  }
-  return {
-    valid: true,
-    normalizedPrice: candidate,
-    resellerSpecialPrice: rule.resellerSpecialPrice,
-    companyBasePrice: rule.companyBasePrice ?? null
-  };
-}
-function computeItemGrossProfit(params) {
-  const unitMargin = Math.round(params.actualSellingPrice) - Math.round(params.resellerSpecialPrice);
-  return unitMargin * Math.max(0, Math.round(params.quantity));
-}
-function computeFulfillmentMode(sourceTypes) {
-  const hasOwn = sourceTypes.some((s) => s === "reseller_own_stock");
-  const hasDropship = sourceTypes.some((s) => s === "dropship_hub" || s === "dropship_central");
-  if (hasOwn && hasDropship) return "hybrid";
-  if (hasOwn) return "own_stock";
-  return "dropship";
-}
-function evaluateHybridCartSources(params) {
-  const errors = [];
-  const sourceChangeWarnings = [];
-  if (!params.items.length) {
-    return {
-      valid: false,
-      errors: ["Keranjang pesanan reseller masih kosong."],
-      fulfillmentMode: "own_stock",
-      requiresSourceChangeConfirmation: false,
-      sourceChangeWarnings: [],
-      distinctWarehouseCount: 0,
-      totalSubtotalAmount: 0,
-      totalShippingAmount: 0,
-      totalEstimatedGrossProfit: 0,
-      grandTotalAmount: 0
-    };
-  }
-  const demandByStockKey = /* @__PURE__ */ new Map();
-  const shippingByWarehouse = /* @__PURE__ */ new Map();
-  let totalSubtotalAmount = 0;
-  let totalEstimatedGrossProfit = 0;
-  for (const item of params.items) {
-    if (!FULFILLMENT_SOURCE_TYPES.includes(item.fulfillmentSourceType)) {
-      errors.push(`Sumber pemenuhan untuk "${item.productName}" tidak valid.`);
-      continue;
-    }
-    if (!item.warehouseId || !item.warehouseId.trim()) {
-      errors.push(`Gudang sumber pemenuhan untuk "${item.productName}" belum dipilih.`);
-      continue;
-    }
-    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-      errors.push(`Kuantitas untuk "${item.productName}" harus bilangan bulat positif.`);
-      continue;
-    }
-    const variantKey = item.variantId ? item.variantId : "__BASE__";
-    const stockKey = `${item.warehouseId}::${item.productId}::${variantKey}`;
-    const prevDemand = demandByStockKey.get(stockKey)?.needed ?? 0;
-    demandByStockKey.set(stockKey, {
-      needed: prevDemand + item.quantity,
-      label: `${item.productName} (${item.warehouseLabel})`
-    });
-    const lineSubtotal = Math.round(item.unitSellingPrice) * item.quantity;
-    totalSubtotalAmount += lineSubtotal;
-    totalEstimatedGrossProfit += computeItemGrossProfit({
-      actualSellingPrice: item.unitSellingPrice,
-      resellerSpecialPrice: item.resellerSpecialPrice,
-      quantity: item.quantity
-    });
-    const existingWhShip = shippingByWarehouse.get(item.warehouseId) ?? 0;
-    shippingByWarehouse.set(
-      item.warehouseId,
-      Math.max(existingWhShip, Math.max(0, Math.round(item.shippingFeeForSource || 0)))
-    );
-    if (item.previousSourceType && (item.previousSourceType !== item.fulfillmentSourceType || item.previousWarehouseId && item.previousWarehouseId !== item.warehouseId)) {
-      const reasons = [];
-      if (item.previousUnitSellingPrice != null && item.previousUnitSellingPrice !== item.unitSellingPrice) {
-        reasons.push(
-          `harga berubah dari Rp${item.previousUnitSellingPrice.toLocaleString("id-ID")} menjadi Rp${item.unitSellingPrice.toLocaleString("id-ID")}`
-        );
-      }
-      if (item.previousShippingFee != null && item.previousShippingFee !== item.shippingFeeForSource) {
-        reasons.push(
-          `ongkos kirim sumber berubah dari Rp${item.previousShippingFee.toLocaleString("id-ID")} menjadi Rp${item.shippingFeeForSource.toLocaleString("id-ID")}`
-        );
-      }
-      if (item.previousEtaLabel && item.previousEtaLabel !== item.etaLabel) {
-        reasons.push(`estimasi pengiriman berubah (${item.previousEtaLabel} \u2192 ${item.etaLabel})`);
-      }
-      if (reasons.length > 0) {
-        sourceChangeWarnings.push({
-          lineKey: item.lineKey,
-          productName: item.productName,
-          reasons
-        });
-      }
-    }
-  }
-  for (const [stockKey, demand] of demandByStockKey.entries()) {
-    const avail = params.warehouseAvailableStockByKey.get(stockKey) ?? 0;
-    if (demand.needed > avail) {
-      errors.push(
-        `Stok tidak mencukupi untuk ${demand.label}: diminta ${demand.needed}, tersedia ${avail}.`
-      );
-    }
-  }
-  let totalShippingAmount = 0;
-  for (const fee of shippingByWarehouse.values()) {
-    totalShippingAmount += fee;
-  }
-  const requiresSourceChangeConfirmation = sourceChangeWarnings.length > 0 && params.confirmSourceChanges !== true;
-  if (requiresSourceChangeConfirmation) {
-    errors.push(
-      "Perubahan sumber stok memengaruhi harga, ongkos kirim, atau estimasi pengiriman. Konfirmasi diperlukan sebelum melanjutkan pesanan."
-    );
-  }
-  return {
-    valid: errors.length === 0,
-    errors,
-    fulfillmentMode: computeFulfillmentMode(params.items.map((i) => i.fulfillmentSourceType)),
-    requiresSourceChangeConfirmation,
-    sourceChangeWarnings,
-    distinctWarehouseCount: shippingByWarehouse.size,
-    totalSubtotalAmount,
-    totalShippingAmount,
-    totalEstimatedGrossProfit,
-    grandTotalAmount: totalSubtotalAmount + totalShippingAmount
-  };
-}
-function resolveStockOwnerFromWarehouse(warehouse) {
-  switch (warehouse.warehouseType) {
-    case "reseller":
-      return {
-        stockOwnerType: "reseller",
-        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
-      };
-    case "dgoinks_hub":
-      return {
-        stockOwnerType: "dgoinks_hub",
-        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
-      };
-    case "distributor":
-      return {
-        stockOwnerType: "distributor",
-        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
-      };
-    default:
-      return {
-        stockOwnerType: "company",
-        stockOwnerPartnerId: null
-      };
-  }
-}
-var FULFILLMENT_SOURCE_TYPES;
-var init_resellerHybrid = __esm({
-  "src/shared/resellerHybrid.ts"() {
-    FULFILLMENT_SOURCE_TYPES = [
-      "reseller_own_stock",
-      "dropship_hub",
-      "dropship_central"
-    ];
-  }
-});
-
-// src/server/inventoryHelpers.ts
-import crypto9 from "node:crypto";
-import { and as and4, eq as eq5, inArray as inArray4, sql as sql2 } from "drizzle-orm";
-async function upsertBalanceAndSyncLegacyStock(tx, params) {
-  const variantKey = params.variantId || "__BASE__";
-  const existing = await tx.select().from(inventoryBalances).where(
-    and4(
-      eq5(inventoryBalances.productId, params.productId),
-      eq5(inventoryBalances.variantKey, variantKey),
-      eq5(inventoryBalances.warehouseId, params.warehouseId)
-    )
-  ).limit(1);
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const availDelta = params.availableDelta ?? 0;
-  const resDelta = params.reservedDelta ?? 0;
-  const incDelta = params.incomingDelta ?? 0;
-  const outDelta = params.outgoingDelta ?? 0;
-  let beforeAvailable = 0;
-  let afterAvailable = 0;
-  if (existing.length === 0) {
-    if (availDelta < 0) {
-      throw new Error(
-        "Insufficient available stock for this operation. Negative stock is prohibited."
-      );
-    }
-    afterAvailable = availDelta;
-    await tx.insert(inventoryBalances).values({
-      id: crypto9.randomUUID(),
-      productId: params.productId,
-      variantId: params.variantId,
-      variantKey,
-      warehouseId: params.warehouseId,
-      quantityAvailable: Math.max(0, availDelta),
-      quantityReserved: Math.max(0, resDelta),
-      quantityIncoming: Math.max(0, incDelta),
-      quantityOutgoing: Math.max(0, outDelta),
-      reorderThreshold: params.reorderThreshold ?? 10,
-      updatedAt: nowIso
-    });
-  } else {
-    const row = existing[0];
-    beforeAvailable = row.quantityAvailable;
-    afterAvailable = row.quantityAvailable + availDelta;
-    if (afterAvailable < 0) {
-      throw new Error(
-        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
-      );
-    }
-    await tx.update(inventoryBalances).set({
-      quantityAvailable: afterAvailable,
-      quantityReserved: Math.max(0, row.quantityReserved + resDelta),
-      quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
-      quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
-      reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
-      updatedAt: nowIso
-    }).where(eq5(inventoryBalances.id, row.id));
-  }
-  const whRows = await tx.select({
-    id: warehouses.id,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId
-  }).from(warehouses).where(eq5(warehouses.id, params.warehouseId)).limit(1);
-  if (whRows.length > 0 && whRows[0].warehouseType !== "reseller") {
-    const wh = whRows[0];
-    const totalProdRows = await tx.select({
-      avail: sql2`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
-      resv: sql2`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`
-    }).from(inventoryBalances).where(
-      and4(
-        eq5(inventoryBalances.productId, params.productId),
-        eq5(inventoryBalances.warehouseId, params.warehouseId)
-      )
-    );
-    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
-    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
-    const locLabel = wh.partnerProfileId ? wh.name : "Central Warehouse";
-    const stockRows = await tx.select({ id: inventoryStocks.id }).from(inventoryStocks).where(
-      and4(
-        eq5(inventoryStocks.productId, params.productId),
-        eq5(inventoryStocks.locationLabel, locLabel)
-      )
-    ).limit(1);
-    if (stockRows.length > 0) {
-      await tx.update(inventoryStocks).set({
-        quantityAvailable: totalAvail,
-        quantityReserved: totalResv,
-        updatedAt: nowIso
-      }).where(eq5(inventoryStocks.id, stockRows[0].id));
-    } else {
-      await tx.insert(inventoryStocks).values({
-        id: crypto9.randomUUID(),
-        productId: params.productId,
-        partnerProfileId: wh.partnerProfileId,
-        locationLabel: locLabel,
-        quantityAvailable: totalAvail,
-        quantityReserved: totalResv,
-        updatedAt: nowIso
-      });
-    }
-  }
-  return { beforeAvailable, afterAvailable };
-}
-async function ensureResellerWarehouse(txOrDb, partner) {
-  const existing = await txOrDb.select({
-    id: warehouses.id,
-    code: warehouses.code,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId,
-    cityProvince: warehouses.cityProvince
-  }).from(warehouses).where(
-    and4(
-      eq5(warehouses.partnerProfileId, partner.id),
-      eq5(warehouses.warehouseType, "reseller")
-    )
-  ).limit(1);
-  if (existing.length > 0) {
-    return existing[0];
-  }
-  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase();
-  const whCode = `WH-RSL-${sanitizedCode || crypto9.randomBytes(3).toString("hex").toUpperCase()}`;
-  const whId = `wh-rsl-${partner.id}`;
-  const whName = `${partner.businessName} \u2014 Own Stock`;
-  await txOrDb.insert(warehouses).values({
-    id: whId,
-    code: whCode,
-    name: whName,
-    warehouseType: "reseller",
-    partnerProfileId: partner.id,
-    address: partner.publicAddress || partner.cityProvince,
-    cityProvince: partner.cityProvince,
-    contactPerson: partner.contactPerson,
-    phone: partner.phoneWhatsapp,
-    status: "active"
-  }).onConflictDoNothing();
-  const created = await txOrDb.select({
-    id: warehouses.id,
-    code: warehouses.code,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId,
-    cityProvince: warehouses.cityProvince
-  }).from(warehouses).where(eq5(warehouses.id, whId)).limit(1);
-  if (created.length > 0) {
-    return created[0];
-  }
-  const fallback = await txOrDb.select({
-    id: warehouses.id,
-    code: warehouses.code,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId,
-    cityProvince: warehouses.cityProvince
-  }).from(warehouses).where(
-    and4(
-      eq5(warehouses.partnerProfileId, partner.id),
-      eq5(warehouses.warehouseType, "reseller")
-    )
-  ).limit(1);
-  return fallback[0];
-}
-async function ensureHubWarehouse(txOrDb, partner) {
-  const existing = await txOrDb.select({
-    id: warehouses.id,
-    code: warehouses.code,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId,
-    cityProvince: warehouses.cityProvince
-  }).from(warehouses).where(
-    and4(
-      eq5(warehouses.partnerProfileId, partner.id),
-      eq5(warehouses.warehouseType, "dgoinks_hub")
-    )
-  ).limit(1);
-  if (existing.length > 0) {
-    return existing[0];
-  }
-  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase();
-  const whCode = `WH-HUB-${sanitizedCode || crypto9.randomBytes(3).toString("hex").toUpperCase()}`;
-  const whId = `wh-hub-${partner.id}`;
-  const whName = `${partner.businessName} \u2014 DGOINKS Hub`;
-  await txOrDb.insert(warehouses).values({
-    id: whId,
-    code: whCode,
-    name: whName,
-    warehouseType: "dgoinks_hub",
-    partnerProfileId: partner.id,
-    address: partner.publicAddress || partner.cityProvince,
-    cityProvince: partner.cityProvince,
-    contactPerson: partner.contactPerson,
-    phone: partner.phoneWhatsapp,
-    status: "active"
-  }).onConflictDoNothing();
-  const created = await txOrDb.select({
-    id: warehouses.id,
-    code: warehouses.code,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId,
-    cityProvince: warehouses.cityProvince
-  }).from(warehouses).where(eq5(warehouses.id, whId)).limit(1);
-  if (created.length > 0) {
-    return created[0];
-  }
-  const fallback = await txOrDb.select({
-    id: warehouses.id,
-    code: warehouses.code,
-    name: warehouses.name,
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId,
-    cityProvince: warehouses.cityProvince
-  }).from(warehouses).where(
-    and4(
-      eq5(warehouses.partnerProfileId, partner.id),
-      eq5(warehouses.warehouseType, "dgoinks_hub")
-    )
-  ).limit(1);
-  return fallback[0];
-}
-async function getWarehouseOwnerMeta(txOrDb, warehouseId) {
-  const rows = await txOrDb.select({
-    warehouseType: warehouses.warehouseType,
-    partnerProfileId: warehouses.partnerProfileId
-  }).from(warehouses).where(eq5(warehouses.id, warehouseId)).limit(1);
-  if (rows.length === 0) {
-    return { stockOwnerType: "company", stockOwnerPartnerId: null };
-  }
-  return resolveStockOwnerFromWarehouse(rows[0]);
-}
-async function releaseOrderStockReservationsTx(tx, params) {
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const activeReservations = await tx.select().from(stockReservations).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
-  const entries = activeReservations.length > 0 ? activeReservations.map((r) => ({
-    productId: r.productId,
-    variantId: r.variantId,
-    warehouseId: r.warehouseId,
-    quantity: r.quantityReserved
-  })) : params.items.map((item) => ({
-    productId: item.productId,
-    variantId: item.variantId,
-    warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
-    quantity: item.quantity
-  }));
-  for (const entry of entries) {
-    const ownerMeta = await getWarehouseOwnerMeta(tx, entry.warehouseId);
-    const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
-      productId: entry.productId,
-      variantId: entry.variantId,
-      warehouseId: entry.warehouseId,
-      availableDelta: entry.quantity,
-      reservedDelta: -entry.quantity
-    });
-    await tx.insert(inventoryMovements).values({
-      id: crypto9.randomUUID(),
-      productId: entry.productId,
-      variantId: entry.variantId,
-      warehouseId: entry.warehouseId,
-      movementType: "adjustment_increase",
-      quantityDelta: entry.quantity,
-      quantityBefore: beforeAvailable,
-      quantityAfter: afterAvailable,
-      referenceType: "order",
-      referenceId: params.orderId,
-      stockOwnerType: ownerMeta.stockOwnerType,
-      stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
-      reason: params.reason || `Released reserved stock upon order ${params.orderNumber} cancellation`,
-      actorUserId: params.actorUserId
-    });
-  }
-  await tx.update(stockReservations).set({ status: "released", updatedAt: nowIso }).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
-}
-async function commitOrderStockReservationsTx(tx, params) {
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const activeReservations = await tx.select().from(stockReservations).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
-  const entries = activeReservations.length > 0 ? activeReservations.map((r) => ({
-    productId: r.productId,
-    variantId: r.variantId,
-    warehouseId: r.warehouseId,
-    quantity: r.quantityReserved
-  })) : params.items.map((item) => ({
-    productId: item.productId,
-    variantId: item.variantId,
-    warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
-    quantity: item.quantity
-  }));
-  for (const entry of entries) {
-    await upsertBalanceAndSyncLegacyStock(tx, {
-      productId: entry.productId,
-      variantId: entry.variantId,
-      warehouseId: entry.warehouseId,
-      reservedDelta: -entry.quantity
-    });
-  }
-  await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
-}
-async function checkAndNotifyHubLowStock(db, params) {
-  if (!params.warehouseId || params.items.length === 0) return 0;
-  const productIds = Array.from(new Set(params.items.map((i) => i.productId).filter(Boolean)));
-  if (productIds.length === 0) return 0;
-  const [balRows, extRows, prodRows] = await Promise.all([
-    db.select().from(inventoryBalances).where(
-      and4(
-        eq5(inventoryBalances.warehouseId, params.warehouseId),
-        inArray4(inventoryBalances.productId, productIds)
-      )
-    ),
-    db.select().from(hubStockExtensions).where(
-      and4(
-        eq5(hubStockExtensions.warehouseId, params.warehouseId),
-        inArray4(hubStockExtensions.productId, productIds)
-      )
-    ),
-    db.select({ id: products.id, name: products.name }).from(products).where(inArray4(products.id, productIds))
-  ]);
-  const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
-  const prodNameMap = new Map(prodRows.map((p) => [p.id, p.name]));
-  const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  let alerted = 0;
-  for (const item of params.items) {
-    const vKey = item.variantId || "__BASE__";
-    const bal = balRows.find((b) => b.productId === item.productId && b.variantKey === vKey);
-    if (!bal) continue;
-    const ext = extMap.get(`${item.productId}::${vKey}`);
-    const threshold = ext?.minStockThreshold ?? bal.reorderThreshold ?? 5;
-    if (bal.quantityAvailable > threshold) continue;
-    const pName = item.productName || prodNameMap.get(item.productId) || item.productId;
-    alerted += 1;
-    if (params.hubOwnerUserId) {
-      await createAndQueueBusinessNotification(db, {
-        recipientUserId: params.hubOwnerUserId,
-        category: "inventory",
-        messageGroup: "operational",
-        notificationType: "hub_low_stock",
-        title: `Stok Menipis: ${pName}`,
-        message: `Stok tersedia ${pName} di ${params.hubName} tersisa ${bal.quantityAvailable} unit (batas minimum ${threshold} unit). Segera ajukan Pengadaan Stok ke Pusat.`,
-        relatedEntityType: "inventory_balances",
-        relatedRecordId: bal.id,
-        priority: "high",
-        idempotencyKey: `hub_low_stock:${params.hubPartnerId}:${item.productId}:${vKey}:${todayKey}`
-      }).catch(() => void 0);
-    }
-    await emitAdminNotification(db, {
-      category: "low_stock",
-      title: `Stok Menipis di ${params.hubName}`,
-      message: `${params.hubName}: stok ${pName} tersisa ${bal.quantityAvailable} unit (min ${threshold}).`,
-      severity: "warning",
-      targetEntity: "inventory_balances",
-      targetId: bal.id,
-      createdByUserId: params.actorUserId ?? null
-    }).catch(() => void 0);
-  }
-  return alerted;
-}
-var init_inventoryHelpers = __esm({
-  "src/server/inventoryHelpers.ts"() {
-    init_schema();
-    init_resellerHybrid();
-    init_enterpriseNotifications();
-    init_notificationEngine();
-  }
-});
-
 // src/shared/hubHybridPayment.ts
-import crypto10 from "node:crypto";
+import crypto9 from "node:crypto";
 function maskBankAccountNumber(raw) {
   const cleaned = String(raw ?? "").trim();
   if (!cleaned) return null;
@@ -9989,13 +9414,13 @@ function evaluateWebhookSignature(input) {
   if (!/^[a-f0-9]{64}$/.test(providedHex)) {
     return { valid: false, reason: "Format signature HMAC-SHA256 tidak valid." };
   }
-  const expectedHex = crypto10.createHmac("sha256", secret).update(input.rawBody, "utf8").digest("hex").toLowerCase();
+  const expectedHex = crypto9.createHmac("sha256", secret).update(input.rawBody, "utf8").digest("hex").toLowerCase();
   const providedBuf = Buffer.from(providedHex, "hex");
   const expectedBuf = Buffer.from(expectedHex, "hex");
   if (providedBuf.length !== expectedBuf.length) {
     return { valid: false, reason: "Signature webhook tidak cocok." };
   }
-  if (!crypto10.timingSafeEqual(providedBuf, expectedBuf)) {
+  if (!crypto9.timingSafeEqual(providedBuf, expectedBuf)) {
     return { valid: false, reason: "Signature webhook tidak cocok." };
   }
   return { valid: true };
@@ -10068,6 +9493,629 @@ function computeThreeGroupFinancialLedger(input) {
 }
 var init_hubHybridPayment = __esm({
   "src/shared/hubHybridPayment.ts"() {
+  }
+});
+
+// src/shared/resellerHybrid.ts
+function isNonNegativeIntOrNull(val) {
+  if (val === null || val === void 0) return true;
+  return Number.isInteger(val) && val >= 0;
+}
+function validateResellerPricingRuleInput(input) {
+  const errors = {};
+  if (!isNonNegativeIntOrNull(input.companyBasePrice)) {
+    errors.companyBasePrice = "Harga dasar perusahaan harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.resellerSpecialPrice)) {
+    errors.resellerSpecialPrice = "Harga khusus reseller harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.recommendedRetailPrice)) {
+    errors.recommendedRetailPrice = "Harga jual rekomendasi harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.minSellingPrice)) {
+    errors.minSellingPrice = "Batas minimum harga jual harus bilangan bulat >= 0.";
+  }
+  if (!isNonNegativeIntOrNull(input.maxSellingPrice)) {
+    errors.maxSellingPrice = "Batas maksimum harga jual harus bilangan bulat >= 0.";
+  }
+  if (input.minSellingPrice != null && input.maxSellingPrice != null && input.minSellingPrice > input.maxSellingPrice) {
+    errors.minSellingPrice = "Batas minimum harga jual tidak boleh lebih besar dari batas maksimum.";
+  }
+  if (input.recommendedRetailPrice != null) {
+    if (input.minSellingPrice != null && input.recommendedRetailPrice < input.minSellingPrice) {
+      errors.recommendedRetailPrice = "Harga jual rekomendasi tidak boleh di bawah batas minimum.";
+    }
+    if (input.maxSellingPrice != null && input.recommendedRetailPrice > input.maxSellingPrice) {
+      errors.recommendedRetailPrice = "Harga jual rekomendasi tidak boleh melebihi batas maksimum.";
+    }
+  }
+  if (input.isActive !== false) {
+    if (input.resellerSpecialPrice == null || input.resellerSpecialPrice <= 0) {
+      errors.resellerSpecialPrice = "Harga khusus reseller wajib diisi (> 0) saat kebijakan aktif.";
+    }
+    if (input.minSellingPrice == null || input.minSellingPrice <= 0) {
+      errors.minSellingPrice = "Batas minimum harga jual wajib diisi (> 0) saat kebijakan aktif.";
+    }
+    if (input.maxSellingPrice == null || input.maxSellingPrice <= 0) {
+      errors.maxSellingPrice = "Batas maksimum harga jual wajib diisi (> 0) saat kebijakan aktif.";
+    }
+  }
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors
+  };
+}
+function validateResellerSellingPrice(params) {
+  const { rule, actualSellingPrice, productName } = params;
+  const label = productName ? `"${productName}"` : "produk ini";
+  if (!rule || rule.isActive === false) {
+    return {
+      valid: false,
+      reason: `Kebijakan harga reseller untuk ${label} belum diaktifkan oleh administrator.`,
+      normalizedPrice: 0,
+      resellerSpecialPrice: 0,
+      companyBasePrice: null
+    };
+  }
+  if (rule.resellerSpecialPrice == null || rule.resellerSpecialPrice <= 0 || rule.minSellingPrice == null || rule.maxSellingPrice == null) {
+    return {
+      valid: false,
+      reason: `Harga khusus reseller atau batas harga jual ${label} belum lengkap dikonfigurasi oleh administrator.`,
+      normalizedPrice: 0,
+      resellerSpecialPrice: 0,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  const candidate = actualSellingPrice == null ? rule.recommendedRetailPrice ?? rule.minSellingPrice : Number(actualSellingPrice);
+  if (!Number.isInteger(candidate) || candidate <= 0) {
+    return {
+      valid: false,
+      reason: `Harga jual aktual untuk ${label} harus bilangan bulat positif.`,
+      normalizedPrice: 0,
+      resellerSpecialPrice: rule.resellerSpecialPrice,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  if (candidate < rule.minSellingPrice) {
+    return {
+      valid: false,
+      reason: `Harga jual ${label} (Rp${candidate.toLocaleString("id-ID")}) di bawah batas minimum perusahaan (Rp${rule.minSellingPrice.toLocaleString("id-ID")}).`,
+      normalizedPrice: candidate,
+      resellerSpecialPrice: rule.resellerSpecialPrice,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  if (candidate > rule.maxSellingPrice) {
+    return {
+      valid: false,
+      reason: `Harga jual ${label} (Rp${candidate.toLocaleString("id-ID")}) melebihi batas maksimum perusahaan (Rp${rule.maxSellingPrice.toLocaleString("id-ID")}).`,
+      normalizedPrice: candidate,
+      resellerSpecialPrice: rule.resellerSpecialPrice,
+      companyBasePrice: rule.companyBasePrice ?? null
+    };
+  }
+  return {
+    valid: true,
+    normalizedPrice: candidate,
+    resellerSpecialPrice: rule.resellerSpecialPrice,
+    companyBasePrice: rule.companyBasePrice ?? null
+  };
+}
+function computeItemGrossProfit(params) {
+  const unitMargin = Math.round(params.actualSellingPrice) - Math.round(params.resellerSpecialPrice);
+  return unitMargin * Math.max(0, Math.round(params.quantity));
+}
+function computeFulfillmentMode(sourceTypes) {
+  const hasOwn = sourceTypes.some((s) => s === "reseller_own_stock");
+  const hasDropship = sourceTypes.some((s) => s === "dropship_hub" || s === "dropship_central");
+  if (hasOwn && hasDropship) return "hybrid";
+  if (hasOwn) return "own_stock";
+  return "dropship";
+}
+function evaluateHybridCartSources(params) {
+  const errors = [];
+  const sourceChangeWarnings = [];
+  if (!params.items.length) {
+    return {
+      valid: false,
+      errors: ["Keranjang pesanan reseller masih kosong."],
+      fulfillmentMode: "own_stock",
+      requiresSourceChangeConfirmation: false,
+      sourceChangeWarnings: [],
+      distinctWarehouseCount: 0,
+      totalSubtotalAmount: 0,
+      totalShippingAmount: 0,
+      totalEstimatedGrossProfit: 0,
+      grandTotalAmount: 0
+    };
+  }
+  const demandByStockKey = /* @__PURE__ */ new Map();
+  const shippingByWarehouse = /* @__PURE__ */ new Map();
+  let totalSubtotalAmount = 0;
+  let totalEstimatedGrossProfit = 0;
+  for (const item of params.items) {
+    if (!FULFILLMENT_SOURCE_TYPES.includes(item.fulfillmentSourceType)) {
+      errors.push(`Sumber pemenuhan untuk "${item.productName}" tidak valid.`);
+      continue;
+    }
+    if (!item.warehouseId || !item.warehouseId.trim()) {
+      errors.push(`Gudang sumber pemenuhan untuk "${item.productName}" belum dipilih.`);
+      continue;
+    }
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      errors.push(`Kuantitas untuk "${item.productName}" harus bilangan bulat positif.`);
+      continue;
+    }
+    const variantKey = item.variantId ? item.variantId : "__BASE__";
+    const stockKey = `${item.warehouseId}::${item.productId}::${variantKey}`;
+    const prevDemand = demandByStockKey.get(stockKey)?.needed ?? 0;
+    demandByStockKey.set(stockKey, {
+      needed: prevDemand + item.quantity,
+      label: `${item.productName} (${item.warehouseLabel})`
+    });
+    const lineSubtotal = Math.round(item.unitSellingPrice) * item.quantity;
+    totalSubtotalAmount += lineSubtotal;
+    totalEstimatedGrossProfit += computeItemGrossProfit({
+      actualSellingPrice: item.unitSellingPrice,
+      resellerSpecialPrice: item.resellerSpecialPrice,
+      quantity: item.quantity
+    });
+    const existingWhShip = shippingByWarehouse.get(item.warehouseId) ?? 0;
+    shippingByWarehouse.set(
+      item.warehouseId,
+      Math.max(existingWhShip, Math.max(0, Math.round(item.shippingFeeForSource || 0)))
+    );
+    if (item.previousSourceType && (item.previousSourceType !== item.fulfillmentSourceType || item.previousWarehouseId && item.previousWarehouseId !== item.warehouseId)) {
+      const reasons = [];
+      if (item.previousUnitSellingPrice != null && item.previousUnitSellingPrice !== item.unitSellingPrice) {
+        reasons.push(
+          `harga berubah dari Rp${item.previousUnitSellingPrice.toLocaleString("id-ID")} menjadi Rp${item.unitSellingPrice.toLocaleString("id-ID")}`
+        );
+      }
+      if (item.previousShippingFee != null && item.previousShippingFee !== item.shippingFeeForSource) {
+        reasons.push(
+          `ongkos kirim sumber berubah dari Rp${item.previousShippingFee.toLocaleString("id-ID")} menjadi Rp${item.shippingFeeForSource.toLocaleString("id-ID")}`
+        );
+      }
+      if (item.previousEtaLabel && item.previousEtaLabel !== item.etaLabel) {
+        reasons.push(`estimasi pengiriman berubah (${item.previousEtaLabel} \u2192 ${item.etaLabel})`);
+      }
+      if (reasons.length > 0) {
+        sourceChangeWarnings.push({
+          lineKey: item.lineKey,
+          productName: item.productName,
+          reasons
+        });
+      }
+    }
+  }
+  for (const [stockKey, demand] of demandByStockKey.entries()) {
+    const avail = params.warehouseAvailableStockByKey.get(stockKey) ?? 0;
+    if (demand.needed > avail) {
+      errors.push(
+        `Stok tidak mencukupi untuk ${demand.label}: diminta ${demand.needed}, tersedia ${avail}.`
+      );
+    }
+  }
+  let totalShippingAmount = 0;
+  for (const fee of shippingByWarehouse.values()) {
+    totalShippingAmount += fee;
+  }
+  const requiresSourceChangeConfirmation = sourceChangeWarnings.length > 0 && params.confirmSourceChanges !== true;
+  if (requiresSourceChangeConfirmation) {
+    errors.push(
+      "Perubahan sumber stok memengaruhi harga, ongkos kirim, atau estimasi pengiriman. Konfirmasi diperlukan sebelum melanjutkan pesanan."
+    );
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+    fulfillmentMode: computeFulfillmentMode(params.items.map((i) => i.fulfillmentSourceType)),
+    requiresSourceChangeConfirmation,
+    sourceChangeWarnings,
+    distinctWarehouseCount: shippingByWarehouse.size,
+    totalSubtotalAmount,
+    totalShippingAmount,
+    totalEstimatedGrossProfit,
+    grandTotalAmount: totalSubtotalAmount + totalShippingAmount
+  };
+}
+function resolveStockOwnerFromWarehouse(warehouse) {
+  switch (warehouse.warehouseType) {
+    case "reseller":
+      return {
+        stockOwnerType: "reseller",
+        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
+      };
+    case "dgoinks_hub":
+      return {
+        stockOwnerType: "dgoinks_hub",
+        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
+      };
+    case "distributor":
+      return {
+        stockOwnerType: "distributor",
+        stockOwnerPartnerId: warehouse.partnerProfileId ?? null
+      };
+    default:
+      return {
+        stockOwnerType: "company",
+        stockOwnerPartnerId: null
+      };
+  }
+}
+var FULFILLMENT_SOURCE_TYPES;
+var init_resellerHybrid = __esm({
+  "src/shared/resellerHybrid.ts"() {
+    FULFILLMENT_SOURCE_TYPES = [
+      "reseller_own_stock",
+      "dropship_hub",
+      "dropship_central"
+    ];
+  }
+});
+
+// src/server/inventoryHelpers.ts
+import crypto10 from "node:crypto";
+import { and as and4, eq as eq5, inArray as inArray4, sql as sql2 } from "drizzle-orm";
+async function upsertBalanceAndSyncLegacyStock(tx, params) {
+  const variantKey = params.variantId || "__BASE__";
+  const existing = await tx.select().from(inventoryBalances).where(
+    and4(
+      eq5(inventoryBalances.productId, params.productId),
+      eq5(inventoryBalances.variantKey, variantKey),
+      eq5(inventoryBalances.warehouseId, params.warehouseId)
+    )
+  ).limit(1);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const availDelta = params.availableDelta ?? 0;
+  const resDelta = params.reservedDelta ?? 0;
+  const incDelta = params.incomingDelta ?? 0;
+  const outDelta = params.outgoingDelta ?? 0;
+  let beforeAvailable = 0;
+  let afterAvailable = 0;
+  if (existing.length === 0) {
+    if (availDelta < 0) {
+      throw new Error(
+        "Insufficient available stock for this operation. Negative stock is prohibited."
+      );
+    }
+    afterAvailable = availDelta;
+    await tx.insert(inventoryBalances).values({
+      id: crypto10.randomUUID(),
+      productId: params.productId,
+      variantId: params.variantId,
+      variantKey,
+      warehouseId: params.warehouseId,
+      quantityAvailable: Math.max(0, availDelta),
+      quantityReserved: Math.max(0, resDelta),
+      quantityIncoming: Math.max(0, incDelta),
+      quantityOutgoing: Math.max(0, outDelta),
+      reorderThreshold: params.reorderThreshold ?? 10,
+      updatedAt: nowIso
+    });
+  } else {
+    const row = existing[0];
+    beforeAvailable = row.quantityAvailable;
+    afterAvailable = row.quantityAvailable + availDelta;
+    if (afterAvailable < 0) {
+      throw new Error(
+        `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
+      );
+    }
+    await tx.update(inventoryBalances).set({
+      quantityAvailable: afterAvailable,
+      quantityReserved: Math.max(0, row.quantityReserved + resDelta),
+      quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
+      quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
+      reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
+      updatedAt: nowIso
+    }).where(eq5(inventoryBalances.id, row.id));
+  }
+  const whRows = await tx.select({
+    id: warehouses.id,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId
+  }).from(warehouses).where(eq5(warehouses.id, params.warehouseId)).limit(1);
+  if (whRows.length > 0 && whRows[0].warehouseType !== "reseller") {
+    const wh = whRows[0];
+    const totalProdRows = await tx.select({
+      avail: sql2`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+      resv: sql2`COALESCE(SUM(${inventoryBalances.quantityReserved}), 0)`
+    }).from(inventoryBalances).where(
+      and4(
+        eq5(inventoryBalances.productId, params.productId),
+        eq5(inventoryBalances.warehouseId, params.warehouseId)
+      )
+    );
+    const totalAvail = Number(totalProdRows[0]?.avail ?? 0);
+    const totalResv = Number(totalProdRows[0]?.resv ?? 0);
+    const locLabel = wh.partnerProfileId ? wh.name : "Central Warehouse";
+    const stockRows = await tx.select({ id: inventoryStocks.id }).from(inventoryStocks).where(
+      and4(
+        eq5(inventoryStocks.productId, params.productId),
+        eq5(inventoryStocks.locationLabel, locLabel)
+      )
+    ).limit(1);
+    if (stockRows.length > 0) {
+      await tx.update(inventoryStocks).set({
+        quantityAvailable: totalAvail,
+        quantityReserved: totalResv,
+        updatedAt: nowIso
+      }).where(eq5(inventoryStocks.id, stockRows[0].id));
+    } else {
+      await tx.insert(inventoryStocks).values({
+        id: crypto10.randomUUID(),
+        productId: params.productId,
+        partnerProfileId: wh.partnerProfileId,
+        locationLabel: locLabel,
+        quantityAvailable: totalAvail,
+        quantityReserved: totalResv,
+        updatedAt: nowIso
+      });
+    }
+  }
+  return { beforeAvailable, afterAvailable };
+}
+async function ensureResellerWarehouse(txOrDb, partner) {
+  const existing = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(
+    and4(
+      eq5(warehouses.partnerProfileId, partner.id),
+      eq5(warehouses.warehouseType, "reseller")
+    )
+  ).limit(1);
+  if (existing.length > 0) {
+    return existing[0];
+  }
+  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase();
+  const whCode = `WH-RSL-${sanitizedCode || crypto10.randomBytes(3).toString("hex").toUpperCase()}`;
+  const whId = `wh-rsl-${partner.id}`;
+  const whName = `${partner.businessName} \u2014 Own Stock`;
+  await txOrDb.insert(warehouses).values({
+    id: whId,
+    code: whCode,
+    name: whName,
+    warehouseType: "reseller",
+    partnerProfileId: partner.id,
+    address: partner.publicAddress || partner.cityProvince,
+    cityProvince: partner.cityProvince,
+    contactPerson: partner.contactPerson,
+    phone: partner.phoneWhatsapp,
+    status: "active"
+  }).onConflictDoNothing();
+  const created = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(eq5(warehouses.id, whId)).limit(1);
+  if (created.length > 0) {
+    return created[0];
+  }
+  const fallback = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(
+    and4(
+      eq5(warehouses.partnerProfileId, partner.id),
+      eq5(warehouses.warehouseType, "reseller")
+    )
+  ).limit(1);
+  return fallback[0];
+}
+async function ensureHubWarehouse(txOrDb, partner) {
+  const existing = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(
+    and4(
+      eq5(warehouses.partnerProfileId, partner.id),
+      eq5(warehouses.warehouseType, "dgoinks_hub")
+    )
+  ).limit(1);
+  if (existing.length > 0) {
+    return existing[0];
+  }
+  const sanitizedCode = partner.partnerCode.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase();
+  const whCode = `WH-HUB-${sanitizedCode || crypto10.randomBytes(3).toString("hex").toUpperCase()}`;
+  const whId = `wh-hub-${partner.id}`;
+  const whName = `${partner.businessName} \u2014 DGOINKS Hub`;
+  await txOrDb.insert(warehouses).values({
+    id: whId,
+    code: whCode,
+    name: whName,
+    warehouseType: "dgoinks_hub",
+    partnerProfileId: partner.id,
+    address: partner.publicAddress || partner.cityProvince,
+    cityProvince: partner.cityProvince,
+    contactPerson: partner.contactPerson,
+    phone: partner.phoneWhatsapp,
+    status: "active"
+  }).onConflictDoNothing();
+  const created = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(eq5(warehouses.id, whId)).limit(1);
+  if (created.length > 0) {
+    return created[0];
+  }
+  const fallback = await txOrDb.select({
+    id: warehouses.id,
+    code: warehouses.code,
+    name: warehouses.name,
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId,
+    cityProvince: warehouses.cityProvince
+  }).from(warehouses).where(
+    and4(
+      eq5(warehouses.partnerProfileId, partner.id),
+      eq5(warehouses.warehouseType, "dgoinks_hub")
+    )
+  ).limit(1);
+  return fallback[0];
+}
+async function getWarehouseOwnerMeta(txOrDb, warehouseId) {
+  const rows = await txOrDb.select({
+    warehouseType: warehouses.warehouseType,
+    partnerProfileId: warehouses.partnerProfileId
+  }).from(warehouses).where(eq5(warehouses.id, warehouseId)).limit(1);
+  if (rows.length === 0) {
+    return { stockOwnerType: "company", stockOwnerPartnerId: null };
+  }
+  return resolveStockOwnerFromWarehouse(rows[0]);
+}
+async function releaseOrderStockReservationsTx(tx, params) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const activeReservations = await tx.select().from(stockReservations).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+  const entries = activeReservations.length > 0 ? activeReservations.map((r) => ({
+    productId: r.productId,
+    variantId: r.variantId,
+    warehouseId: r.warehouseId,
+    quantity: r.quantityReserved
+  })) : params.items.map((item) => ({
+    productId: item.productId,
+    variantId: item.variantId,
+    warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
+    quantity: item.quantity
+  }));
+  for (const entry of entries) {
+    const ownerMeta = await getWarehouseOwnerMeta(tx, entry.warehouseId);
+    const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      availableDelta: entry.quantity,
+      reservedDelta: -entry.quantity
+    });
+    await tx.insert(inventoryMovements).values({
+      id: crypto10.randomUUID(),
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      movementType: "adjustment_increase",
+      quantityDelta: entry.quantity,
+      quantityBefore: beforeAvailable,
+      quantityAfter: afterAvailable,
+      referenceType: "order",
+      referenceId: params.orderId,
+      stockOwnerType: ownerMeta.stockOwnerType,
+      stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+      reason: params.reason || `Released reserved stock upon order ${params.orderNumber} cancellation`,
+      actorUserId: params.actorUserId
+    });
+  }
+  await tx.update(stockReservations).set({ status: "released", updatedAt: nowIso }).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+}
+async function commitOrderStockReservationsTx(tx, params) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const activeReservations = await tx.select().from(stockReservations).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+  const entries = activeReservations.length > 0 ? activeReservations.map((r) => ({
+    productId: r.productId,
+    variantId: r.variantId,
+    warehouseId: r.warehouseId,
+    quantity: r.quantityReserved
+  })) : params.items.map((item) => ({
+    productId: item.productId,
+    variantId: item.variantId,
+    warehouseId: item.fulfillmentWarehouseId || params.fallbackWarehouseId,
+    quantity: item.quantity
+  }));
+  for (const entry of entries) {
+    await upsertBalanceAndSyncLegacyStock(tx, {
+      productId: entry.productId,
+      variantId: entry.variantId,
+      warehouseId: entry.warehouseId,
+      reservedDelta: -entry.quantity
+    });
+  }
+  await tx.update(stockReservations).set({ status: "committed", updatedAt: nowIso }).where(and4(eq5(stockReservations.orderId, params.orderId), eq5(stockReservations.status, "active")));
+}
+async function checkAndNotifyHubLowStock(db, params) {
+  if (!params.warehouseId || params.items.length === 0) return 0;
+  const productIds = Array.from(new Set(params.items.map((i) => i.productId).filter(Boolean)));
+  if (productIds.length === 0) return 0;
+  const [balRows, extRows, prodRows] = await Promise.all([
+    db.select().from(inventoryBalances).where(
+      and4(
+        eq5(inventoryBalances.warehouseId, params.warehouseId),
+        inArray4(inventoryBalances.productId, productIds)
+      )
+    ),
+    db.select().from(hubStockExtensions).where(
+      and4(
+        eq5(hubStockExtensions.warehouseId, params.warehouseId),
+        inArray4(hubStockExtensions.productId, productIds)
+      )
+    ),
+    db.select({ id: products.id, name: products.name }).from(products).where(inArray4(products.id, productIds))
+  ]);
+  const extMap = new Map(extRows.map((e) => [`${e.productId}::${e.variantKey}`, e]));
+  const prodNameMap = new Map(prodRows.map((p) => [p.id, p.name]));
+  const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  let alerted = 0;
+  for (const item of params.items) {
+    const vKey = item.variantId || "__BASE__";
+    const bal = balRows.find((b) => b.productId === item.productId && b.variantKey === vKey);
+    if (!bal) continue;
+    const ext = extMap.get(`${item.productId}::${vKey}`);
+    const threshold = ext?.minStockThreshold ?? bal.reorderThreshold ?? 5;
+    if (bal.quantityAvailable > threshold) continue;
+    const pName = item.productName || prodNameMap.get(item.productId) || item.productId;
+    alerted += 1;
+    if (params.hubOwnerUserId) {
+      await createAndQueueBusinessNotification(db, {
+        recipientUserId: params.hubOwnerUserId,
+        category: "inventory",
+        messageGroup: "operational",
+        notificationType: "hub_low_stock",
+        title: `Stok Menipis: ${pName}`,
+        message: `Stok tersedia ${pName} di ${params.hubName} tersisa ${bal.quantityAvailable} unit (batas minimum ${threshold} unit). Segera ajukan Pengadaan Stok ke Pusat.`,
+        relatedEntityType: "inventory_balances",
+        relatedRecordId: bal.id,
+        priority: "high",
+        idempotencyKey: `hub_low_stock:${params.hubPartnerId}:${item.productId}:${vKey}:${todayKey}`
+      }).catch(() => void 0);
+    }
+    await emitAdminNotification(db, {
+      category: "low_stock",
+      title: `Stok Menipis di ${params.hubName}`,
+      message: `${params.hubName}: stok ${pName} tersisa ${bal.quantityAvailable} unit (min ${threshold}).`,
+      severity: "warning",
+      targetEntity: "inventory_balances",
+      targetId: bal.id,
+      createdByUserId: params.actorUserId ?? null
+    }).catch(() => void 0);
+  }
+  return alerted;
+}
+var init_inventoryHelpers = __esm({
+  "src/server/inventoryHelpers.ts"() {
+    init_schema();
+    init_resellerHybrid();
+    init_enterpriseNotifications();
+    init_notificationEngine();
   }
 });
 
@@ -19816,6 +19864,12 @@ function registerUnifiedPartnershipRoutes(app) {
             });
           }
         } else {
+          if (requiresRegistrationFee(appRow.partnershipTier) && appRow.applicationStatus !== "APPROVED_PENDING_PAYMENT") {
+            return res.status(400).json({
+              ok: false,
+              message: "Tagihan pendaftaran Rp50.000 Affiliate Reseller baru dibuka setelah Admin menyetujui pengajuan awal Anda (APPROVED_PENDING_PAYMENT)."
+            });
+          }
           const amountCheck = validateRegistrationPaymentAmount(appRow.partnershipTier, requestedAmount);
           if (!amountCheck.valid) {
             return res.status(400).json({ ok: false, message: amountCheck.reason });
@@ -19910,6 +19964,11 @@ function registerUnifiedPartnershipRoutes(app) {
           return res.status(400).json({
             ok: false,
             message: "Kategori kemitraan ini tidak memerlukan biaya pendaftaran."
+          });
+        } else if (appRow.applicationStatus !== "APPROVED_PENDING_PAYMENT" && appRow.paymentStatus !== "FAILED") {
+          return res.status(400).json({
+            ok: false,
+            message: "Bukti pembayaran Rp50.000 Affiliate Reseller hanya dapat dikirim setelah pengajuan memperoleh Persetujuan Awal Admin."
           });
         }
         const expectedAmount = isHubTier ? DGOINKS_HUB_PACKAGE_PRICE_IDR : AFFILIATE_RESELLER_REGISTRATION_FEE_IDR;
@@ -20349,6 +20408,30 @@ function registerUnifiedPartnershipRoutes(app) {
           activeProductsRaw.map((p) => p.id),
           nowIso
         );
+        const walletRow = walletRows[0] ?? null;
+        const [ledgerRows, partnerProfileRows] = await Promise.all([
+          walletRow ? db.select().from(walletLedger).where(eq11(walletLedger.walletId, walletRow.id)).orderBy(desc8(walletLedger.createdAt)).limit(100) : Promise.resolve([]),
+          db.select({
+            bankName: partnerProfiles.bankName,
+            bankAccountNumber: partnerProfiles.bankAccountNumber,
+            bankAccountHolder: partnerProfiles.bankAccountHolder,
+            businessName: partnerProfiles.businessName,
+            partnerCode: partnerProfiles.partnerCode
+          }).from(partnerProfiles).where(eq11(partnerProfiles.userId, user.id)).limit(1)
+        ]);
+        const perProductStatsMap = /* @__PURE__ */ new Map();
+        for (const lnk of links) {
+          if (!lnk.productId) continue;
+          const prev = perProductStatsMap.get(lnk.productId) ?? {
+            clicksCount: 0,
+            ordersCount: 0,
+            attributedSalesAmount: 0
+          };
+          prev.clicksCount += Number(lnk.clicksCount || 0);
+          prev.ordersCount += Number(lnk.ordersCount || 0);
+          prev.attributedSalesAmount += Number(lnk.attributedSalesAmount || 0);
+          perProductStatsMap.set(lnk.productId, prev);
+        }
         const activeProducts = activeProductsRaw.map((p) => {
           const effectiveRetailPrice = resolveProductTierWithContext({
             candidates: pricingCtx.candidates,
@@ -20361,13 +20444,25 @@ function registerUnifiedPartnershipRoutes(app) {
           const isEligible = Boolean(p.affiliateEligible) && p.commissionEligibilityStatus === "eligible";
           const effectiveRateBps = isEligible ? p.commissionRateBps ?? defaultCommissionRateBps : 0;
           const estimatedCommissionAmount = isEligible && effectiveRetailPrice != null && effectiveRetailPrice > 0 ? Math.round(effectiveRetailPrice * effectiveRateBps / 1e4) : 0;
+          const prodStats = perProductStatsMap.get(p.id) ?? {
+            clicksCount: 0,
+            ordersCount: 0,
+            attributedSalesAmount: 0
+          };
           return {
             ...p,
             priceAmount: effectiveRetailPrice,
             affiliateEligible: Boolean(p.affiliateEligible),
             effectiveCommissionRateBps: effectiveRateBps,
             estimatedCommissionAmount,
-            availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id) : null
+            availableStock: stockByProductId.has(p.id) ? stockByProductId.get(p.id) : null,
+            clicksCount: prodStats.clicksCount,
+            ordersCount: prodStats.ordersCount,
+            attributedSalesAmount: prodStats.attributedSalesAmount,
+            conversionRatePct: computeAffiliateConversionRate(
+              prodStats.clicksCount,
+              prodStats.ordersCount
+            )
           };
         });
         const linkByCode = new Map(links.map((lnk) => [lnk.linkCode, lnk]));
@@ -20396,7 +20491,15 @@ function registerUnifiedPartnershipRoutes(app) {
             } catch {
               qrDataUrl = null;
             }
-            return { ...lnk, sharePath, qrDataUrl };
+            return {
+              ...lnk,
+              sharePath,
+              qrDataUrl,
+              conversionRatePct: computeAffiliateConversionRate(
+                Number(lnk.clicksCount || 0),
+                Number(lnk.ordersCount || 0)
+              )
+            };
           })
         );
         const ordIds = attrOrders.map((o) => o.id);
@@ -20406,7 +20509,8 @@ function registerUnifiedPartnershipRoutes(app) {
             orderId: orderItems.orderId,
             productId: orderItems.productId,
             productNameSnapshot: orderItems.productNameSnapshot,
-            quantity: orderItems.quantity
+            quantity: orderItems.quantity,
+            lineTotal: orderItems.lineTotalAmount
           }).from(orderItems).where(inArray9(orderItems.orderId, ordIds))
         ]) : [[], []];
         const payStatusMap = new Map(ordPayRows.map((p) => [p.orderId, p.paymentStatus]));
@@ -20415,7 +20519,9 @@ function registerUnifiedPartnershipRoutes(app) {
           if (!commByOrderId.has(c.sourceOrderId)) {
             commByOrderId.set(c.sourceOrderId, {
               status: c.status,
-              amount: Number(c.commissionAmount || 0)
+              amount: Number(c.commissionAmount || 0),
+              baseSalesAmount: Number(c.eligibleBaseAmount || 0),
+              commissionRateBps: Number(c.rateBpsApplied || 0)
             });
           }
         }
@@ -20425,7 +20531,8 @@ function registerUnifiedPartnershipRoutes(app) {
           list.push({
             productId: it.productId,
             name: it.productNameSnapshot,
-            quantity: Number(it.quantity || 0)
+            quantity: Number(it.quantity || 0),
+            lineTotal: Number(it.lineTotal || 0)
           });
           itemsByOrderId.set(it.orderId, list);
         }
@@ -20451,6 +20558,8 @@ function registerUnifiedPartnershipRoutes(app) {
             paymentStatus: payStatusMap.get(o.id) ?? "unpaid",
             customerType: o.customerType === "guest" || o.customerType === "member" ? o.customerType : o.buyerUserId ? "member" : "guest",
             subtotalAmount: o.subtotalAmount,
+            discountAmount: o.discountAmount,
+            shippingCostAmount: o.shippingCostAmount,
             totalAmount: o.totalAmount,
             affiliateCode: o.affiliateCode,
             cityLabel,
@@ -20460,34 +20569,57 @@ function registerUnifiedPartnershipRoutes(app) {
             primaryProductId: oItems[0]?.productId ?? null,
             commissionStatus: commMeta?.status ?? null,
             commissionAmount: commMeta?.amount ?? null,
+            commissionBaseAmount: commMeta?.baseSalesAmount ?? null,
+            commissionRateBps: commMeta?.commissionRateBps ?? null,
             createdAt: o.createdAt
           };
         });
         const totalCommissionEarned = commRows.filter((c) => c.status !== "cancelled" && c.status !== "rejected" && c.status !== "reversed").reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
         const pendingCommissionBalance = commRows.filter((c) => c.status === "pending_review").reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
-        const approvedCommissionBalance = commRows.filter((c) => c.status === "approved" || c.status === "credited").reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
+        const approvedCommissionBalance = commRows.filter((c) => (c.status === "approved" || c.status === "credited") && !c.paidAt).reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
         const totalPaidOut = payoutRows.filter((p) => p.status === "paid").reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
         const activeReservedPayouts = payoutRows.filter((p) => p.status === "requested" || p.status === "approved").reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
-        const walletAvailable = Number(walletRows[0]?.availableBalance ?? 0);
-        const unpaidApprovedCommission = Math.max(0, approvedCommissionBalance - totalPaidOut);
-        const committedPayouts = activeReservedPayouts + totalPaidOut;
+        const walletAvailable = Number(walletRow?.availableBalance ?? 0);
         const availableForPayout = Math.max(
           0,
-          Math.max(walletAvailable, unpaidApprovedCommission) - activeReservedPayouts
+          Math.max(walletAvailable, approvedCommissionBalance) - activeReservedPayouts
         );
         const guestOrdersCount = enrichedOrders.filter((o) => o.customerType === "guest").length;
         const memberOrdersCount = enrichedOrders.filter((o) => o.customerType === "member").length;
+        const eligibleSalesOrders = enrichedOrders.filter(
+          (o) => o.paymentStatus === "paid" && !["cancelled", "refunded"].includes(String(o.orderStatus).toLowerCase())
+        );
+        const actualAttributedSalesTotal = eligibleSalesOrders.reduce(
+          (sum, o) => sum + Number(o.subtotalAmount || o.totalAmount || 0),
+          0
+        );
+        const totalClicksActual = Math.max(
+          Number(profile.totalClicks || 0),
+          links.reduce((s, l) => s + Number(l.clicksCount || 0), 0)
+        );
+        const conversionRatePct = computeAffiliateConversionRate(
+          totalClicksActual,
+          enrichedOrders.length
+        );
         const enrichedCommissions = commRows.map((c) => ({
           ...c,
           canonicalStatus: mapCommissionLifecycleStatus(c.status, {
             isPaidOut: Boolean(c.paidAt)
           })
         }));
+        const ppBank = partnerProfileRows[0] ?? null;
         return res.json({
           ok: true,
           defaultCommissionRateBps,
           profile: {
             ...profile,
+            totalClicks: totalClicksActual,
+            totalOrders: Math.max(Number(profile.totalOrders || 0), enrichedOrders.length),
+            totalAttributedSales: Math.max(
+              Number(profile.totalAttributedSales || 0),
+              actualAttributedSalesTotal
+            ),
+            conversionRatePct,
             availableForPayout,
             pendingCommissionBalance,
             approvedCommissionBalance,
@@ -20496,11 +20628,27 @@ function registerUnifiedPartnershipRoutes(app) {
             memberOrdersCount,
             totalCommissionEarned,
             totalPaidOut,
-            committedPayouts
+            committedPayouts: activeReservedPayouts + totalPaidOut,
+            activeReservedPayouts
+          },
+          wallet: {
+            walletNumber: walletRow?.id ?? null,
+            availableBalance: availableForPayout,
+            pendingBalance: pendingCommissionBalance,
+            reservedBalance: activeReservedPayouts,
+            totalCredited: Number(walletRow?.totalCredited ?? totalCommissionEarned),
+            totalPaidOut,
+            ledgerEntries: ledgerRows
+          },
+          bankProfile: {
+            bankName: ppBank?.bankName ?? "",
+            bankAccountNumber: ppBank?.bankAccountNumber ?? "",
+            bankAccountHolder: ppBank?.bankAccountHolder ?? ""
           },
           links: linksWithQr,
           recentClicks,
           orders: enrichedOrders,
+          sales: eligibleSalesOrders,
           commissions: enrichedCommissions,
           payouts: payoutRows,
           catalogProducts: activeProducts,
@@ -20521,7 +20669,7 @@ function registerUnifiedPartnershipRoutes(app) {
               id: "mat-qr-poster",
               title: "Panduan Promosi QR Code Offline & Kartu Nama",
               channel: "Cetak / Toko / Acara Komunitas",
-              caption: `Gunakan QR Code pada menu Promosi QR untuk dipasang di meja kasir, brosur acara, atau status media sosial agar pelanggan dapat langsung melihat produk resmi melalui atribusi link Anda.`
+              caption: `Gunakan QR Code pada menu QR Promosi untuk dipasang di meja kasir, brosur acara, atau status media sosial agar pelanggan dapat langsung melihat produk resmi melalui atribusi link Anda.`
             }
           ]
         });
@@ -20604,6 +20752,109 @@ function registerUnifiedPartnershipRoutes(app) {
       }
     }
   );
+  app.patch(
+    "/api/affiliate/links/:id/toggle",
+    requireSameOriginForCookieMutation,
+    requireActiveAffiliateReseller,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const linkId = String(req.params.id ?? "").trim();
+      try {
+        const rows = await db.select().from(affiliateLinks).where(and9(eq11(affiliateLinks.id, linkId), eq11(affiliateLinks.userId, user.id))).limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Link affiliate tidak ditemukan." });
+        }
+        const nextActive = typeof req.body?.isActive === "boolean" ? req.body.isActive : !rows[0].isActive;
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.update(affiliateLinks).set({ isActive: nextActive, updatedAt: nowIso }).where(eq11(affiliateLinks.id, linkId));
+        return res.json({
+          ok: true,
+          link: { ...rows[0], isActive: nextActive, updatedAt: nowIso }
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui status link."
+        });
+      }
+    }
+  );
+  app.get(
+    "/api/affiliate/links/:id/qr",
+    requireActiveAffiliateReseller,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const linkId = String(req.params.id ?? "").trim();
+      try {
+        const rows = await db.select().from(affiliateLinks).where(and9(eq11(affiliateLinks.id, linkId), eq11(affiliateLinks.userId, user.id))).limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Link affiliate tidak ditemukan." });
+        }
+        const lnk = rows[0];
+        const shareUrl = `${req.protocol}://${req.get("host") || "dgoinks.id"}/api/r/${encodeURIComponent(lnk.linkCode)}`;
+        const qrDataUrl = await QRCode.toDataURL(shareUrl, { width: 280, margin: 1 });
+        return res.json({
+          ok: true,
+          linkId: lnk.id,
+          linkCode: lnk.linkCode,
+          shareUrl,
+          targetPath: lnk.targetPath,
+          qrDataUrl
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal membuat QR Code link affiliate."
+        });
+      }
+    }
+  );
+  app.put(
+    "/api/affiliate/bank-profile",
+    requireSameOriginForCookieMutation,
+    requireActiveAffiliateReseller,
+    async (req, res) => {
+      const db = getDb();
+      const user = req.authUser;
+      const bankName = String(req.body?.bankName ?? "").trim();
+      const bankAccountNumber = String(req.body?.bankAccountNumber ?? "").trim();
+      const bankAccountHolder = String(req.body?.bankAccountHolder ?? "").trim();
+      if (!bankName || !bankAccountNumber || !bankAccountHolder) {
+        return res.status(400).json({
+          ok: false,
+          message: "Nama bank, nomor rekening, dan pemilik rekening wajib diisi."
+        });
+      }
+      try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const existing = await db.select().from(partnerProfiles).where(eq11(partnerProfiles.userId, user.id)).limit(1);
+        if (existing.length > 0) {
+          await db.update(partnerProfiles).set({
+            bankName,
+            bankAccountNumber,
+            bankAccountHolder,
+            updatedAt: nowIso
+          }).where(eq11(partnerProfiles.id, existing[0].id));
+        }
+        await writeAuditLog(db, user.id, "affiliate_bank_profile_updated", "partner_profiles", existing[0]?.id ?? user.id, {
+          bankName,
+          bankAccountNumberMasked: bankAccountNumber.slice(-4)
+        });
+        return res.json({
+          ok: true,
+          bankProfile: { bankName, bankAccountNumber, bankAccountHolder },
+          message: "Data rekening pencairan Affiliate berhasil disimpan."
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan rekening bank."
+        });
+      }
+    }
+  );
   app.post(
     "/api/affiliate/payouts",
     requireSameOriginForCookieMutation,
@@ -20639,12 +20890,10 @@ function registerUnifiedPartnershipRoutes(app) {
           return res.status(404).json({ ok: false, message: "Affiliate profile not found." });
         }
         const profile = affRows[0];
-        const approvedCommSum = commRows.filter((c) => c.status === "approved" || c.status === "credited").reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
-        const paidOutSum = userPayouts.filter((p) => p.status === "paid").reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
+        const approvedCommSum = commRows.filter((c) => (c.status === "approved" || c.status === "credited") && !c.paidAt).reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
         const committed = userPayouts.filter((p) => p.status === "requested" || p.status === "approved").reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
         const walletBalance = Number(walletRows[0]?.availableBalance ?? 0);
-        const unpaidApproved = Math.max(0, approvedCommSum - paidOutSum);
-        const available = Math.max(0, Math.max(walletBalance, unpaidApproved) - committed);
+        const available = Math.max(0, Math.max(walletBalance, approvedCommSum) - committed);
         if (requestedAmount > available) {
           return res.status(400).json({
             ok: false,
@@ -20893,6 +21142,7 @@ function registerUnifiedPartnershipRoutes(app) {
       if (![
         "mark_under_review",
         "request_revision",
+        "initial_approve",
         "verify_payment",
         "reject_payment",
         "prepare_hub_package",
@@ -20926,7 +21176,15 @@ function registerUnifiedPartnershipRoutes(app) {
         const application = enriched[0];
         const tier = application.partnershipTier;
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        if (["verify_payment", "approve", "activate", "reject", "prepare_hub_package", "deliver_hub_package"].includes(action) && (application.userId && application.userId === actor.id || application.email.toLowerCase() === actor.email.toLowerCase())) {
+        if ([
+          "initial_approve",
+          "verify_payment",
+          "approve",
+          "activate",
+          "reject",
+          "prepare_hub_package",
+          "deliver_hub_package"
+        ].includes(action) && (application.userId && application.userId === actor.id || application.email.toLowerCase() === actor.email.toLowerCase())) {
           return res.status(403).json({
             ok: false,
             message: "Pengguna tidak diperbolehkan memverifikasi atau menyetujui pengajuan miliknya sendiri."
@@ -21019,6 +21277,12 @@ function registerUnifiedPartnershipRoutes(app) {
               message: "Belum ada tagihan atau bukti pembayaran Rp50.000 pada pengajuan ini."
             });
           }
+          if (application.applicationStatus !== "APPROVED_PENDING_PAYMENT") {
+            return res.status(400).json({
+              ok: false,
+              message: "Pembayaran Rp50.000 hanya dapat diverifikasi setelah Admin memberikan Persetujuan Awal (APPROVED_PENDING_PAYMENT)."
+            });
+          }
           if (pay.amount !== AFFILIATE_RESELLER_REGISTRATION_FEE_IDR) {
             return res.status(400).json({
               ok: false,
@@ -21033,13 +21297,17 @@ function registerUnifiedPartnershipRoutes(app) {
               paidAt: pay.paidAt ?? nowIso,
               updatedAt: nowIso
             }).where(eq11(partnerPayments.id, pay.id));
-            await tx.update(partnerApplications).set({ paymentStatus: "PAID" }).where(eq11(partnerApplications.id, appId));
+            await tx.update(partnerApplications).set({
+              paymentStatus: "PAID",
+              applicationStatus: "PAYMENT_VERIFIED",
+              activationStatus: "INACTIVE"
+            }).where(eq11(partnerApplications.id, appId));
             await tx.insert(partnerApprovalHistory).values({
               id: crypto16.randomUUID(),
               applicationId: appId,
               fromStatus: pay.paymentStatus,
-              toStatus: "PAYMENT_PAID",
-              decisionReason: reason || "Pembayaran pendaftaran Rp50.000 terverifikasi lunas (PAID).",
+              toStatus: "PAYMENT_VERIFIED",
+              decisionReason: reason || "Pembayaran pendaftaran Rp50.000 terverifikasi lunas (PAID). Menunggu aktivasi Admin.",
               actorUserId: actor.id,
               actorEmail: actor.email
             });
@@ -21107,6 +21375,57 @@ function registerUnifiedPartnershipRoutes(app) {
               fromStatus: pay.paymentStatus,
               toStatus: "PAYMENT_FAILED",
               decisionReason: reason,
+              actorUserId: actor.id,
+              actorEmail: actor.email
+            });
+          });
+        } else if (action === "initial_approve" || action === "approve" && tier === "reseller" && ["SUBMITTED", "UNDER_REVIEW"].includes(application.applicationStatus) && application.paymentStatus !== "PAID") {
+          const initCheck = canAdminInitialApproveAffiliate({
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            applicantUserId: application.userId,
+            applicantEmail: application.email,
+            tier,
+            applicationStatus: application.applicationStatus,
+            hasAcceptedAgreement: Boolean(application.acceptedTermsAt || application.agreement)
+          });
+          if (!initCheck.allowed) {
+            return res.status(400).json({ ok: false, message: initCheck.reason });
+          }
+          await db.transaction(async (tx) => {
+            await tx.update(partnerApplications).set({
+              applicationStatus: "APPROVED_PENDING_PAYMENT",
+              paymentStatus: application.paymentStatus === "PAID" ? "PAID" : "UNPAID",
+              activationStatus: "INACTIVE",
+              reviewStatus: "under_review",
+              reviewNotes: reason,
+              reviewedByUserId: actor.id,
+              reviewedAt: nowIso,
+              approvedAt: nowIso,
+              statusReason: reason || "Persetujuan awal diberikan. Tagihan pendaftaran Affiliate Rp50.000 dibuka."
+            }).where(eq11(partnerApplications.id, appId));
+            const existingPay = await tx.select({ id: partnerPayments.id }).from(partnerPayments).where(eq11(partnerPayments.applicationId, appId)).limit(1);
+            if (existingPay.length === 0 && application.userId) {
+              await tx.insert(partnerPayments).values({
+                id: crypto16.randomUUID(),
+                paymentNumber: generateDocCode2("REGPAY"),
+                applicationId: appId,
+                userId: application.userId,
+                partnershipTier: "reseller",
+                amount: AFFILIATE_RESELLER_REGISTRATION_FEE_IDR,
+                currency: "IDR",
+                paymentMethod: "bank_transfer",
+                paymentChannel: "manual_transfer",
+                paymentStatus: "UNPAID",
+                expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1e3).toISOString()
+              });
+            }
+            await tx.insert(partnerApprovalHistory).values({
+              id: crypto16.randomUUID(),
+              applicationId: appId,
+              fromStatus: application.applicationStatus,
+              toStatus: "APPROVED_PENDING_PAYMENT",
+              decisionReason: reason || "Persetujuan awal disetujui Admin; pemohon dipersilakan melunasi biaya pendaftaran Rp50.000.",
               actorUserId: actor.id,
               actorEmail: actor.email
             });
@@ -21193,7 +21512,7 @@ function registerUnifiedPartnershipRoutes(app) {
               nowIso
             });
             await tx.update(partnerApplications).set({
-              applicationStatus: "APPROVED",
+              applicationStatus: action === "activate" ? "ACTIVE" : "APPROVED",
               activationStatus: finalActivationStatus,
               reviewStatus: "approved",
               reviewNotes: reason,
@@ -21271,17 +21590,6 @@ function registerUnifiedPartnershipRoutes(app) {
                     updatedAt: nowIso
                   }).where(eq11(partnerProfiles.id, legacyPartnerId));
                 }
-              }
-              if (tier === "reseller") {
-                await ensureResellerWarehouse(tx, {
-                  id: legacyPartnerId,
-                  partnerCode: membership.partnerCode,
-                  businessName: application.companyOrStoreName,
-                  contactPerson: application.applicantName,
-                  phoneWhatsapp: application.phoneWhatsapp,
-                  cityProvince: application.cityProvince,
-                  publicAddress: application.cityProvince
-                });
               }
             }
           });
@@ -21510,7 +21818,6 @@ var init_unifiedPartnershipRoutes = __esm({
     init_stage2Routes();
     init_enterpriseNotifications();
     init_notificationEngine();
-    init_inventoryHelpers();
     init_prompt6FinanceRoutes();
     init_affiliateAttributionHelpers();
     init_hubPackageRoutes();
@@ -24207,20 +24514,6 @@ function registerStage2Routes(app) {
                   packageExpiresAt: computedExpiresAt
                 });
               }
-              if (tierCode === "reseller") {
-                const wh = await ensureResellerWarehouse(tx, {
-                  id: provisionedPartnerId,
-                  partnerCode: provisionedPartnerCode,
-                  businessName: application.companyOrStoreName,
-                  contactPerson: application.applicantName,
-                  phoneWhatsapp: application.phoneWhatsapp,
-                  cityProvince: application.cityProvince,
-                  publicAddress: provisionedPublicAddress
-                });
-                if (linkedPkgOrder) {
-                  await tx.update(resellerPackageOrders).set({ targetResellerWarehouseId: wh.id, updatedAt: nowIso }).where(eq12(resellerPackageOrders.id, linkedPkgOrder.id));
-                }
-              }
               if (tierCode === "dgoinks_hub") {
                 let detailsObj = {};
                 try {
@@ -25040,7 +25333,7 @@ async function bootstrapTursoDatabase(options) {
     await client.execute("SELECT 1");
     await client.execute("PRAGMA foreign_keys = ON");
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
-    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:product_sources_umkm_v1`).digest("hex").slice(0, 20);
+    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:affiliate_master_rebuild_v2`).digest("hex").slice(0, 20);
     if (!options?.force) {
       const quickTablesRes = await client.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
@@ -25618,12 +25911,12 @@ async function bootstrapTursoDatabase(options) {
         3
       ]
     ];
-    for (const [id, code, name, desc24, sortOrder] of starterPkgTemplates) {
+    for (const [id, code, name, desc25, sortOrder] of starterPkgTemplates) {
       await client.execute({
         sql: `INSERT OR IGNORE INTO reseller_packages
               (id, code, name, description, is_active, is_published, is_mandatory, max_purchases_per_user, shipping_rule, is_renewable, source_warehouse_id, hpp_total_amount, package_price_amount, sort_order)
               VALUES (?, ?, ?, ?, 0, 0, 1, 1, 'flat_configured', 0, 'wh-main-central', NULL, NULL, ?)`,
-        args: [id, code, name, desc24, sortOrder]
+        args: [id, code, name, desc25, sortOrder]
       });
     }
     await client.execute(`CREATE TABLE IF NOT EXISTS hub_payment_profile_history (
@@ -25946,6 +26239,53 @@ async function bootstrapTursoDatabase(options) {
         args: ["set_rbac_central_pricing_seeded"]
       });
     }
+    const affCenterRbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ["rbac.affiliate_center_seeded"]
+    });
+    if (affCenterRbacRow.rows.length === 0) {
+      const affCenterGrants = [
+        ["role_admin", "affiliate_center", "view"],
+        ["role_admin", "affiliate_center", "create"],
+        ["role_admin", "affiliate_center", "update"],
+        ["role_admin", "affiliate_center", "approve"],
+        ["role_admin", "affiliate_center", "reject"],
+        ["role_admin", "affiliate_center", "export"],
+        ["role_admin", "affiliate_center", "manage"],
+        ["role_finance_officer", "affiliate_center", "view"],
+        ["role_finance_officer", "affiliate_center", "update"],
+        ["role_finance_officer", "affiliate_center", "approve"],
+        ["role_finance_officer", "affiliate_center", "reject"],
+        ["role_finance_officer", "affiliate_center", "export"],
+        ["role_ceo", "affiliate_center", "view"],
+        ["role_ceo", "affiliate_center", "approve"],
+        ["role_ceo", "affiliate_center", "export"],
+        ["role_director", "affiliate_center", "view"],
+        ["role_director", "affiliate_center", "export"]
+      ];
+      for (const [roleId, mod, act] of affCenterGrants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto3.randomUUID(), roleId, mod, act]
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.affiliate_center_seeded', 'true', 1)`,
+        args: ["set_rbac_affiliate_center_seeded"]
+      });
+    }
+    const affIndexes = [
+      "CREATE INDEX IF NOT EXISTS orders_affiliate_user_idx ON orders(affiliate_user_id)",
+      "CREATE INDEX IF NOT EXISTS orders_affiliate_code_idx ON orders(affiliate_code)",
+      "CREATE INDEX IF NOT EXISTS affiliate_click_events_code_created_idx ON affiliate_click_events(link_code, created_at)",
+      "CREATE INDEX IF NOT EXISTS commission_records_partner_status_idx ON commission_records(partner_user_id, status)",
+      "CREATE INDEX IF NOT EXISTS affiliate_payout_requests_user_status_idx ON affiliate_payout_requests(user_id, status)"
+    ];
+    for (const idxSql of affIndexes) {
+      await client.execute(idxSql);
+    }
     const tablesAfterRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
     );
@@ -25985,8 +26325,8 @@ async function bootstrapTursoDatabase(options) {
 }
 
 // src/server/registerApiRoutes.ts
-import crypto31 from "node:crypto";
-import { and as and22, asc as asc14, desc as desc23, eq as eq25, sql as sql16 } from "drizzle-orm";
+import crypto32 from "node:crypto";
+import { and as and23, asc as asc14, desc as desc24, eq as eq26, sql as sql16 } from "drizzle-orm";
 init_client();
 init_schema();
 init_ecosystem();
@@ -26250,7 +26590,7 @@ function registerPrompt3Routes(app) {
       applicantMemberId: String(
         req.body?.applicantMemberId ?? sessionUser.memberId ?? ""
       ).trim().toUpperCase(),
-      acceptTerms: req.body?.acceptTerms !== void 0 ? Boolean(req.body.acceptTerms) : true,
+      acceptTerms: Boolean(req.body?.acceptTerms),
       businessDetails: businessDetailsInput
     };
     const validation = validatePrompt3PartnerApplication(payload);
@@ -26302,6 +26642,7 @@ function registerPrompt3Routes(app) {
       const applicationNumber = `APP-${crypto19.randomBytes(4).toString("hex").toUpperCase()}`;
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const initialPaymentStatus = getInitialPaymentStatusForTier(payload.partnershipTier);
+      const regFeeAmount = payload.partnershipTier === "reseller" ? 5e4 : 0;
       await db.transaction(async (tx) => {
         await tx.insert(partnerApplications).values({
           id,
@@ -36882,26 +37223,17 @@ async function requireApprovedReseller(req, res, next) {
     if (!pp || pp.partnerTier !== "reseller" || pp.verificationStatus !== "approved") {
       return res.status(403).json({
         ok: false,
-        message: "Akses khusus untuk Reseller DGOINKS yang telah diverifikasi dan disetujui administrator."
+        message: "Akses khusus untuk Affiliate Reseller DGOINKS yang telah diverifikasi dan diaktifkan administrator."
       });
     }
-    const wh = await ensureResellerWarehouse(db, {
-      id: pp.id,
-      partnerCode: pp.partnerCode,
-      businessName: pp.businessName,
-      contactPerson: pp.contactPerson,
-      phoneWhatsapp: pp.phoneWhatsapp,
-      cityProvince: pp.cityProvince,
-      publicAddress: pp.publicAddress
-    });
     req.authUser = user;
     req.resellerCtx = {
       partnerId: pp.id,
       partnerCode: pp.partnerCode,
       businessName: pp.businessName,
       userId: user.id,
-      resellerWarehouseId: wh.id,
-      resellerWarehouseName: wh.name
+      resellerWarehouseId: "",
+      resellerWarehouseName: "Affiliate Tanpa Gudang"
     };
     return next();
   } catch (err) {
@@ -36912,6 +37244,22 @@ async function requireApprovedReseller(req, res, next) {
   }
 }
 function registerResellerHybridRoutes(app) {
+  const blockDeprecatedStockResellerFlow = (req, res, next) => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+      return next();
+    }
+    return res.status(410).json({
+      ok: false,
+      deprecated: true,
+      code: "AFFILIATE_ZERO_STOCK_POLICY",
+      message: "Kebijakan resmi DGOINKS: Model Reseller adalah Affiliate Tanpa Stok. Alur pembelian stok reseller, dropship, pelanggan reseller manual, dan harga reseller 3-lapis sudah dinonaktifkan."
+    });
+  };
+  app.use("/api/operations/reseller-pricing", blockDeprecatedStockResellerFlow);
+  app.use("/api/reseller/stock-orders", blockDeprecatedStockResellerFlow);
+  app.use("/api/operations/reseller-stock-orders", blockDeprecatedStockResellerFlow);
+  app.use("/api/reseller/orders", blockDeprecatedStockResellerFlow);
+  app.use("/api/reseller/customers", blockDeprecatedStockResellerFlow);
   const canReadPricingOrCatalog = async (req, res, next) => {
     const db = getDb();
     if (!db) return res.status(503).json({ ok: false, message: "Database unavailable." });
@@ -39550,6 +39898,23 @@ async function applyPackagePaymentTransition(params) {
   };
 }
 function registerResellerPackageRoutes(app) {
+  const blockDeprecatedStockPackageFlow = (_req, res) => {
+    return res.status(410).json({
+      ok: false,
+      code: "DEPRECATED_STOCK_RESELLER_FLOW",
+      message: "Model Reseller paket stok telah dihentikan. Pendaftaran Affiliate Reseller DGOINKS kini 100% tanpa stok dengan biaya pendaftaran resmi Rp50.000 melalui Kemitraan Saya setelah persetujuan awal Admin."
+    });
+  };
+  app.post("/api/reseller/register-application", blockDeprecatedStockPackageFlow);
+  app.post("/api/reseller-packages/orders/:id/initiate-payment", blockDeprecatedStockPackageFlow);
+  app.post("/api/reseller-packages/orders/:id/payment-proof", blockDeprecatedStockPackageFlow);
+  app.post("/api/payments/reseller-package/webhook", blockDeprecatedStockPackageFlow);
+  app.post("/api/reseller/my-package/:orderId/confirm-receipt", blockDeprecatedStockPackageFlow);
+  app.post("/api/enterprise/reseller-packages", blockDeprecatedStockPackageFlow);
+  app.patch("/api/enterprise/reseller-packages/:id", blockDeprecatedStockPackageFlow);
+  app.delete("/api/enterprise/reseller-packages/:id", blockDeprecatedStockPackageFlow);
+  app.patch("/api/enterprise/reseller-package-payments/:paymentId/verify", blockDeprecatedStockPackageFlow);
+  app.patch("/api/enterprise/reseller-package-orders/:orderId/dispatch", blockDeprecatedStockPackageFlow);
   app.get("/api/reseller-packages", async (req, res) => {
     const config = getTursoConfigStatus();
     const db = getDb();
@@ -44290,10 +44655,11 @@ function registerDgoinksHubRoutes(app) {
       const proofNotes = req.body?.proofNotes ? String(req.body.proofNotes).trim() : null;
       const notes = req.body?.notes ? String(req.body.notes).trim() : null;
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      if (fulfillmentKind === "reseller_stock_purchase" && !ctx.hubProfile.resellerStockSaleEnabled) {
-        return res.status(403).json({
+      if (String(fulfillmentKind) === "reseller_stock_purchase" || String(buyerType) === "reseller_stock_purchase") {
+        return res.status(410).json({
           ok: false,
-          message: "Penjualan stok ke Reseller dinonaktifkan oleh Administrator untuk Hub ini."
+          code: "DEPRECATED_STOCK_RESELLER",
+          message: "Model Reseller DGOINKS adalah Affiliate Reseller tanpa stok. Pembelian stok reseller di POS Hub dinonaktifkan."
         });
       }
       const posPaymentMethodForRouting = paymentMethod === "cash" ? "cash" : paymentMethod === "bank_transfer" ? "bank_transfer" : "qris_manual";
@@ -44365,7 +44731,7 @@ function registerDgoinksHubRoutes(app) {
         let resolvedPosAffiliateUserId = null;
         let resolvedPosAffiliateProfileId = null;
         let resolvedPosAffiliateLinkId = null;
-        if (rawAffiliateCode && fulfillmentKind !== "reseller_stock_purchase") {
+        if (rawAffiliateCode && String(fulfillmentKind) !== "reseller_stock_purchase") {
           const affRows = await db.select().from(affiliateProfiles).where(eq22(affiliateProfiles.affiliateCode, rawAffiliateCode)).limit(1);
           let matchedAff = affRows[0] ?? null;
           if (!matchedAff) {
@@ -44632,7 +44998,7 @@ function registerDgoinksHubRoutes(app) {
             totalAmount: netTotalAmount,
             currency: "IDR",
             resellerPartnerId: buyerResellerPartner?.id ?? null,
-            fulfillmentMode: fulfillmentKind === "reseller_stock_purchase" ? "own_stock" : "hub_pos_direct",
+            fulfillmentMode: String(fulfillmentKind) === "reseller_stock_purchase" ? "own_stock" : "hub_pos_direct",
             affiliateCode: resolvedPosAffiliateCode,
             affiliateUserId: resolvedPosAffiliateUserId,
             affiliateLinkId: resolvedPosAffiliateLinkId,
@@ -44784,38 +45150,10 @@ function registerDgoinksHubRoutes(app) {
               reason: `Penjualan POS Hub (${receiptNumber}) ke ${resolvedBuyerName}`,
               actorUserId: ctx.userId
             });
-            if (fulfillmentKind === "reseller_stock_purchase" && buyerResellerPartner) {
-              const rWh = await ensureResellerWarehouse(tx, {
-                id: buyerResellerPartner.id,
-                partnerCode: buyerResellerPartner.partnerCode,
-                businessName: buyerResellerPartner.businessName,
-                contactPerson: buyerResellerPartner.contactPerson,
-                phoneWhatsapp: buyerResellerPartner.phoneWhatsapp,
-                cityProvince: buyerResellerPartner.cityProvince,
-                publicAddress: buyerResellerPartner.publicAddress
-              });
-              const rBal = await upsertBalanceAndSyncLegacyStock(tx, {
-                productId: line.productId,
-                variantId: line.variantId,
-                warehouseId: rWh.id,
-                availableDelta: line.quantity
-              });
-              await tx.insert(inventoryMovements).values({
-                id: crypto28.randomUUID(),
-                productId: line.productId,
-                variantId: line.variantId,
-                warehouseId: rWh.id,
-                movementType: "purchase_receipt",
-                quantityDelta: line.quantity,
-                quantityBefore: rBal.beforeAvailable,
-                quantityAfter: rBal.afterAvailable,
-                referenceType: "hub_pos_reseller_stock",
-                referenceId: posId,
-                stockOwnerType: "reseller",
-                stockOwnerPartnerId: buyerResellerPartner.id,
-                reason: `Pembelian stok Own Stock di ${ctx.hubName} (${receiptNumber})`,
-                actorUserId: ctx.userId
-              });
+            if (String(fulfillmentKind) === "reseller_stock_purchase") {
+              throw new Error(
+                "Model Reseller DGOINKS adalah Affiliate Reseller tanpa stok. Pembelian stok reseller di POS Hub dinonaktifkan."
+              );
             }
           }
           await tx.insert(payments).values({
@@ -50163,6 +50501,983 @@ function registerCentralPricingRoutes(app) {
 
 // src/server/registerApiRoutes.ts
 init_pwaPushRoutes();
+
+// src/server/affiliateCenterRoutes.ts
+init_client();
+init_schema();
+init_commissionWallet();
+init_unifiedPartnership();
+init_enterpriseAdminRoutes();
+init_stage2Routes();
+init_prompt6FinanceRoutes();
+import crypto31 from "node:crypto";
+import { and as and22, desc as desc23, eq as eq25, inArray as inArray22, isNotNull as isNotNull2, or as or7 } from "drizzle-orm";
+var AFFILIATE_SETTING_KEYS = [
+  "affiliate.default_commission_rate_bps",
+  "affiliate.attribution_window_days",
+  "affiliate.attribution_model",
+  "affiliate.registration_fee_idr"
+];
+function registerAffiliateCenterRoutes(app) {
+  const canView = requireEnterprisePermission("affiliate_center", "view");
+  const canUpdate = requireEnterprisePermission("affiliate_center", "update");
+  const canManage = requireEnterprisePermission("affiliate_center", "manage");
+  app.get("/api/enterprise/affiliate-center/overview", canView, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [
+        allProfiles,
+        allApps,
+        allLinks,
+        allClicks,
+        allOrders,
+        allComms,
+        allPayouts,
+        allPayApps
+      ] = await Promise.all([
+        db.select().from(affiliateProfiles),
+        db.select().from(partnerApplications).where(eq25(partnerApplications.partnershipTier, "reseller")),
+        db.select().from(affiliateLinks),
+        db.select({ id: affiliateClickEvents.id }).from(affiliateClickEvents),
+        db.select().from(orders).where(or7(isNotNull2(orders.affiliateCode), isNotNull2(orders.affiliateUserId))),
+        db.select().from(commissionRecords),
+        db.select().from(affiliatePayoutRequests),
+        db.select().from(partnerPayments).where(eq25(partnerPayments.partnershipTier, "reseller"))
+      ]);
+      const attributedOrders = allOrders.filter(
+        (o) => Boolean(o.affiliateUserId) || Boolean(o.affiliateCode)
+      );
+      const orderIds = attributedOrders.map((o) => o.id);
+      const orderPayRows = orderIds.length > 0 ? await db.select({ orderId: payments.orderId, paymentStatus: payments.paymentStatus }).from(payments).where(inArray22(payments.orderId, orderIds)) : [];
+      const orderPayMap = new Map(orderPayRows.map((p) => [p.orderId, p.paymentStatus]));
+      const activeAffiliates = allProfiles.filter((p) => p.activationStatus === "ACTIVE").length;
+      const suspendedAffiliates = allProfiles.filter((p) => p.activationStatus === "SUSPENDED").length;
+      const pendingRegCount = allApps.filter(
+        (a) => ["SUBMITTED", "UNDER_REVIEW", "REVISION_REQUIRED"].includes(a.applicationStatus || "")
+      ).length;
+      const pendingPaymentCount = allApps.filter(
+        (a) => a.applicationStatus === "APPROVED_PENDING_PAYMENT"
+      ).length;
+      const pendingVerifyPayCount = allPayApps.filter(
+        (p) => (p.paymentStatus || "").toUpperCase() === "PENDING"
+      ).length;
+      const pendingActivationCount = allApps.filter(
+        (a) => a.applicationStatus === "PAYMENT_VERIFIED"
+      ).length;
+      const totalClicks = Math.max(
+        allClicks.length,
+        allProfiles.reduce((s, p) => s + Number(p.totalClicks || 0), 0)
+      );
+      const eligibleOrders = attributedOrders.filter(
+        (o) => orderPayMap.get(o.id) === "paid" && !["cancelled", "refunded"].includes(String(o.orderStatus).toLowerCase())
+      );
+      const totalEligibleSalesAmount = eligibleOrders.reduce(
+        (s, o) => s + Number(o.subtotalAmount || o.totalAmount || 0),
+        0
+      );
+      const affiliateComms = allComms.filter((c) => c.partnerTier === "reseller");
+      const pendingCommissionAmount = affiliateComms.filter((c) => c.status === "pending_review").reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+      const approvedCommissionAmount = affiliateComms.filter((c) => (c.status === "approved" || c.status === "credited") && !c.paidAt).reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+      const paidCommissionAmount = affiliateComms.filter((c) => c.status === "paid" || Boolean(c.paidAt)).reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+      const reversedCommissionAmount = affiliateComms.filter((c) => c.status === "reversed" || c.status === "cancelled").reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+      const requestedPayoutsCount = allPayouts.filter((p) => p.status === "requested").length;
+      const approvedPayoutsCount = allPayouts.filter((p) => p.status === "approved").length;
+      const paidPayoutsTotal = allPayouts.filter((p) => p.status === "paid").reduce((s, p) => s + Number(p.requestedAmount || 0), 0);
+      return res.json({
+        ok: true,
+        kpis: {
+          totalAffiliates: allProfiles.length,
+          activeAffiliates,
+          suspendedAffiliates,
+          pendingRegistrationReview: pendingRegCount,
+          pendingMemberPayment: pendingPaymentCount,
+          pendingPaymentVerification: pendingVerifyPayCount,
+          pendingFinalActivation: pendingActivationCount,
+          totalLinks: allLinks.length,
+          activeLinks: allLinks.filter((l) => Boolean(l.isActive)).length,
+          totalClicks,
+          totalAttributedOrders: attributedOrders.length,
+          eligiblePaidOrders: eligibleOrders.length,
+          conversionRatePct: computeAffiliateConversionRate(totalClicks, attributedOrders.length),
+          totalEligibleSalesAmount,
+          pendingCommissionAmount,
+          approvedCommissionAmount,
+          paidCommissionAmount,
+          reversedCommissionAmount,
+          requestedPayoutsCount,
+          approvedPayoutsCount,
+          paidPayoutsTotal
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat ringkasan Pusat Pengawasan Affiliate."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/affiliates", canView, async (req, res) => {
+    const db = getDb();
+    const q = String(req.query.q ?? "").trim().toLowerCase();
+    const statusFilter = String(req.query.status ?? "all").trim().toUpperCase();
+    try {
+      const [profiles, allUsers, allWallets, allLinks, allComms, allPayouts] = await Promise.all([
+        db.select().from(affiliateProfiles).orderBy(desc23(affiliateProfiles.createdAt)),
+        db.select({
+          id: users.id,
+          fullName: users.fullName,
+          email: users.email,
+          memberId: users.memberId,
+          phoneWhatsapp: users.phoneWhatsapp,
+          accountStatus: users.accountStatus
+        }).from(users),
+        db.select().from(partnerWallets),
+        db.select().from(affiliateLinks),
+        db.select().from(commissionRecords),
+        db.select().from(affiliatePayoutRequests)
+      ]);
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const walletByUser = new Map(allWallets.map((w) => [w.userId, w]));
+      const items = profiles.map((p) => {
+        const u = userMap.get(p.userId);
+        const w = walletByUser.get(p.userId);
+        const myLinks = allLinks.filter((l) => l.userId === p.userId);
+        const myComms = allComms.filter((c) => c.partnerUserId === p.userId);
+        const myPayouts = allPayouts.filter((py) => py.userId === p.userId);
+        const clicksSum = Math.max(
+          Number(p.totalClicks || 0),
+          myLinks.reduce((s, l) => s + Number(l.clicksCount || 0), 0)
+        );
+        const pendingComm = myComms.filter((c) => c.status === "pending_review").reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+        const approvedComm = myComms.filter((c) => (c.status === "approved" || c.status === "credited") && !c.paidAt).reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+        const paidOut = myPayouts.filter((py) => py.status === "paid").reduce((s, py) => s + Number(py.requestedAmount || 0), 0);
+        return {
+          ...p,
+          fullName: u?.fullName ?? "-",
+          email: u?.email ?? "-",
+          memberId: u?.memberId ?? "-",
+          phoneWhatsapp: u?.phoneWhatsapp ?? "-",
+          accountStatus: u?.accountStatus ?? "active",
+          linksCount: myLinks.length,
+          activeLinksCount: myLinks.filter((l) => l.isActive).length,
+          totalClicksActual: clicksSum,
+          conversionRatePct: computeAffiliateConversionRate(clicksSum, Number(p.totalOrders || 0)),
+          pendingCommission: pendingComm,
+          approvedCommission: approvedComm,
+          walletAvailable: Number(w?.availableBalance ?? 0),
+          walletReserved: Number(w?.reservedBalance ?? 0),
+          totalPaidOut: paidOut
+        };
+      }).filter((item) => {
+        if (statusFilter !== "ALL" && item.activationStatus.toUpperCase() !== statusFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return item.fullName.toLowerCase().includes(q) || item.email.toLowerCase().includes(q) || item.memberId.toLowerCase().includes(q) || item.affiliateCode.toLowerCase().includes(q);
+      });
+      return res.json({ ok: true, items });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat daftar Affiliate."
+      });
+    }
+  });
+  app.patch(
+    "/api/enterprise/affiliate-center/affiliates/:userId/status",
+    requireSameOriginForCookieMutation,
+    canUpdate,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const targetUserId = String(req.params.userId ?? "").trim();
+      const nextStatus = String(req.body?.activationStatus ?? "").trim().toUpperCase();
+      const reason = String(req.body?.reason ?? "").trim() || `Diubah oleh ${actor.fullName}`;
+      if (!["ACTIVE", "SUSPENDED", "REVOKED"].includes(nextStatus)) {
+        return res.status(400).json({
+          ok: false,
+          message: "Status harus ACTIVE, SUSPENDED, atau REVOKED."
+        });
+      }
+      try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const existingProfiles = await db.select().from(affiliateProfiles).where(eq25(affiliateProfiles.userId, targetUserId)).limit(1);
+        if (existingProfiles.length === 0) {
+          return res.status(404).json({ ok: false, message: "Profil Affiliate tidak ditemukan." });
+        }
+        await db.transaction(async (tx) => {
+          await tx.update(affiliateProfiles).set({ activationStatus: nextStatus, updatedAt: nowIso }).where(eq25(affiliateProfiles.userId, targetUserId));
+          await tx.update(partnerTierMemberships).set({
+            activationStatus: nextStatus,
+            statusReason: reason,
+            suspendedAt: nextStatus === "SUSPENDED" ? nowIso : null,
+            revokedAt: nextStatus === "REVOKED" ? nowIso : null,
+            updatedAt: nowIso
+          }).where(
+            and22(
+              eq25(partnerTierMemberships.userId, targetUserId),
+              eq25(partnerTierMemberships.partnerTier, "reseller")
+            )
+          );
+          if (nextStatus === "SUSPENDED" || nextStatus === "REVOKED") {
+            await tx.update(affiliateLinks).set({ isActive: false, updatedAt: nowIso }).where(eq25(affiliateLinks.userId, targetUserId));
+          } else if (nextStatus === "ACTIVE") {
+            await tx.update(affiliateLinks).set({ isActive: true, updatedAt: nowIso }).where(eq25(affiliateLinks.userId, targetUserId));
+            await tx.insert(userRoles).values({
+              id: crypto31.randomUUID(),
+              userId: targetUserId,
+              roleId: "role_reseller",
+              assignedByUserId: actor.id
+            }).onConflictDoNothing();
+          }
+        });
+        await writeAuditLog(
+          db,
+          actor.id,
+          `set_affiliate_status_${nextStatus.toLowerCase()}`,
+          "affiliate_profiles",
+          existingProfiles[0].id,
+          { targetUserId, nextStatus, reason },
+          { actorRole: actor.roleCode, eventType: "affiliate_status_updated" }
+        );
+        return res.json({
+          ok: true,
+          activationStatus: nextStatus,
+          message: `Status Affiliate ${existingProfiles[0].affiliateCode} diperbarui menjadi ${nextStatus}.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui status Affiliate."
+        });
+      }
+    }
+  );
+  app.get("/api/enterprise/affiliate-center/links", canView, async (req, res) => {
+    const db = getDb();
+    const q = String(req.query.q ?? "").trim().toLowerCase();
+    try {
+      const [links, prods, allUsers, allProfiles] = await Promise.all([
+        db.select().from(affiliateLinks).orderBy(desc23(affiliateLinks.createdAt)),
+        db.select({ id: products.id, name: products.name, sku: products.sku }).from(products),
+        db.select({ id: users.id, fullName: users.fullName, memberId: users.memberId }).from(users),
+        db.select({ id: affiliateProfiles.id, affiliateCode: affiliateProfiles.affiliateCode, activationStatus: affiliateProfiles.activationStatus }).from(affiliateProfiles)
+      ]);
+      const prodMap = new Map(prods.map((p) => [p.id, p]));
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const profMap = new Map(allProfiles.map((p) => [p.id, p]));
+      const items = links.map((lnk) => {
+        const u = userMap.get(lnk.userId);
+        const pr = lnk.productId ? prodMap.get(lnk.productId) : null;
+        const af = profMap.get(lnk.affiliateProfileId);
+        return {
+          ...lnk,
+          affiliateName: u?.fullName ?? "-",
+          memberId: u?.memberId ?? "-",
+          affiliateCode: af?.affiliateCode ?? "-",
+          affiliateStatus: af?.activationStatus ?? "-",
+          productName: pr?.name ?? null,
+          productSku: pr?.sku ?? null,
+          conversionRatePct: computeAffiliateConversionRate(
+            Number(lnk.clicksCount || 0),
+            Number(lnk.ordersCount || 0)
+          )
+        };
+      }).filter((it) => {
+        if (!q) return true;
+        return it.linkCode.toLowerCase().includes(q) || it.title.toLowerCase().includes(q) || it.affiliateName.toLowerCase().includes(q) || it.affiliateCode.toLowerCase().includes(q) || (it.productName ?? "").toLowerCase().includes(q);
+      });
+      return res.json({ ok: true, items });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat daftar Link Affiliate."
+      });
+    }
+  });
+  app.patch(
+    "/api/enterprise/affiliate-center/links/:id/toggle",
+    requireSameOriginForCookieMutation,
+    canUpdate,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const id = String(req.params.id ?? "").trim();
+      try {
+        const rows = await db.select().from(affiliateLinks).where(eq25(affiliateLinks.id, id)).limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: "Link Affiliate tidak ditemukan." });
+        }
+        const nextActive = typeof req.body?.isActive === "boolean" ? req.body.isActive : !rows[0].isActive;
+        await db.update(affiliateLinks).set({ isActive: nextActive, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq25(affiliateLinks.id, id));
+        await writeAuditLog(
+          db,
+          actor.id,
+          nextActive ? "activate_link" : "deactivate_link",
+          "affiliate_links",
+          id,
+          { linkCode: rows[0].linkCode, isActive: nextActive },
+          { actorRole: actor.roleCode, eventType: "affiliate_link_toggled" }
+        );
+        return res.json({ ok: true, isActive: nextActive });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal mengubah status link."
+        });
+      }
+    }
+  );
+  app.get("/api/enterprise/affiliate-center/clicks", canView, async (req, res) => {
+    const db = getDb();
+    const q = String(req.query.q ?? "").trim().toLowerCase();
+    try {
+      const [clicks, links, profiles, allUsers] = await Promise.all([
+        db.select().from(affiliateClickEvents).orderBy(desc23(affiliateClickEvents.createdAt)).limit(300),
+        db.select({ id: affiliateLinks.id, title: affiliateLinks.title, productId: affiliateLinks.productId }).from(affiliateLinks),
+        db.select({ id: affiliateProfiles.id, userId: affiliateProfiles.userId, affiliateCode: affiliateProfiles.affiliateCode }).from(affiliateProfiles),
+        db.select({ id: users.id, fullName: users.fullName, memberId: users.memberId }).from(users)
+      ]);
+      const linkMap = new Map(links.map((l) => [l.id, l]));
+      const profMap = new Map(profiles.map((p) => [p.id, p]));
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const items = clicks.map((c) => {
+        const prof = profMap.get(c.affiliateProfileId);
+        const u = prof ? userMap.get(prof.userId) : null;
+        const lnk = linkMap.get(c.affiliateLinkId);
+        return {
+          ...c,
+          affiliateCode: prof?.affiliateCode ?? "-",
+          affiliateName: u?.fullName ?? "-",
+          linkTitle: lnk?.title ?? c.linkCode
+        };
+      }).filter((it) => {
+        if (!q) return true;
+        return it.linkCode.toLowerCase().includes(q) || it.affiliateCode.toLowerCase().includes(q) || it.affiliateName.toLowerCase().includes(q) || it.linkTitle.toLowerCase().includes(q);
+      });
+      return res.json({ ok: true, items });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat riwayat klik affiliate."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/orders", canView, async (req, res) => {
+    const db = getDb();
+    const q = String(req.query.q ?? "").trim().toLowerCase();
+    const onlyEligibleSales = String(req.query.salesOnly ?? "") === "true";
+    try {
+      const [allOrders, allProfiles, allUsers, allComms] = await Promise.all([
+        db.select().from(orders).orderBy(desc23(orders.createdAt)),
+        db.select().from(affiliateProfiles),
+        db.select({ id: users.id, fullName: users.fullName, memberId: users.memberId }).from(users),
+        db.select().from(commissionRecords)
+      ]);
+      const attrOrders = allOrders.filter((o) => Boolean(o.affiliateUserId) || Boolean(o.affiliateCode));
+      const orderIds = attrOrders.map((o) => o.id);
+      const [payRows, itemRows] = orderIds.length > 0 ? await Promise.all([
+        db.select().from(payments).where(inArray22(payments.orderId, orderIds)),
+        db.select().from(orderItems).where(inArray22(orderItems.orderId, orderIds))
+      ]) : [[], []];
+      const payMap = new Map(payRows.map((p) => [p.orderId, p]));
+      const itemsMap = /* @__PURE__ */ new Map();
+      for (const it of itemRows) {
+        const l = itemsMap.get(it.orderId) ?? [];
+        l.push(it);
+        itemsMap.set(it.orderId, l);
+      }
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const profByUser = new Map(allProfiles.map((p) => [p.userId, p]));
+      const commMap = new Map(allComms.map((c) => [c.sourceOrderId, c]));
+      const rows = attrOrders.map((o) => {
+        const pay = payMap.get(o.id);
+        const affUser = o.affiliateUserId ? userMap.get(o.affiliateUserId) : null;
+        const affProf = o.affiliateUserId ? profByUser.get(o.affiliateUserId) : null;
+        const buyer = o.buyerUserId ? userMap.get(o.buyerUserId) : null;
+        const comm = commMap.get(o.id);
+        const oItems = itemsMap.get(o.id) ?? [];
+        const paymentStatus = pay?.paymentStatus ?? "unpaid";
+        const isEligibleSale = paymentStatus === "paid" && !["cancelled", "refunded"].includes(String(o.orderStatus).toLowerCase());
+        return {
+          id: o.id,
+          orderNumber: o.orderNumber,
+          orderStatus: o.orderStatus,
+          fulfillmentStatus: o.fulfillmentStatus,
+          paymentStatus,
+          paidAt: pay?.paidAt ?? null,
+          customerType: o.customerType || (o.buyerUserId ? "member" : "guest"),
+          buyerName: buyer?.fullName ?? (o.customerType === "guest" ? "Pelanggan Tamu (Guest)" : "-"),
+          affiliateUserId: o.affiliateUserId,
+          affiliateCode: o.affiliateCode ?? affProf?.affiliateCode ?? "-",
+          affiliateName: affUser?.fullName ?? "-",
+          affiliateMemberId: affUser?.memberId ?? "-",
+          subtotalAmount: o.subtotalAmount,
+          discountAmount: o.discountAmount,
+          shippingCostAmount: o.shippingCostAmount,
+          totalAmount: o.totalAmount,
+          itemsSummary: oItems.length === 0 ? "-" : oItems.length === 1 ? `${oItems[0].productNameSnapshot} (${oItems[0].quantity})` : `${oItems[0].productNameSnapshot} (+${oItems.length - 1} item)`,
+          commissionId: comm?.id ?? null,
+          commissionNumber: comm?.commissionNumber ?? null,
+          commissionAmount: comm?.commissionAmount ?? 0,
+          commissionStatus: comm ? mapCommissionLifecycleStatus(comm.status, { isPaidOut: Boolean(comm.paidAt) }) : null,
+          eligibleBaseAmount: comm?.eligibleBaseAmount ?? o.subtotalAmount,
+          excludedAmount: comm?.excludedAmount ?? o.shippingCostAmount,
+          isEligibleSale,
+          createdAt: o.createdAt
+        };
+      }).filter((r) => {
+        if (onlyEligibleSales && !r.isEligibleSale) return false;
+        if (!q) return true;
+        return r.orderNumber.toLowerCase().includes(q) || r.id.toLowerCase().includes(q) || r.affiliateCode.toLowerCase().includes(q) || r.affiliateName.toLowerCase().includes(q) || r.buyerName.toLowerCase().includes(q);
+      });
+      return res.json({ ok: true, items: rows });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat pesanan referral."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/commissions", canView, async (req, res) => {
+    const db = getDb();
+    const q = String(req.query.q ?? "").trim().toLowerCase();
+    const statusFilter = String(req.query.status ?? "all").trim();
+    try {
+      const [comms, allUsers, allProfiles, policies] = await Promise.all([
+        db.select().from(commissionRecords).where(eq25(commissionRecords.partnerTier, "reseller")).orderBy(desc23(commissionRecords.createdAt)),
+        db.select({ id: users.id, fullName: users.fullName, memberId: users.memberId }).from(users),
+        db.select().from(affiliateProfiles),
+        db.select().from(commissionPolicies)
+      ]);
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const profByUser = new Map(allProfiles.map((p) => [p.userId, p]));
+      const polMap = new Map(policies.map((p) => [p.id, p]));
+      const items = comms.map((c) => {
+        const u = userMap.get(c.partnerUserId);
+        const prof = profByUser.get(c.partnerUserId);
+        const pol = polMap.get(c.policyId);
+        const canonicalStatus = mapCommissionLifecycleStatus(c.status, { isPaidOut: Boolean(c.paidAt) });
+        return {
+          ...c,
+          canonicalStatus,
+          affiliateName: u?.fullName ?? "-",
+          memberId: u?.memberId ?? "-",
+          affiliateIdentityCode: prof?.affiliateCode ?? c.affiliateCode ?? "-",
+          policyName: pol?.name ?? "Komisi Affiliate Reseller 5%"
+        };
+      }).filter((it) => {
+        if (statusFilter !== "all" && it.canonicalStatus !== statusFilter && it.status !== statusFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return it.commissionNumber.toLowerCase().includes(q) || it.sourceOrderNumber.toLowerCase().includes(q) || it.affiliateName.toLowerCase().includes(q) || it.affiliateIdentityCode.toLowerCase().includes(q);
+      });
+      return res.json({ ok: true, items });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat komisi affiliate."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/wallets", canView, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [profiles, allWallets, allUsers, allLedgers, allPayouts, allComms] = await Promise.all([
+        db.select().from(affiliateProfiles).orderBy(desc23(affiliateProfiles.createdAt)),
+        db.select().from(partnerWallets),
+        db.select({ id: users.id, fullName: users.fullName, memberId: users.memberId, email: users.email }).from(users),
+        db.select().from(walletLedger).orderBy(desc23(walletLedger.createdAt)).limit(200),
+        db.select().from(affiliatePayoutRequests),
+        db.select().from(commissionRecords).where(eq25(commissionRecords.partnerTier, "reseller"))
+      ]);
+      const walletMap = new Map(allWallets.map((w) => [w.userId, w]));
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const items = profiles.map((p) => {
+        const u = userMap.get(p.userId);
+        const w = walletMap.get(p.userId);
+        const myComms = allComms.filter((c) => c.partnerUserId === p.userId);
+        const myPayouts = allPayouts.filter((py) => py.userId === p.userId);
+        const pendingBalance = myComms.filter((c) => c.status === "pending_review").reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+        const reservedBalance = myPayouts.filter((py) => py.status === "requested" || py.status === "approved").reduce((s, py) => s + Number(py.requestedAmount || 0), 0);
+        const paidOutBalance = myPayouts.filter((py) => py.status === "paid").reduce((s, py) => s + Number(py.requestedAmount || 0), 0);
+        return {
+          affiliateProfileId: p.id,
+          userId: p.userId,
+          affiliateCode: p.affiliateCode,
+          activationStatus: p.activationStatus,
+          fullName: u?.fullName ?? "-",
+          memberId: u?.memberId ?? "-",
+          email: u?.email ?? "-",
+          walletId: w?.id ?? null,
+          availableBalance: Number(w?.availableBalance ?? 0),
+          pendingBalance,
+          reservedBalance,
+          totalCredited: Number(w?.totalCredited ?? 0),
+          totalDebited: Number(w?.totalDebited ?? 0),
+          totalPaidOut: paidOutBalance,
+          bankName: p.bankName ?? "-",
+          bankAccountNumber: p.bankAccountNumber ?? "-"
+        };
+      });
+      return res.json({
+        ok: true,
+        items,
+        recentLedger: allLedgers
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat dompet Affiliate."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/traceability", canView, async (req, res) => {
+    const db = getDb();
+    const q = String(req.query.q ?? "").trim().toLowerCase();
+    const statusFilter = String(req.query.status ?? "all").trim();
+    const dateFrom = String(req.query.dateFrom ?? "").trim();
+    const dateTo = String(req.query.dateTo ?? "").trim();
+    try {
+      const [allOrders, allProfiles, allUsers, allLinks, allComms, allPayouts, allWallets] = await Promise.all([
+        db.select().from(orders).orderBy(desc23(orders.createdAt)).limit(250),
+        db.select().from(affiliateProfiles),
+        db.select({ id: users.id, fullName: users.fullName, memberId: users.memberId }).from(users),
+        db.select().from(affiliateLinks),
+        db.select().from(commissionRecords),
+        db.select().from(affiliatePayoutRequests),
+        db.select().from(partnerWallets)
+      ]);
+      const attrOrders = allOrders.filter((o) => Boolean(o.affiliateUserId) || Boolean(o.affiliateCode));
+      const orderIds = attrOrders.map((o) => o.id);
+      const [payRows, clickRows, ledgerRows] = orderIds.length > 0 ? await Promise.all([
+        db.select().from(payments).where(inArray22(payments.orderId, orderIds)),
+        db.select().from(affiliateClickEvents).orderBy(desc23(affiliateClickEvents.createdAt)).limit(400),
+        db.select().from(walletLedger).orderBy(desc23(walletLedger.createdAt)).limit(400)
+      ]) : [[], [], []];
+      const payMap = new Map(payRows.map((p) => [p.orderId, p]));
+      const profByUser = new Map(allProfiles.map((p) => [p.userId, p]));
+      const profByCode = new Map(allProfiles.map((p) => [p.affiliateCode, p]));
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const linkByCode = new Map(allLinks.map((l) => [l.linkCode, l]));
+      const clickById = new Map(clickRows.map((c) => [c.id, c]));
+      const commByOrder = new Map(allComms.map((c) => [c.sourceOrderId, c]));
+      const walletByUser = new Map(allWallets.map((w) => [w.userId, w]));
+      const payoutById = new Map(allPayouts.map((py) => [py.id, py]));
+      const ledgerById = new Map(ledgerRows.map((lg) => [lg.id, lg]));
+      const chains = attrOrders.map((ord) => {
+        const affProfile = (ord.affiliateUserId ? profByUser.get(ord.affiliateUserId) : null) ?? (ord.affiliateCode ? profByCode.get(ord.affiliateCode) : null) ?? null;
+        const affUser = affProfile ? userMap.get(affProfile.userId) : ord.affiliateUserId ? userMap.get(ord.affiliateUserId) : null;
+        const lnk = ord.affiliateCode ? linkByCode.get(ord.affiliateCode) : null;
+        const clk = ord.affiliateClickId ? clickById.get(ord.affiliateClickId) : null;
+        const pay = payMap.get(ord.id) ?? null;
+        const comm = commByOrder.get(ord.id) ?? null;
+        const wallet = affProfile ? walletByUser.get(affProfile.userId) ?? null : null;
+        const ledger = comm?.creditedLedgerId ? ledgerById.get(comm.creditedLedgerId) ?? null : null;
+        const payout = comm?.payoutRequestId ? payoutById.get(comm.payoutRequestId) ?? null : null;
+        const canonicalCommissionStatus = comm ? mapCommissionLifecycleStatus(comm.status, { isPaidOut: Boolean(comm.paidAt) }) : null;
+        return {
+          orderId: ord.id,
+          orderNumber: ord.orderNumber,
+          createdAt: ord.createdAt,
+          overallStatus: payout?.status === "paid" ? "PAID_OUT" : canonicalCommissionStatus || pay?.paymentStatus || ord.orderStatus,
+          stages: {
+            stage1Affiliate: {
+              ok: Boolean(affProfile),
+              userId: affProfile?.userId ?? ord.affiliateUserId ?? null,
+              affiliateCode: affProfile?.affiliateCode ?? ord.affiliateCode ?? "-",
+              affiliateName: affUser?.fullName ?? "-",
+              memberId: affUser?.memberId ?? "-",
+              activationStatus: affProfile?.activationStatus ?? "UNKNOWN"
+            },
+            stage2Link: {
+              ok: Boolean(lnk || ord.affiliateCode),
+              linkId: lnk?.id ?? null,
+              linkCode: lnk?.linkCode ?? ord.affiliateCode ?? "-",
+              linkType: lnk?.linkType ?? "referral",
+              title: lnk?.title ?? "Tautan Affiliate"
+            },
+            stage3Click: {
+              ok: Boolean(clk || ord.affiliateClickId),
+              clickId: ord.affiliateClickId ?? clk?.id ?? null,
+              clickedAt: clk?.createdAt ?? null,
+              attributionSource: ord.affiliateAttributionSource ?? "link_cookie"
+            },
+            stage4Order: {
+              ok: true,
+              orderId: ord.id,
+              orderNumber: ord.orderNumber,
+              customerType: ord.customerType || (ord.buyerUserId ? "member" : "guest"),
+              orderStatus: ord.orderStatus,
+              subtotalAmount: ord.subtotalAmount,
+              shippingCostAmount: ord.shippingCostAmount,
+              totalAmount: ord.totalAmount
+            },
+            stage5Payment: {
+              ok: pay?.paymentStatus === "paid",
+              paymentId: pay?.id ?? null,
+              paymentMethod: pay?.paymentMethod ?? "-",
+              paymentStatus: pay?.paymentStatus ?? "unpaid",
+              amountPaid: pay?.amountPaid ?? 0,
+              paidAt: pay?.paidAt ?? null
+            },
+            stage6Commission: {
+              ok: Boolean(comm),
+              commissionId: comm?.id ?? null,
+              commissionNumber: comm?.commissionNumber ?? null,
+              eligibleBaseAmount: comm?.eligibleBaseAmount ?? 0,
+              excludedAmount: comm?.excludedAmount ?? 0,
+              rateBps: comm?.rateBpsApplied ?? OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS,
+              commissionAmount: comm?.commissionAmount ?? 0,
+              status: canonicalCommissionStatus ?? "Belum Terbentuk"
+            },
+            stage7Wallet: {
+              ok: Boolean(ledger || wallet && comm?.creditedLedgerId),
+              walletId: wallet?.id ?? null,
+              ledgerEntryId: ledger?.id ?? comm?.creditedLedgerId ?? null,
+              entryNumber: ledger?.entryNumber ?? null,
+              availableBalanceNow: wallet?.availableBalance ?? 0
+            },
+            stage8Payout: {
+              ok: payout?.status === "paid",
+              payoutId: payout?.id ?? null,
+              payoutNumber: payout?.payoutNumber ?? null,
+              status: payout?.status ?? "BELUM_DICAIRKAN",
+              requestedAmount: payout?.requestedAmount ?? 0,
+              paymentReference: payout?.paymentReference ?? null,
+              processedAt: payout?.processedAt ?? null
+            }
+          }
+        };
+      }).filter((row) => {
+        if (dateFrom && row.createdAt.slice(0, 10) < dateFrom) return false;
+        if (dateTo && row.createdAt.slice(0, 10) > dateTo) return false;
+        if (statusFilter !== "all") {
+          const matchStage = row.stages.stage4Order.orderStatus.toLowerCase() === statusFilter.toLowerCase() || row.stages.stage5Payment.paymentStatus.toLowerCase() === statusFilter.toLowerCase() || row.stages.stage6Commission.status.toLowerCase() === statusFilter.toLowerCase() || row.stages.stage8Payout.status.toLowerCase() === statusFilter.toLowerCase();
+          if (!matchStage) return false;
+        }
+        if (!q) return true;
+        return row.orderNumber.toLowerCase().includes(q) || row.orderId.toLowerCase().includes(q) || row.stages.stage1Affiliate.affiliateName.toLowerCase().includes(q) || row.stages.stage1Affiliate.affiliateCode.toLowerCase().includes(q) || row.stages.stage1Affiliate.memberId.toLowerCase().includes(q) || row.stages.stage2Link.linkCode.toLowerCase().includes(q) || (row.stages.stage6Commission.commissionNumber ?? "").toLowerCase().includes(q);
+      });
+      return res.json({ ok: true, items: chains });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal menjalankan penelusuran 8 tahap."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/fraud-audit", canView, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [allOrders, allComms, allProfiles, allClicks] = await Promise.all([
+        db.select().from(orders).orderBy(desc23(orders.createdAt)),
+        db.select().from(commissionRecords),
+        db.select().from(affiliateProfiles),
+        db.select().from(affiliateClickEvents).orderBy(desc23(affiliateClickEvents.createdAt)).limit(500)
+      ]);
+      const selfReferralAttempts = allOrders.filter(
+        (o) => Boolean(o.buyerUserId) && Boolean(o.affiliateUserId) && o.buyerUserId === o.affiliateUserId
+      );
+      const reversedOrCancelledComms = allComms.filter(
+        (c) => c.partnerTier === "reseller" && ["reversed", "cancelled"].includes(c.status)
+      );
+      const inactiveProfMap = new Map(
+        allProfiles.filter((p) => p.activationStatus !== "ACTIVE").map((p) => [p.userId, p])
+      );
+      const commsForInactive = allComms.filter(
+        (c) => c.partnerTier === "reseller" && inactiveProfMap.has(c.partnerUserId) && c.status !== "reversed" && c.status !== "cancelled"
+      );
+      const commCountByOrder = /* @__PURE__ */ new Map();
+      for (const c of allComms) {
+        if (c.status === "reversed" || c.status === "cancelled") continue;
+        commCountByOrder.set(c.sourceOrderId, (commCountByOrder.get(c.sourceOrderId) ?? 0) + 1);
+      }
+      const duplicateOrderCommissions = Array.from(commCountByOrder.entries()).filter(([, count]) => count > 1).map(([orderId, count]) => ({ orderId, count }));
+      const ipLinkCounts = /* @__PURE__ */ new Map();
+      for (const clk of allClicks) {
+        if (!clk.ipHash) continue;
+        const key = `${clk.linkCode}::${clk.ipHash}`;
+        ipLinkCounts.set(key, (ipLinkCounts.get(key) ?? 0) + 1);
+      }
+      const clickAnomalies = Array.from(ipLinkCounts.entries()).filter(([, cnt]) => cnt > 15).map(([key, count]) => {
+        const [linkCode, ipHash] = key.split("::");
+        return { linkCode, ipHash, count };
+      });
+      return res.json({
+        ok: true,
+        summary: {
+          selfReferralBlockedCount: selfReferralAttempts.length,
+          reversedOrCancelledCount: reversedOrCancelledComms.length,
+          inactiveAffiliateActiveCommCount: commsForInactive.length,
+          duplicateCommissionOrdersCount: duplicateOrderCommissions.length,
+          clickSpikeAnomaliesCount: clickAnomalies.length
+        },
+        details: {
+          selfReferralAttempts: selfReferralAttempts.slice(0, 30),
+          reversedOrCancelledComms: reversedOrCancelledComms.slice(0, 30),
+          duplicateOrderCommissions,
+          clickAnomalies
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal menjalankan audit anti-fraud."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/db-health", canView, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [
+        allComms,
+        allWallets,
+        allPayouts,
+        allOrders,
+        allProfiles,
+        allApps,
+        allPayApps,
+        allMemberships
+      ] = await Promise.all([
+        db.select().from(commissionRecords),
+        db.select().from(partnerWallets),
+        db.select().from(affiliatePayoutRequests),
+        db.select().from(orders),
+        db.select().from(affiliateProfiles),
+        db.select().from(partnerApplications).where(eq25(partnerApplications.partnershipTier, "reseller")),
+        db.select().from(partnerPayments).where(eq25(partnerPayments.partnershipTier, "reseller")),
+        db.select().from(partnerTierMemberships).where(eq25(partnerTierMemberships.partnerTier, "reseller"))
+      ]);
+      const orderIdsSet = new Set(allOrders.map((o) => o.id));
+      const commCountByOrder = /* @__PURE__ */ new Map();
+      for (const c of allComms) {
+        if (c.status === "reversed" || c.status === "cancelled") continue;
+        commCountByOrder.set(c.sourceOrderId, (commCountByOrder.get(c.sourceOrderId) ?? 0) + 1);
+      }
+      const duplicateOrderComms = Array.from(commCountByOrder.values()).filter((n) => n > 1).length;
+      const orphanComms = allComms.filter((c) => !orderIdsSet.has(c.sourceOrderId)).length;
+      const negativeWallets = allWallets.filter(
+        (w) => Number(w.availableBalance) < 0 || Number(w.reservedBalance) < 0
+      ).length;
+      const selfRefPaidComms = allComms.filter((c) => {
+        const ord = allOrders.find((o) => o.id === c.sourceOrderId);
+        return ord && ord.buyerUserId && ord.buyerUserId === c.partnerUserId && c.status !== "reversed" && c.status !== "cancelled";
+      }).length;
+      const regFeeComms = allComms.filter(
+        (c) => String(c.sourceOrderNumber || "").startsWith("PART-") || String(c.idempotencyKey || "").includes("registration")
+      ).length;
+      const paidByApp = new Map(allPayApps.map((p) => [p.applicationId, p]));
+      const activeWithoutPaymentCount = allApps.filter((a) => {
+        const mem = allMemberships.find((m) => m.applicationId === a.id);
+        const pay = paidByApp.get(a.id);
+        return mem?.activationStatus === "ACTIVE" && a.applicationStatus !== "ACTIVE" && pay?.paymentStatus !== "PAID";
+      }).length;
+      const checks = [
+        {
+          id: "chk-no-dup-comm",
+          label: "Zero Komisi Ganda per Pesanan",
+          passed: duplicateOrderComms === 0,
+          value: duplicateOrderComms,
+          detail: `${duplicateOrderComms} pesanan terdeteksi memiliki >1 komisi aktif.`
+        },
+        {
+          id: "chk-no-orphan-comm",
+          label: "Integritas Foreign Key Komisi \u2192 Pesanan",
+          passed: orphanComms === 0,
+          value: orphanComms,
+          detail: `${orphanComms} catatan komisi tanpa pesanan induk.`
+        },
+        {
+          id: "chk-no-neg-wallet",
+          label: "Zero Saldo Dompet Affiliate Negatif",
+          passed: negativeWallets === 0,
+          value: negativeWallets,
+          detail: `${negativeWallets} dompet memiliki saldo tersedia/cadangan < 0.`
+        },
+        {
+          id: "chk-no-self-ref-comm",
+          label: "Zero Komisi Self-Referral Lolos",
+          passed: selfRefPaidComms === 0,
+          value: selfRefPaidComms,
+          detail: `${selfRefPaidComms} komisi aktif dari transaksi milik diri sendiri.`
+        },
+        {
+          id: "chk-no-reg-fee-comm",
+          label: "Zero Komisi dari Biaya Pendaftaran Rp50.000",
+          passed: regFeeComms === 0,
+          value: regFeeComms,
+          detail: `${regFeeComms} komisi berasal dari biaya pendaftaran mitra.`
+        },
+        {
+          id: "chk-gate-integrity",
+          label: "Kepatuhan Gerbang Pembayaran Rp50.000 sebelum Aktivasi",
+          passed: activeWithoutPaymentCount === 0,
+          value: activeWithoutPaymentCount,
+          detail: `${activeWithoutPaymentCount} pengajuan aktif tanpa status lunas PAID.`
+        }
+      ];
+      return res.json({
+        ok: true,
+        healthy: checks.every((c) => c.passed),
+        counts: {
+          affiliateProfiles: allProfiles.length,
+          partnerApplications: allApps.length,
+          commissionRecords: allComms.length,
+          partnerWallets: allWallets.length,
+          payoutRequests: allPayouts.length
+        },
+        checks
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal menjalankan pemeriksaan kesehatan database."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/activity-logs", canView, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [audRows, finRows, commHist] = await Promise.all([
+        db.select().from(auditLogs).orderBy(desc23(auditLogs.createdAt)).limit(150),
+        db.select().from(financialAuditLogs).orderBy(desc23(financialAuditLogs.createdAt)).limit(150),
+        db.select().from(commissionStatusHistory).orderBy(desc23(commissionStatusHistory.createdAt)).limit(100)
+      ]);
+      const affiliateAudit = audRows.filter((a) => /affiliate|reseller|partner|commission|payout/i.test(`${a.eventType || ""} ${a.targetTable} ${a.action}`)).slice(0, 60);
+      return res.json({
+        ok: true,
+        auditLogs: affiliateAudit,
+        financialAuditLogs: finRows.slice(0, 60),
+        commissionStatusHistory: commHist.slice(0, 60)
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat log aktivitas affiliate."
+      });
+    }
+  });
+  app.get("/api/enterprise/affiliate-center/settings", canView, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [settingRows, policyRows, productRows] = await Promise.all([
+        db.select().from(systemSettings).where(inArray22(systemSettings.settingKey, [...AFFILIATE_SETTING_KEYS])),
+        db.select().from(commissionPolicies).where(eq25(commissionPolicies.applicablePartnerTier, "reseller")),
+        db.select({
+          id: products.id,
+          name: products.name,
+          sku: products.sku,
+          priceAmount: products.priceAmount,
+          affiliateEligible: products.affiliateEligible,
+          commissionRateBps: products.commissionRateBps,
+          commissionEligibilityStatus: products.commissionEligibilityStatus,
+          status: products.status
+        }).from(products).where(eq25(products.status, "active"))
+      ]);
+      const map = {
+        defaultCommissionRateBps: OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS,
+        attributionWindowDays: 30,
+        attributionModel: "last_click",
+        registrationFeeIdr: 5e4
+      };
+      for (const s of settingRows) {
+        let parsed = s.valueJson;
+        try {
+          parsed = JSON.parse(s.valueJson);
+        } catch {
+          parsed = s.valueJson;
+        }
+        if (s.settingKey === "affiliate.default_commission_rate_bps") map.defaultCommissionRateBps = Number(parsed) || 500;
+        if (s.settingKey === "affiliate.attribution_window_days") map.attributionWindowDays = Number(parsed) || 30;
+        if (s.settingKey === "affiliate.attribution_model") map.attributionModel = String(parsed || "last_click");
+        if (s.settingKey === "affiliate.registration_fee_idr") map.registrationFeeIdr = Number(parsed) || 5e4;
+      }
+      return res.json({
+        ok: true,
+        settings: map,
+        policies: policyRows,
+        products: productRows
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat pengaturan affiliate."
+      });
+    }
+  });
+  app.put(
+    "/api/enterprise/affiliate-center/settings",
+    requireSameOriginForCookieMutation,
+    canManage,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const rateBps = Number(req.body?.defaultCommissionRateBps ?? 500);
+      const windowDays = Number(req.body?.attributionWindowDays ?? 30);
+      const attributionModel = req.body?.attributionModel === "first_click" ? "first_click" : "last_click";
+      if (!Number.isInteger(rateBps) || rateBps < 0 || rateBps > 5e3) {
+        return res.status(400).json({
+          ok: false,
+          message: "Tarif komisi harus 0 - 5000 bps (0% - 50%). Standar resmi adalah 500 bps (5%)."
+        });
+      }
+      if (!Number.isInteger(windowDays) || windowDays < 1 || windowDays > 180) {
+        return res.status(400).json({ ok: false, message: "Masa berlaku atribusi harus 1 - 180 hari." });
+      }
+      try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const updates = [
+          { key: "affiliate.default_commission_rate_bps", value: rateBps },
+          { key: "affiliate.attribution_window_days", value: windowDays },
+          { key: "affiliate.attribution_model", value: attributionModel }
+        ];
+        for (const item of updates) {
+          const existing = await db.select().from(systemSettings).where(eq25(systemSettings.settingKey, item.key)).limit(1);
+          if (existing.length > 0) {
+            await db.update(systemSettings).set({
+              valueJson: JSON.stringify(item.value),
+              updatedByUserId: actor.id,
+              updatedAt: nowIso
+            }).where(eq25(systemSettings.settingKey, item.key));
+          } else {
+            await db.insert(systemSettings).values({
+              id: crypto31.randomUUID(),
+              settingGroup: "affiliate",
+              settingKey: item.key,
+              valueJson: JSON.stringify(item.value),
+              isSensitive: false,
+              updatedByUserId: actor.id,
+              updatedAt: nowIso
+            });
+          }
+        }
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: "affiliate_policy_updated",
+          action: "update_affiliate_commission_settings",
+          targetTable: "system_settings",
+          targetId: "affiliate.default_commission_rate_bps",
+          details: { rateBps, windowDays, attributionModel }
+        });
+        return res.json({
+          ok: true,
+          message: "Pengaturan komisi & atribusi Affiliate berhasil disimpan.",
+          settings: { defaultCommissionRateBps: rateBps, attributionWindowDays: windowDays, attributionModel }
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan pengaturan affiliate."
+        });
+      }
+    }
+  );
+}
+
+// src/server/registerApiRoutes.ts
 init_centralPricingHelpers();
 function isMissingTableError(err) {
   const message = err instanceof Error ? err.message : String(err);
@@ -50250,7 +51565,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const rows = await db.select().from(productCategories).where(eq25(productCategories.isActive, true)).orderBy(asc14(productCategories.sortOrder), asc14(productCategories.name));
+      const rows = await db.select().from(productCategories).where(eq26(productCategories.isActive, true)).orderBy(asc14(productCategories.sortOrder), asc14(productCategories.name));
       return res.json({
         configured: true,
         tableReady: true,
@@ -50317,7 +51632,7 @@ function registerApiRoutes(app, options) {
         commissionRateBps: products.commissionRateBps,
         commissionCalculationBasis: products.commissionCalculationBasis,
         commissionEligibilityStatus: products.commissionEligibilityStatus
-      }).from(products).leftJoin(productCategories, eq25(products.categoryId, productCategories.id)).where(eq25(products.status, "active")).orderBy(desc23(products.isFeatured), asc14(products.name));
+      }).from(products).leftJoin(productCategories, eq26(products.categoryId, productCategories.id)).where(eq26(products.status, "active")).orderBy(desc24(products.isFeatured), asc14(products.name));
       const sessionUser = await resolveSessionUser(req).catch(() => null);
       const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
       const productIds = rows.map((r) => r.id);
@@ -50327,9 +51642,9 @@ function registerApiRoutes(app, options) {
           productId: inventoryStocks.productId,
           totalAvailable: sql16`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
         }).from(inventoryStocks).groupBy(inventoryStocks.productId),
-        db.select().from(productVariants).where(eq25(productVariants.status, "active")).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
-        db.select().from(productImages).orderBy(desc23(productImages.isPrimary), asc14(productImages.sortOrder)),
-        db.select().from(productPrices).where(eq25(productPrices.isActive, true)),
+        db.select().from(productVariants).where(eq26(productVariants.status, "active")).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
+        db.select().from(productImages).orderBy(desc24(productImages.isPrimary), asc14(productImages.sortOrder)),
+        db.select().from(productPrices).where(eq26(productPrices.isActive, true)),
         loadActivePricingContext(db, productIds, nowIso)
       ]);
       const stockByProductId = /* @__PURE__ */ new Map();
@@ -50501,7 +51816,7 @@ function registerApiRoutes(app, options) {
         commissionRateBps: products.commissionRateBps,
         commissionCalculationBasis: products.commissionCalculationBasis,
         commissionEligibilityStatus: products.commissionEligibilityStatus
-      }).from(products).leftJoin(productCategories, eq25(products.categoryId, productCategories.id)).where(eq25(products.slug, slug)).limit(1);
+      }).from(products).leftJoin(productCategories, eq26(products.categoryId, productCategories.id)).where(eq26(products.slug, slug)).limit(1);
       if (rows.length === 0) {
         return res.status(404).json({ message: "Product record not found." });
       }
@@ -50512,10 +51827,10 @@ function registerApiRoutes(app, options) {
       const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
         db.select({
           totalAvailable: sql16`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
-        }).from(inventoryStocks).where(eq25(inventoryStocks.productId, row.id)),
-        db.select().from(productVariants).where(and22(eq25(productVariants.productId, row.id), eq25(productVariants.status, "active"))).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
-        db.select().from(productImages).where(eq25(productImages.productId, row.id)).orderBy(desc23(productImages.isPrimary), asc14(productImages.sortOrder)),
-        db.select().from(productPrices).where(and22(eq25(productPrices.productId, row.id), eq25(productPrices.isActive, true))),
+        }).from(inventoryStocks).where(eq26(inventoryStocks.productId, row.id)),
+        db.select().from(productVariants).where(and23(eq26(productVariants.productId, row.id), eq26(productVariants.status, "active"))).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
+        db.select().from(productImages).where(eq26(productImages.productId, row.id)).orderBy(desc24(productImages.isPrimary), asc14(productImages.sortOrder)),
+        db.select().from(productPrices).where(and23(eq26(productPrices.productId, row.id), eq26(productPrices.isActive, true))),
         loadActivePricingContext(db, [row.id], nowIso)
       ]);
       const buyerTier = sessionUser && sessionUser.roleCode !== "guest_customer" ? isApprovedPartner && sessionUser.roleCode === "reseller" ? "reseller" : "member" : "retail";
@@ -50630,9 +51945,9 @@ function registerApiRoutes(app, options) {
         latitude: partnerProfiles.latitude,
         longitude: partnerProfiles.longitude
       }).from(partnerProfiles).where(
-        and22(
-          eq25(partnerProfiles.verificationStatus, "approved"),
-          eq25(partnerProfiles.isPublicListed, true)
+        and23(
+          eq26(partnerProfiles.verificationStatus, "approved"),
+          eq26(partnerProfiles.isPublicListed, true)
         )
       ).orderBy(asc14(partnerProfiles.cityProvince), asc14(partnerProfiles.businessName));
       const safeLocations = rows.map((r) => toPublicLocationRecord(r)).filter((r) => r !== null);
@@ -50676,7 +51991,7 @@ function registerApiRoutes(app, options) {
         question: faqs.question,
         answer: faqs.answer,
         sortOrder: faqs.sortOrder
-      }).from(faqs).where(eq25(faqs.isPublished, true)).orderBy(asc14(faqs.sortOrder), asc14(faqs.question));
+      }).from(faqs).where(eq26(faqs.isPublished, true)).orderBy(asc14(faqs.sortOrder), asc14(faqs.question));
       return res.json({
         configured: true,
         tableReady: true,
@@ -50724,7 +52039,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const id = crypto31.randomUUID();
+      const id = crypto32.randomUUID();
       await db.insert(contactInquiries).values({
         id,
         senderName: payload.senderName.trim(),
@@ -50772,6 +52087,7 @@ function registerApiRoutes(app, options) {
   registerHubPackageRoutes(app);
   registerCentralPricingRoutes(app);
   registerPwaPushRoutes(app);
+  registerAffiliateCenterRoutes(app);
 }
 
 // src/server/createApp.ts

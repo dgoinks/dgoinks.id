@@ -517,6 +517,26 @@ async function applyPackagePaymentTransition(params: {
 }
 
 export function registerResellerPackageRoutes(app: Express) {
+  // Master Rebuild Guard: Zero-Stock Affiliate Reseller Policy locks down starter-stock reseller package mutations
+  const blockDeprecatedStockPackageFlow = (_req: Request, res: Response) => {
+    return res.status(410).json({
+      ok: false,
+      code: 'DEPRECATED_STOCK_RESELLER_FLOW',
+      message:
+        'Model Reseller paket stok telah dihentikan. Pendaftaran Affiliate Reseller DGOINKS kini 100% tanpa stok dengan biaya pendaftaran resmi Rp50.000 melalui Kemitraan Saya setelah persetujuan awal Admin.',
+    });
+  };
+  app.post('/api/reseller/register-application', blockDeprecatedStockPackageFlow);
+  app.post('/api/reseller-packages/orders/:id/initiate-payment', blockDeprecatedStockPackageFlow);
+  app.post('/api/reseller-packages/orders/:id/payment-proof', blockDeprecatedStockPackageFlow);
+  app.post('/api/payments/reseller-package/webhook', blockDeprecatedStockPackageFlow);
+  app.post('/api/reseller/my-package/:orderId/confirm-receipt', blockDeprecatedStockPackageFlow);
+  app.post('/api/enterprise/reseller-packages', blockDeprecatedStockPackageFlow);
+  app.patch('/api/enterprise/reseller-packages/:id', blockDeprecatedStockPackageFlow);
+  app.delete('/api/enterprise/reseller-packages/:id', blockDeprecatedStockPackageFlow);
+  app.patch('/api/enterprise/reseller-package-payments/:paymentId/verify', blockDeprecatedStockPackageFlow);
+  app.patch('/api/enterprise/reseller-package-orders/:orderId/dispatch', blockDeprecatedStockPackageFlow);
+
   // ===========================================================================
   // 1. Public & Authenticated Package Catalog (Purchasable Packages Only)
   // ===========================================================================

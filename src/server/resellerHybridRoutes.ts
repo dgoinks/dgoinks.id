@@ -97,19 +97,9 @@ async function requireApprovedReseller(
       return res.status(403).json({
         ok: false,
         message:
-          'Akses khusus untuk Reseller DGOINKS yang telah diverifikasi dan disetujui administrator.',
+          'Akses khusus untuk Affiliate Reseller DGOINKS yang telah diverifikasi dan diaktifkan administrator.',
       });
     }
-
-    const wh = await ensureResellerWarehouse(db, {
-      id: pp.id,
-      partnerCode: pp.partnerCode,
-      businessName: pp.businessName,
-      contactPerson: pp.contactPerson,
-      phoneWhatsapp: pp.phoneWhatsapp,
-      cityProvince: pp.cityProvince,
-      publicAddress: pp.publicAddress,
-    });
 
     req.authUser = user;
     req.resellerCtx = {
@@ -117,8 +107,8 @@ async function requireApprovedReseller(
       partnerCode: pp.partnerCode,
       businessName: pp.businessName,
       userId: user.id,
-      resellerWarehouseId: wh.id,
-      resellerWarehouseName: wh.name,
+      resellerWarehouseId: '',
+      resellerWarehouseName: 'Affiliate Tanpa Gudang',
     };
 
     return next();
@@ -131,6 +121,29 @@ async function requireApprovedReseller(
 }
 
 export function registerResellerHybridRoutes(app: Express) {
+  const blockDeprecatedStockResellerFlow = (
+    req: AuthedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      return next();
+    }
+    return res.status(410).json({
+      ok: false,
+      deprecated: true,
+      code: 'AFFILIATE_ZERO_STOCK_POLICY',
+      message:
+        'Kebijakan resmi DGOINKS: Model Reseller adalah Affiliate Tanpa Stok. Alur pembelian stok reseller, dropship, pelanggan reseller manual, dan harga reseller 3-lapis sudah dinonaktifkan.',
+    });
+  };
+
+  app.use('/api/operations/reseller-pricing', blockDeprecatedStockResellerFlow);
+  app.use('/api/reseller/stock-orders', blockDeprecatedStockResellerFlow);
+  app.use('/api/operations/reseller-stock-orders', blockDeprecatedStockResellerFlow);
+  app.use('/api/reseller/orders', blockDeprecatedStockResellerFlow);
+  app.use('/api/reseller/customers', blockDeprecatedStockResellerFlow);
+
   const canReadPricingOrCatalog = async (
     req: AuthedRequest,
     res: Response,

@@ -854,7 +854,11 @@ export function KemitraanSayaPanel({
                   ) : openApp ? (
                     <StatusBadge
                       tone={toneForAppStatus(openApp.applicationStatus)}
-                      label={formatUnifiedApplicationStatus(openApp.applicationStatus, language)}
+                      label={formatUnifiedApplicationStatus(
+                        openApp.applicationStatus,
+                        language,
+                        openApp.partnershipTier
+                      )}
                     />
                   ) : null}
                 </div>
@@ -1371,7 +1375,7 @@ export function KemitraanSayaPanel({
                 </div>
               </div>
 
-              {/* Affiliate Reseller Mandatory Rp50.000 Payment Section */}
+              {/* Affiliate Reseller Mandatory Rp50.000 Payment Section (4-Gate Workflow) */}
               {requiresRegistrationFee(activeDraftApp.partnershipTier) ? (
                 <div className="space-y-3 rounded-[14px] border border-[#D8C49A] bg-[#FFF8E6]/70 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1389,15 +1393,48 @@ export function KemitraanSayaPanel({
                       label={formatUnifiedPaymentStatus(activeDraftApp.paymentStatus, language)}
                     />
                   </div>
-                  <p className="text-xs text-[#5A695E]">
-                    {bi(
-                      'Biaya pendaftaran tetap sebesar Rp50.000 wajib lunas terverifikasi (PAID) sebelum admin menyetujui dan mengaktifkan akun Affiliate Reseller Anda.',
-                      'The fixed Rp50,000 registration fee must be verified PAID before admin can approve and activate your Affiliate Reseller account.'
-                    )}
-                  </p>
 
-                  {activeDraftApp.paymentStatus !== 'PAID' ? (
+                  {/* 5-Stage Visual Gate Stepper */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+                    {[
+                      { label: '1. Pengajuan', done: ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED_PENDING_PAYMENT', 'PAYMENT_VERIFIED', 'APPROVED', 'ACTIVE'].includes(activeDraftApp.applicationStatus) },
+                      { label: '2. Persetujuan Awal', done: ['APPROVED_PENDING_PAYMENT', 'PAYMENT_VERIFIED', 'APPROVED', 'ACTIVE'].includes(activeDraftApp.applicationStatus) },
+                      { label: '3. Bayar Rp50.000', done: activeDraftApp.paymentStatus === 'PENDING' || activeDraftApp.paymentStatus === 'PAID' },
+                      { label: '4. Verifikasi Finance', done: activeDraftApp.paymentStatus === 'PAID' },
+                      { label: '5. Aktivasi Affiliate', done: activeDraftApp.activationStatus === 'ACTIVE' },
+                    ].map((st) => (
+                      <div
+                        key={st.label}
+                        className={`rounded-[8px] border px-2 py-1.5 text-center font-semibold ${
+                          st.done
+                            ? 'border-[#75B843] bg-[#DDF2C5] text-[#174B3D]'
+                            : 'border-[#DCE8D0] bg-[#FFFFFF] text-[#5A695E]'
+                        }`}
+                      >
+                        {st.label}
+                      </div>
+                    ))}
+                  </div>
+
+                  {['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'REVISION_REQUIRED'].includes(
+                    activeDraftApp.applicationStatus
+                  ) ? (
+                    <div className="rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-3 text-xs text-[#5A695E]">
+                      {bi(
+                        'Tagihan biaya pendaftaran Rp50.000 hanya diterbitkan setelah Admin memberikan Persetujuan Awal atas pengajuan Affiliate Reseller Anda. Kirim pengajuan terlebih dahulu dan tunggu persetujuan awal Admin.',
+                        'The Rp50,000 registration invoice is unlocked only after initial Admin approval of your Affiliate application. Submit your application first.'
+                      )}
+                    </div>
+                  ) : activeDraftApp.applicationStatus === 'APPROVED_PENDING_PAYMENT' ||
+                    (activeDraftApp.paymentStatus === 'FAILED' &&
+                      activeDraftApp.applicationStatus !== 'REJECTED') ? (
                     <div className="space-y-3 pt-1">
+                      <p className="text-xs font-medium text-[#174B3D]">
+                        {bi(
+                          'Persetujuan awal disetujui! Silakan selesaikan pembayaran biaya pendaftaran resmi Rp50.000, lalu kirim bukti transfer/QRIS untuk diverifikasi Finance.',
+                          'Initial approval granted! Complete the official Rp50,000 registration fee and submit your proof for Finance verification.'
+                        )}
+                      </p>
                       <div className="flex flex-wrap items-end gap-3">
                         <div>
                           <label className="block text-xs font-medium text-[#17211B]" htmlFor="km-pay-method">
@@ -1463,6 +1500,23 @@ export function KemitraanSayaPanel({
                         onClick={() => handleSubmitPaymentProof(activeDraftApp.id)}
                       >
                         <span>{bi('Kirim Bukti Pembayaran Rp50.000', 'Submit Rp50,000 Payment Proof')}</span>
+                      </Button>
+                    </div>
+                  ) : activeDraftApp.paymentStatus === 'PAID' &&
+                    activeDraftApp.activationStatus !== 'ACTIVE' ? (
+                    <div className="rounded-[10px] border border-[#B9DBA0] bg-[#DDF2C5]/70 p-3 text-xs font-medium text-[#174B3D]">
+                      {bi(
+                        'Pembayaran Rp50.000 sudah lunas terverifikasi (PAID). Akun Anda sedang menunggu langkah Aktivasi Final Affiliate oleh Admin.',
+                        'Rp50,000 payment is verified PAID. Awaiting final Affiliate activation by Admin.'
+                      )}
+                    </div>
+                  ) : activeDraftApp.activationStatus === 'ACTIVE' ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#75B843] bg-[#DDF2C5] p-3 text-xs text-[#174B3D]">
+                      <span className="font-semibold">
+                        {bi('Akun Affiliate Reseller Anda sudah AKTIF tanpa stok!', 'Your Zero-Stock Affiliate Reseller account is ACTIVE!')}
+                      </span>
+                      <Button variant="primary" size="sm" onClick={() => onSwitchWorkspace?.('reseller')}>
+                        {bi('Buka Virtual Office Affiliate', 'Open Affiliate Virtual Office')}
                       </Button>
                     </div>
                   ) : null}
@@ -1734,7 +1788,11 @@ export function KemitraanSayaPanel({
                     <div className="flex flex-wrap gap-1.5">
                       <StatusBadge
                         tone={toneForAppStatus(app.applicationStatus)}
-                        label={`${bi('Pengajuan', 'App')}: ${formatUnifiedApplicationStatus(app.applicationStatus, language)}`}
+                        label={`${bi('Pengajuan', 'App')}: ${formatUnifiedApplicationStatus(
+                          app.applicationStatus,
+                          language,
+                          app.partnershipTier
+                        )}`}
                       />
                       <StatusBadge
                         tone={toneForPayStatus(app.paymentStatus)}
@@ -1765,7 +1823,8 @@ export function KemitraanSayaPanel({
                       <span>
                         {['DRAFT', 'REVISION_REQUIRED'].includes(app.applicationStatus)
                           ? bi('Edit & Kirim Pengajuan', 'Edit & Submit')
-                          : requiresRegistrationFee(app.partnershipTier) && app.paymentStatus !== 'PAID'
+                          : requiresRegistrationFee(app.partnershipTier) &&
+                              app.applicationStatus === 'APPROVED_PENDING_PAYMENT'
                             ? bi('Detail & Bayar Rp50.000', 'Details & Pay Rp50,000')
                             : app.partnershipTier === 'dgoinks_hub' &&
                                 app.applicationStatus === 'APPROVED_PENDING_PAYMENT'

@@ -7,6 +7,7 @@ import {
   Coins,
   Handshake,
   HelpCircle,
+  History,
   Home,
   LayoutDashboard,
   Link2,
@@ -16,9 +17,10 @@ import {
   Receipt,
   RefreshCw,
   Settings,
-  ShoppingBag,
+  TrendingUp,
   User,
   UserCircle,
+  Wallet,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppRoute, AuthenticatedUser, ProductRecord } from '../../shared/ecosystem';
@@ -31,6 +33,7 @@ import {
 } from '../../shared/unifiedPartnership';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { apiFetch } from '../../utils/sessionClient';
+import { DGOINKS_LOGO_SRC } from '../BrandMark';
 import { NotificationCenterView } from '../notifications/NotificationCenterView';
 import { ErrorState, LoadingState } from '../ui/StateViews';
 import { AffiliateCatalogLinksView } from './affiliate/AffiliateCatalogLinksView';
@@ -60,23 +63,26 @@ const VO_MENU_ICONS: Record<AffiliateVoMenuKey, typeof Home> = {
   overview: LayoutDashboard,
   product_catalog: Box,
   affiliate_links: Link2,
-  referral_orders: Receipt,
-  commission: Coins,
   qr_promotion: QrCode,
-  promotional_materials: Megaphone,
   click_statistics: BarChart2,
+  promotional_materials: Megaphone,
+  referral_orders: Receipt,
+  my_sales: TrendingUp,
+  commission: Coins,
+  affiliate_wallet: Wallet,
+  payout_history: History,
   profile: UserCircle,
   digital_card: BadgeCheck,
   notifications: Bell,
-  help: HelpCircle,
   settings: Settings,
+  help: HelpCircle,
 };
 
 const MOBILE_TAB_ICONS: Record<AffiliateMobileTabKey, typeof Home> = {
   overview: Home,
   product_catalog: Box,
   affiliate_links: Link2,
-  referral_orders: ShoppingBag,
+  commission: Coins,
   account_hub: User,
 };
 
@@ -106,6 +112,7 @@ export function AffiliateResellerWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creatingLinkFor, setCreatingLinkFor] = useState<string | null>(null);
+  const [togglingLinkId, setTogglingLinkId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [liveUnreadCount, setLiveUnreadCount] = useState(unreadNotifCount);
 
@@ -210,6 +217,28 @@ export function AffiliateResellerWorkspace({
     }
   };
 
+  const handleToggleLink = async (linkId: string) => {
+    setTogglingLinkId(linkId);
+    try {
+      const res = await apiFetch(`/api/affiliate/links/${encodeURIComponent(linkId)}/toggle`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+      });
+      const json = await res.json();
+      if (res.ok) {
+        await loadOverview();
+        showToast(
+          json.link?.isActive
+            ? bi('Link affiliate diaktifkan.', 'Affiliate link activated.')
+            : bi('Link affiliate dinonaktifkan.', 'Affiliate link deactivated.')
+        );
+      }
+    } finally {
+      setTogglingLinkId(null);
+    }
+  };
+
   const navigateVoMenu = (menu: AffiliateVoMenuKey | 'account_hub') => {
     setActiveView(menu);
     if (typeof window !== 'undefined') {
@@ -246,7 +275,10 @@ export function AffiliateResellerWorkspace({
   const isBottomAccountGroupActive =
     activeView === 'account_hub' ||
     [
-      'commission',
+      'referral_orders',
+      'my_sales',
+      'affiliate_wallet',
+      'payout_history',
       'qr_promotion',
       'promotional_materials',
       'click_statistics',
@@ -254,65 +286,43 @@ export function AffiliateResellerWorkspace({
       'digital_card',
       'notifications',
       'help',
-      'settings',
     ].includes(activeView);
 
   return (
     <div
-      className="min-h-screen bg-[#F8FAF8] text-[#171A18] pb-[78px] lg:pb-10"
+      className="min-h-screen bg-[#F8FAF8] text-[#171A18] pb-[82px] lg:pb-10"
       data-testid="dashboard-reseller"
     >
-      {/* Mobile-First Sticky Top App Bar (desktop uses single global Header) */}
-      <div className="sticky top-0 z-30 bg-[#F8FAF8]/95 backdrop-blur-md lg:hidden">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => navigateVoMenu('overview')}
-              className="inline-flex items-center gap-2.5 shrink-0 rounded-lg cursor-pointer"
-              aria-label={bi('Beranda Virtual Office', 'Virtual Office Home')}
-            >
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-[11px] bg-[#174B3D] font-display text-base font-bold text-[#FFFFFF]">
-                D
-              </span>
-              <span className="font-display text-lg font-bold tracking-tight text-[#174B3D]">
+      {/* Mobile-First Sticky Top App Bar */}
+      <div className="sticky top-0 z-30 border-b border-[#E7EBE8] bg-[#FFFFFF]/95 backdrop-blur-md lg:hidden">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4">
+          <button
+            type="button"
+            onClick={() => navigateVoMenu('overview')}
+            className="inline-flex items-center gap-2 shrink-0 rounded-lg cursor-pointer"
+            aria-label={bi('Beranda Virtual Office', 'Virtual Office Home')}
+          >
+            <img
+              src={DGOINKS_LOGO_SRC}
+              alt="DGOINKS"
+              className="h-8 w-8 rounded-[9px] object-contain border border-[#E7EBE8] bg-[#FFFFFF] p-0.5"
+            />
+            <div className="text-left">
+              <span className="block font-display text-sm font-extrabold tracking-tight text-[#174B3D] leading-tight">
                 DGOINKS
               </span>
-            </button>
-            <span className="hidden lg:inline-block text-xs font-medium text-[#68716B] truncate">
-              · {bi('Virtual Office Affiliate Reseller', 'Affiliate Reseller Virtual Office')} (
-              <span className="font-mono font-semibold text-[#174B3D]">
+              <span className="block font-mono text-[10px] font-semibold text-[#68716B] leading-tight">
                 {data.profile.affiliateCode}
               </span>
-              )
-            </span>
-          </div>
+            </div>
+          </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {availableWorkspaces.length > 1 && onSwitchWorkspace ? (
-              <div className="hidden xl:flex items-center gap-1 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-1">
-                {availableWorkspaces.map((ws) => (
-                  <button
-                    key={ws.roleCode}
-                    type="button"
-                    onClick={() => onSwitchWorkspace(ws.roleCode)}
-                    className={`rounded-[7px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
-                      activeWorkspaceRole === ws.roleCode
-                        ? 'bg-[#174B3D] text-[#FFFFFF]'
-                        : 'text-[#68716B] hover:text-[#171A18]'
-                    }`}
-                  >
-                    {language === 'id' ? ws.labelId : ws.labelEn}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => void loadOverview()}
               aria-label={bi('Muat ulang data', 'Refresh data')}
-              className="hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -323,7 +333,7 @@ export function AffiliateResellerWorkspace({
               aria-label={bi('Notifikasi', 'Notifications')}
               className="relative inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
             >
-              <Bell className="h-[21px] w-[21px]" strokeWidth={1.9} aria-hidden="true" />
+              <Bell className="h-[20px] w-[20px]" strokeWidth={1.9} aria-hidden="true" />
               {liveUnreadCount > 0 ? (
                 <span className="absolute right-1.5 top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#174B3D] px-1 text-[10px] font-bold tabular-nums text-[#8FD85B]">
                   {liveUnreadCount}
@@ -334,17 +344,8 @@ export function AffiliateResellerWorkspace({
             <button
               type="button"
               onClick={() => navigateVoMenu('account_hub')}
-              aria-label={bi('Akun & Profil', 'Account & Profile')}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer lg:hidden"
-            >
-              <UserCircle className="h-[22px] w-[22px]" strokeWidth={1.9} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateVoMenu('profile')}
-              aria-label={bi('Profil Saya', 'My Profile')}
-              className="hidden lg:inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#174B3D] font-display text-xs font-bold text-[#FFFFFF] cursor-pointer"
+              aria-label={bi('Menu Akun & Profil', 'Account & Menu Hub')}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#174B3D] font-display text-xs font-bold text-[#FFFFFF] cursor-pointer"
             >
               {initials || 'DG'}
             </button>
@@ -355,15 +356,18 @@ export function AffiliateResellerWorkspace({
       {/* Main Content Layout */}
       <div className="mx-auto max-w-7xl px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Desktop/Tablet Grouped 13-Menu Sidebar */}
+          {/* Desktop/Tablet Grouped 15-Menu Sidebar */}
           <aside className="hidden lg:block lg:col-span-3 no-print">
-            <div className="sticky top-[76px] space-y-4 rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-3.5">
+            <div className="sticky top-[76px] space-y-4 rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-3.5 max-h-[calc(100vh-92px)] overflow-y-auto">
               {AFFILIATE_VO_MENU_GROUPS.map((group) => (
                 <div key={group.groupId} className="space-y-1">
                   <p className="px-2.5 pt-1 text-[11px] font-bold tracking-wider text-[#68716B]">
                     {language === 'id' ? group.titleId : group.titleEn}
                   </p>
-                  <nav aria-label={language === 'id' ? group.titleId : group.titleEn} className="space-y-0.5">
+                  <nav
+                    aria-label={language === 'id' ? group.titleId : group.titleEn}
+                    className="space-y-0.5"
+                  >
                     {group.items.map((item) => {
                       const Icon = VO_MENU_ICONS[item.key];
                       const active = activeView === item.key;
@@ -491,18 +495,25 @@ export function AffiliateResellerWorkspace({
                 publicProducts={products}
                 originUrl={originUrl}
                 creatingLinkFor={creatingLinkFor}
+                togglingLinkId={togglingLinkId}
                 onCreateLink={handleCreateLink}
+                onToggleLink={handleToggleLink}
                 onNavigateMenu={navigateVoMenu}
                 onShowToast={showToast}
               />
             ) : null}
 
-            {activeView === 'referral_orders' || activeView === 'commission' ? (
+            {activeView === 'referral_orders' ||
+            activeView === 'my_sales' ||
+            activeView === 'commission' ||
+            activeView === 'affiliate_wallet' ||
+            activeView === 'payout_history' ? (
               <AffiliateOrdersCommissionView
                 mode={activeView}
                 user={user}
                 data={data}
                 onRefresh={loadOverview}
+                onNavigateMenu={navigateVoMenu}
                 onShowToast={showToast}
               />
             ) : null}
@@ -519,7 +530,6 @@ export function AffiliateResellerWorkspace({
             activeView === 'profile' ||
             activeView === 'digital_card' ||
             activeView === 'help' ||
-            activeView === 'settings' ||
             activeView === 'account_hub' ? (
               <AffiliatePromoAccountView
                 mode={activeView}
@@ -536,6 +546,7 @@ export function AffiliateResellerWorkspace({
                 onOpenPortalTab={onOpenPortalTab}
                 onNavigate={onNavigate}
                 onUserUpdated={onUserUpdated}
+                onRefresh={loadOverview}
                 onReopenOnboarding={() =>
                   setOnboarding({
                     stepIndex: 0,
@@ -551,7 +562,7 @@ export function AffiliateResellerWorkspace({
         </div>
       </div>
 
-      {/* Mobile Fixed 5-Tab Bottom Navigation Bar (Clean white bar, Deep Green active state) */}
+      {/* Mobile Fixed 5-Tab Bottom Navigation Bar */}
       <nav
         aria-label={bi('Navigasi Virtual Office Seluler', 'Mobile Virtual Office Navigation')}
         data-testid="affiliate-vo-bottom-nav"
@@ -590,7 +601,6 @@ export function AffiliateResellerWorkspace({
         </div>
       </nav>
 
-      {/* Lightweight Toast Feedback */}
       {toastMsg ? (
         <div
           role="status"

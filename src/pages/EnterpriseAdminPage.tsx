@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminActivityLogsView } from '../components/admin/AdminActivityLogsView';
+import { AdminAffiliateCenterView } from '../components/admin/AdminAffiliateCenterView';
 import { AdminBiAnalyticsView } from '../components/admin/AdminBiAnalyticsView';
 import { AdminCommunicationCenterView } from '../components/admin/AdminCommunicationCenterView';
 import { AdminGovernanceSystemView } from '../components/admin/AdminGovernanceSystemView';
@@ -114,6 +115,7 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   pm_activation: Shield,
   pm_history: FileClock,
   pm_audit_logs: FileClock,
+  affiliate_center: ShieldCheck,
   distributors: Building2,
   hubs: Store,
   resellers: ClipboardCheck,
@@ -358,7 +360,7 @@ export function EnterpriseAdminPage({
     partners: 'Mitra',
     distributors: 'Arsip Distributor (Nonaktif)',
     hubs: 'DGOINKS Hub',
-    resellers: 'Reseller',
+    resellers: 'Affiliate Reseller',
     suppliers: 'Pemasok',
     products: 'Produk',
     categories: 'Kategori',
@@ -864,6 +866,16 @@ export function EnterpriseAdminPage({
             <AdminPartnershipManagementView
               submenuId={currentId as AdminPartnershipSubmenuId}
               onSelectSubmenu={(id) => selectSection(id)}
+              onPublicDataChanged={onPublicDataChanged}
+            />
+          ) : null}
+
+          {currentId === 'affiliate_center' ? (
+            <AdminAffiliateCenterView
+              canUpdate={canDo('affiliate_center', 'update')}
+              canApprove={canDo('affiliate_center', 'approve')}
+              isSuperAdmin={isSuperAdmin}
+              onJumpSection={selectSection}
               onPublicDataChanged={onPublicDataChanged}
             />
           ) : null}

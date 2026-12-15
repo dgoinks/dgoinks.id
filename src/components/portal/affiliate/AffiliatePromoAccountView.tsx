@@ -6,18 +6,23 @@ import {
   Check,
   ChevronRight,
   Copy,
+  CreditCard,
   Download,
   ExternalLink,
   Handshake,
   HelpCircle,
+  History,
   KeyRound,
   LogOut,
   Megaphone,
   QrCode,
-  Settings,
+  Receipt,
   Share2,
+  TrendingUp,
   UserCircle,
+  Wallet,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { useEffect, useMemo, useState } from 'react';
 import {
   formatRoleLabel,
@@ -51,7 +56,6 @@ interface AffiliatePromoAccountViewProps {
     | 'profile'
     | 'digital_card'
     | 'help'
-    | 'settings'
     | 'account_hub';
   user: AuthenticatedUser;
   data: AffiliateOverviewData;
@@ -66,6 +70,7 @@ interface AffiliatePromoAccountViewProps {
   onOpenPortalTab?: (tab: 'kemitraan_saya' | 'orders' | 'wishlist' | 'overview') => void;
   onNavigate?: (route: AppRoute) => void;
   onUserUpdated?: (user: AuthenticatedUser) => void;
+  onRefresh?: () => Promise<void>;
   onReopenOnboarding: () => void;
   onShowToast: (msg: string) => void;
   onLogout?: () => Promise<void>;
@@ -86,12 +91,14 @@ export function AffiliatePromoAccountView({
   onOpenPortalTab,
   onNavigate,
   onUserUpdated,
+  onRefresh,
   onReopenOnboarding,
   onShowToast,
   onLogout,
 }: AffiliatePromoAccountViewProps) {
   const { language, bi } = useLocalizedCopy();
   const [selectedQrLinkId, setSelectedQrLinkId] = useState<string>(data.links[0]?.id ?? '');
+  const [fallbackQrUrl, setFallbackQrUrl] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Profile form state
@@ -104,10 +111,14 @@ export function AffiliatePromoAccountView({
     null
   );
 
-  // Settings: Bank & Password state
-  const [bankName, setBankName] = useState('');
-  const [bankAccountNumber, setBankAccountNumber] = useState('');
-  const [bankAccountHolder, setBankAccountHolder] = useState(user.fullName);
+  // Bank payout & security settings inside Profil Saya
+  const [bankName, setBankName] = useState(data.bankProfile?.bankName ?? '');
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    data.bankProfile?.bankAccountNumber ?? ''
+  );
+  const [bankAccountHolder, setBankAccountHolder] = useState(
+    data.bankProfile?.bankAccountHolder || user.fullName
+  );
   const [bankSaving, setBankSaving] = useState(false);
   const [bankMsg, setBankMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -118,21 +129,6 @@ export function AffiliatePromoAccountView({
   const [pwErrors, setPwErrors] = useState<Record<string, string>>({});
   const [pwMsg, setPwMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  useEffect(() => {
-    if (mode === 'settings') {
-      apiFetch('/api/portal/unified-profile', { credentials: 'same-origin' })
-        .then((r) => r.json())
-        .then((json) => {
-          if (json?.userProfile) {
-            setBankName(json.userProfile.bankName || '');
-            setBankAccountNumber(json.userProfile.bankAccountNumber || '');
-            setBankAccountHolder(json.userProfile.bankAccountHolder || user.fullName);
-          }
-        })
-        .catch(() => undefined);
-    }
-  }, [mode, user.fullName]);
-
   const primaryStoreLink = useMemo(
     () => data.links.find((l) => l.linkType === 'storefront') ?? data.links[0] ?? null,
     [data.links]
@@ -141,6 +137,30 @@ export function AffiliatePromoAccountView({
   const primaryShareUrl = primaryStoreLink
     ? `${originUrl}${primaryStoreLink.sharePath}`
     : `${originUrl}/#products?ref=${encodeURIComponent(data.profile.affiliateCode)}`;
+
+  const activeQrLink = data.links.find((l) => l.id === selectedQrLinkId) ?? primaryStoreLink;
+  const activeQrShareUrl = activeQrLink ? `${originUrl}${activeQrLink.sharePath}` : primaryShareUrl;
+
+  useEffect(() => {
+    if (mode !== 'qr_promotion') return;
+    if (activeQrLink?.qrDataUrl) {
+      setFallbackQrUrl(activeQrLink.qrDataUrl);
+      return;
+    }
+    QRCode.toDataURL(activeQrShareUrl, { width: 240, margin: 1 })
+      .then(setFallbackQrUrl)
+      .catch(() => setFallbackQrUrl(null));
+  }, [mode, activeQrLink?.qrDataUrl, activeQrShareUrl]);
+
+  useEffect(() => {
+    if (data.bankProfile) {
+      setBankName((prev) => prev || data.bankProfile?.bankName || '');
+      setBankAccountNumber((prev) => prev || data.bankProfile?.bankAccountNumber || '');
+      setBankAccountHolder(
+        (prev) => prev || data.bankProfile?.bankAccountHolder || user.fullName
+      );
+    }
+  }, [data.bankProfile, user.fullName]);
 
   const copyWithToast = (key: string, value: string, label: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -152,27 +172,59 @@ export function AffiliatePromoAccountView({
   };
 
   if (mode === 'account_hub') {
-    const promoMenus: Array<{ key: AffiliateVoMenuKey; label: string; Icon: typeof QrCode }> = [
-      { key: 'qr_promotion', label: bi('QR Code Saya', 'My QR Code'), Icon: QrCode },
-      { key: 'promotional_materials', label: bi('Materi Promosi', 'Promo Materials'), Icon: Megaphone },
-      { key: 'click_statistics', label: bi('Statistik Promosi', 'Promo Analytics'), Icon: BarChart2 },
+    const salesAndOrderMenus: Array<{
+      key: AffiliateVoMenuKey;
+      label: string;
+      rightText?: string;
+      Icon: typeof Receipt;
+    }> = [
+      {
+        key: 'referral_orders',
+        label: bi('Pesanan Referral', 'Referral Orders'),
+        rightText: `${data.orders.length}`,
+        Icon: Receipt,
+      },
+      {
+        key: 'my_sales',
+        label: bi('Penjualan Saya', 'My Sales'),
+        rightText: formatRp(data.profile.totalAttributedSales),
+        Icon: TrendingUp,
+      },
+      {
+        key: 'affiliate_wallet',
+        label: bi('Dompet Affiliate', 'Affiliate Wallet'),
+        rightText: formatRp(data.profile.availableForPayout),
+        Icon: Wallet,
+      },
+      {
+        key: 'payout_history',
+        label: bi('Riwayat Pencairan', 'Payout History'),
+        rightText: `${data.payouts.length}`,
+        Icon: History,
+      },
     ];
+
+    const promoMenus: Array<{ key: AffiliateVoMenuKey; label: string; Icon: typeof QrCode }> = [
+      { key: 'qr_promotion', label: bi('QR Promosi', 'Promotional QR'), Icon: QrCode },
+      { key: 'click_statistics', label: bi('Statistik Klik', 'Click Statistics'), Icon: BarChart2 },
+      { key: 'promotional_materials', label: bi('Materi Promosi', 'Promotional Materials'), Icon: Megaphone },
+    ];
+
     const accountMenus: Array<{
       key: AffiliateVoMenuKey;
       label: string;
       badge?: number;
       Icon: typeof UserCircle;
     }> = [
-      { key: 'profile', label: bi('Profil Saya', 'My Profile'), Icon: UserCircle },
-      { key: 'digital_card', label: bi('Kartu Anggota', 'Member Card'), Icon: BadgeCheck },
+      { key: 'profile', label: bi('Profil & Rekening Bank', 'Profile & Bank Payout'), Icon: UserCircle },
+      { key: 'digital_card', label: bi('Kartu Anggota Digital', 'Digital Member Card'), Icon: BadgeCheck },
       {
         key: 'notifications',
         label: bi('Notifikasi', 'Notifications'),
         badge: unreadNotifCount,
         Icon: Bell,
       },
-      { key: 'help', label: bi('Bantuan', 'Help'), Icon: HelpCircle },
-      { key: 'settings', label: bi('Pengaturan', 'Settings'), Icon: Settings },
+      { key: 'help', label: bi('Pusat Bantuan', 'Help Center'), Icon: HelpCircle },
     ];
 
     return (
@@ -186,7 +238,7 @@ export function AffiliatePromoAccountView({
               {user.fullName}
             </h2>
             <p className="text-xs text-[#68716B] truncate">
-              {user.memberId} · <span className="font-mono">{data.profile.affiliateCode}</span>
+              {user.memberId} · <span className="font-mono font-semibold text-[#174B3D]">{data.profile.affiliateCode}</span>
             </p>
           </div>
           <StatusBadge tone="success" label={bi('Aktif', 'Active')} />
@@ -194,23 +246,34 @@ export function AffiliatePromoAccountView({
 
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-hidden">
           <p className="px-4 pt-3.5 pb-2 text-[11px] font-bold tracking-wide text-[#68716B]">
-            {bi('KOMISI & PROMOSI', 'COMMISSIONS & PROMOTION')}
+            {bi('PENJUALAN, DOMPET & PENCAIRAN', 'SALES, WALLET & PAYOUTS')}
           </p>
           <div className="divide-y divide-[#E7EBE8]">
-            <button
-              type="button"
-              onClick={() => onNavigateMenu('commission')}
-              className="flex w-full min-h-[48px] items-center justify-between px-4 py-3 text-left hover:bg-[#F8FAF8] cursor-pointer"
-            >
-              <span className="flex items-center gap-3 text-sm font-semibold text-[#174B3D]">
-                <BadgeCheck className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                <span>{bi('Komisi Saya', 'My Commissions')}</span>
-              </span>
-              <span className="flex items-center gap-2 text-xs font-bold tabular-nums text-[#174B3D]">
-                {formatRp(data.profile.availableForPayout)}
-                <ChevronRight className="h-4 w-4 text-[#68716B]" />
-              </span>
-            </button>
+            {salesAndOrderMenus.map(({ key, label, rightText, Icon }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onNavigateMenu(key)}
+                className="flex w-full min-h-[48px] items-center justify-between px-4 py-3 text-left hover:bg-[#F8FAF8] cursor-pointer"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
+                  <Icon className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+                  <span>{label}</span>
+                </span>
+                <span className="flex items-center gap-2 text-xs font-bold tabular-nums text-[#174B3D]">
+                  {rightText}
+                  <ChevronRight className="h-4 w-4 text-[#68716B]" />
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-hidden">
+          <p className="px-4 pt-3.5 pb-2 text-[11px] font-bold tracking-wide text-[#68716B]">
+            {bi('PROMOSI & TRAFIK', 'PROMOTION & TRAFFIC')}
+          </p>
+          <div className="divide-y divide-[#E7EBE8]">
             {promoMenus.map(({ key, label, Icon }) => (
               <button
                 key={key}
@@ -230,7 +293,7 @@ export function AffiliatePromoAccountView({
 
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-hidden">
           <p className="px-4 pt-3.5 pb-2 text-[11px] font-bold tracking-wide text-[#68716B]">
-            {bi('AKUN & KEAMANAN', 'ACCOUNT & SECURITY')}
+            {bi('AKUN & BANTUAN', 'ACCOUNT & SUPPORT')}
           </p>
           <div className="divide-y divide-[#E7EBE8]">
             {accountMenus.map(({ key, label, badge, Icon }) => (
@@ -308,19 +371,14 @@ export function AffiliatePromoAccountView({
   }
 
   if (mode === 'qr_promotion') {
-    const activeQrLink =
-      data.links.find((l) => l.id === selectedQrLinkId) ?? primaryStoreLink;
-    const activeQrShareUrl = activeQrLink
-      ? `${originUrl}${activeQrLink.sharePath}`
-      : primaryShareUrl;
-
+    const qrSrc = activeQrLink?.qrDataUrl || fallbackQrUrl;
     return (
       <div className="space-y-4" data-testid="affiliate-vo-qr">
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 space-y-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="font-display text-lg font-bold text-[#171A18]">
-                {bi('QR Code Promosi Saya', 'My Promotional QR Code')}
+                {bi('QR Promosi Saya', 'My Promotional QR Code')}
               </h2>
               <p className="text-xs text-[#68716B]">
                 {bi(
@@ -349,25 +407,25 @@ export function AffiliatePromoAccountView({
             <p className="text-xs font-bold text-[#174B3D]">
               DGOINKS · {user.fullName} ({data.profile.affiliateCode})
             </p>
-            {activeQrLink?.qrDataUrl ? (
+            {qrSrc ? (
               <img
-                src={activeQrLink.qrDataUrl}
-                alt={`QR Code ${activeQrLink.title}`}
+                src={qrSrc}
+                alt={`QR Code ${activeQrLink?.title || data.profile.affiliateCode}`}
                 className="mx-auto h-48 w-48 rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5"
               />
             ) : (
               <div className="mx-auto flex h-48 w-48 items-center justify-center rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] text-xs text-[#68716B]">
-                {bi('QR belum tersedia', 'QR unavailable')}
+                {bi('Membuat QR...', 'Generating QR...')}
               </div>
             )}
             <p className="text-xs font-semibold text-[#171A18]">
               {activeQrLink?.title || bi('Toko Affiliate Utama', 'Main Storefront')}
             </p>
             <div className="flex flex-wrap justify-center gap-2 pt-1">
-              {activeQrLink?.qrDataUrl ? (
+              {qrSrc ? (
                 <a
-                  href={activeQrLink.qrDataUrl}
-                  download={`dgoinks-qr-${activeQrLink.linkCode}.png`}
+                  href={qrSrc}
+                  download={`dgoinks-qr-${activeQrLink?.linkCode || data.profile.affiliateCode}.png`}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] bg-[#174B3D] px-3.5 py-2 text-xs font-semibold text-[#FFFFFF]"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -485,18 +543,22 @@ export function AffiliatePromoAccountView({
       <div className="space-y-4" data-testid="affiliate-vo-stats">
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
           <h2 className="font-display text-lg font-bold text-[#171A18]">
-            {bi('Statistik Promosi & Klik', 'Promotion & Click Analytics')}
+            {bi('Statistik Klik & Konversi', 'Click & Conversion Analytics')}
           </h2>
           {data.links.length === 0 ? (
             <EmptyState
               title={bi('Belum ada tautan promosi', 'No promotion links yet')}
-              description={bi('Buat link produk terlebih dahulu untuk melacak rasio klik dan konversi.', 'Create product links first to track click conversion.')}
+              description={bi(
+                'Buat link produk terlebih dahulu untuk melacak rasio klik dan konversi.',
+                'Create product links first to track click conversion.'
+              )}
             />
           ) : (
             <div className="space-y-2.5">
               {data.links.map((lnk) => {
                 const cr =
-                  lnk.clicksCount > 0 ? ((lnk.ordersCount / lnk.clicksCount) * 100).toFixed(1) : '0.0';
+                  lnk.conversionRatePct ??
+                  (lnk.clicksCount > 0 ? Math.round((lnk.ordersCount / lnk.clicksCount) * 1000) / 10 : 0);
                 return (
                   <div
                     key={lnk.id}
@@ -514,7 +576,7 @@ export function AffiliatePromoAccountView({
                         {lnk.ordersCount} {bi('order', 'orders')}
                       </span>
                       <span className="font-semibold text-[#174B3D]">
-                        {cr}% CR · {formatRp(lnk.attributedSalesAmount)}
+                        {cr.toFixed(1)}% CR · {formatRp(lnk.attributedSalesAmount)}
                       </span>
                     </div>
                   </div>
@@ -555,118 +617,6 @@ export function AffiliatePromoAccountView({
     );
   }
 
-  if (mode === 'profile') {
-    const handleSaveProfile = async (e: React.FormEvent) => {
-      e.preventDefault();
-      setProfileSaving(true);
-      setProfileMsg(null);
-      try {
-        const res = await apiFetch('/api/portal/profile', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({
-            fullName,
-            phoneWhatsapp,
-            preferredCity,
-            notes: bio,
-          }),
-        });
-        const json = await res.json();
-        if (res.ok && json.user) {
-          onUserUpdated?.(json.user);
-          const msg = bi('Profil berhasil disimpan.', 'Profile saved.');
-          setProfileMsg({ type: 'success', text: msg });
-          onShowToast(msg);
-        } else {
-          setProfileMsg({
-            type: 'error',
-            text: json.message ?? bi('Gagal menyimpan profil.', 'Unable to save profile.'),
-          });
-        }
-      } catch {
-        setProfileMsg({
-          type: 'error',
-          text: bi('Gangguan jaringan saat menyimpan profil.', 'Network error saving profile.'),
-        });
-      } finally {
-        setProfileSaving(false);
-      }
-    };
-
-    return (
-      <div className="space-y-4" data-testid="affiliate-vo-profile">
-        <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EBE8] pb-4">
-            <div>
-              <h2 className="font-display text-lg font-bold text-[#171A18]">
-                {bi('Profil Saya', 'My Profile')}
-              </h2>
-              <p className="text-xs text-[#68716B]">
-                Member ID: <span className="font-mono font-bold text-[#174B3D]">{user.memberId}</span>{' '}
-                · Affiliate ID:{' '}
-                <span className="font-mono font-bold text-[#171A18]">
-                  {data.profile.affiliateCode}
-                </span>
-              </p>
-            </div>
-            <StatusBadge
-              tone="success"
-              label={formatRoleLabel(user.roleCode, user.roleLabel, language)}
-            />
-          </div>
-
-          <form onSubmit={handleSaveProfile} className="grid gap-3.5 sm:grid-cols-2">
-            <TextField
-              id="vo-prof-name"
-              label={bi('Nama Lengkap', 'Full Name')}
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-            />
-            <TextField
-              id="vo-prof-wa"
-              label={bi('Nomor WhatsApp', 'WhatsApp Number')}
-              value={phoneWhatsapp}
-              onChange={(e) => setPhoneWhatsapp(e.target.value)}
-            />
-            <TextField
-              id="vo-prof-city"
-              label={bi('Kota / Domisili', 'City / Region')}
-              value={preferredCity}
-              onChange={(e) => setPreferredCity(e.target.value)}
-            />
-            <TextField
-              id="vo-prof-bio"
-              label={bi('Catatan Promosi / Bio', 'Promo Bio / Notes')}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-            />
-
-            {profileMsg ? (
-              <div
-                className={`sm:col-span-2 rounded-[12px] border px-3.5 py-2.5 text-xs ${
-                  profileMsg.type === 'success'
-                    ? 'border-[#CBE7BA] bg-[#EAF6E5] text-[#174B3D]'
-                    : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
-                }`}
-              >
-                {profileMsg.text}
-              </div>
-            ) : null}
-
-            <div className="sm:col-span-2">
-              <Button type="submit" variant="primary" disabled={profileSaving}>
-                {profileSaving
-                  ? bi('Menyimpan...', 'Saving...')
-                  : bi('Simpan Perubahan Profil', 'Save Profile')}
-              </Button>
-            </div>
-          </form>
-        </section>
-      </div>
-    );
-  }
-
   if (mode === 'digital_card') {
     return (
       <div className="space-y-4" data-testid="affiliate-vo-card">
@@ -686,12 +636,12 @@ export function AffiliatePromoAccountView({
       <div className="space-y-4" data-testid="affiliate-vo-help">
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 space-y-4">
           <h2 className="font-display text-lg font-bold text-[#171A18]">
-            {bi('Pusat Bantuan Virtual Office', 'Virtual Office Help Center')}
+            {bi('Pusat Bantuan Affiliate Reseller', 'Affiliate Virtual Office Help Center')}
           </h2>
           <p className="text-xs sm:text-sm text-[#68716B] leading-relaxed">
             {bi(
-              'Affiliate Reseller DGOINKS mempromosikan produk alami resmi PT AINK JAYA SEJAHTERA tanpa membeli atau menyimpan stok. Komisi dicatat otomatis atas pesanan produk fisik lunas.',
-              'DGOINKS Affiliate Resellers promote official PT AINK JAYA SEJAHTERA products with zero inventory. Commissions accrue automatically on paid physical product orders.'
+              'Affiliate Reseller DGOINKS mempromosikan produk alami resmi PT AINK JAYA SEJAHTERA tanpa stok, tanpa beli paket stok, dan tanpa sistem MLM. Komisi 5% dari penjualan bersih dibayarkan langsung oleh PT AINK JAYA SEJAHTERA.',
+              'DGOINKS Affiliate Resellers promote official PT AINK JAYA SEJAHTERA products with zero inventory and zero MLM. A 5% net commission is paid directly by PT AINK JAYA SEJAHTERA.'
             )}
           </p>
 
@@ -702,8 +652,8 @@ export function AffiliatePromoAccountView({
               </p>
               <p className="text-[#68716B]">
                 {bi(
-                  'Komisi Level-1 dihitung dari total belanja produk fisik pelanggan yang bertransaksi lewat link atau kode referral Anda setelah pembayaran lunas.',
-                  'Level-1 commission is calculated from paid physical product orders attributed to your affiliate link or code.'
+                  'Komisi 5% × Nilai penjualan bersih produk memenuhi syarat (di luar ongkos kirim & biaya layanan), berlaku baik untuk pelanggan Member maupun Guest Checkout.',
+                  '5% × Net Eligible Product Sales (excluding shipping and fees), valid for both Member and Guest Checkout.'
                 )}
               </p>
             </div>
@@ -713,8 +663,8 @@ export function AffiliatePromoAccountView({
               </p>
               <p className="text-[#68716B]">
                 {bi(
-                  'Komisi berstatus Pending selama proses pengiriman. Setelah pesanan selesai dan diverifikasi, status berubah menjadi Approved dan siap dicairkan di menu Komisi Saya.',
-                  'Pending commissions become Approved after order fulfillment & verification, then can be withdrawn in My Commissions.'
+                  'Komisi berstatus Pending selama proses pemenuhan. Setelah selesai & terverifikasi (Approved), Anda dapat mengajukan pencairan dari Dompet Affiliate minimal Rp10.000.',
+                  'Pending commissions transition to Approved upon fulfillment completion and can be withdrawn in Affiliate Wallet (min Rp10,000).'
                 )}
               </p>
             </div>
@@ -748,14 +698,52 @@ export function AffiliatePromoAccountView({
     );
   }
 
-  // Mode: Settings
+  // Mode: Profil Saya (Identitas, Rekening Pencairan Bank, Workspace Utama, & Keamanan Kata Sandi)
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileSaving(true);
+    setProfileMsg(null);
+    try {
+      const res = await apiFetch('/api/portal/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          fullName,
+          phoneWhatsapp,
+          preferredCity,
+          notes: bio,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.user) {
+        onUserUpdated?.(json.user);
+        const msg = bi('Profil berhasil disimpan.', 'Profile saved.');
+        setProfileMsg({ type: 'success', text: msg });
+        onShowToast(msg);
+      } else {
+        setProfileMsg({
+          type: 'error',
+          text: json.message ?? bi('Gagal menyimpan profil.', 'Unable to save profile.'),
+        });
+      }
+    } catch {
+      setProfileMsg({
+        type: 'error',
+        text: bi('Gangguan jaringan saat menyimpan profil.', 'Network error saving profile.'),
+      });
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   const handleSaveBankSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setBankSaving(true);
     setBankMsg(null);
     try {
-      const res = await apiFetch('/api/portal/unified-profile', {
-        method: 'PATCH',
+      const res = await apiFetch('/api/affiliate/bank-profile', {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({
@@ -772,9 +760,10 @@ export function AffiliatePromoAccountView({
         });
         return;
       }
-      const msg = bi('Rekening pencairan default tersimpan.', 'Default payout bank saved.');
+      const msg = bi('Rekening pencairan komisi berhasil disimpan.', 'Default payout bank saved.');
       setBankMsg({ type: 'success', text: msg });
       onShowToast(msg);
+      await onRefresh?.();
     } catch {
       setBankMsg({
         type: 'error',
@@ -835,21 +824,83 @@ export function AffiliatePromoAccountView({
   };
 
   return (
-    <div className="space-y-4" data-testid="affiliate-vo-settings">
+    <div className="space-y-4" data-testid="affiliate-vo-profile">
+      <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EBE8] pb-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#171A18]">
+              {bi('Profil Saya & Rekening Pencairan', 'My Profile & Bank Payout Account')}
+            </h2>
+            <p className="text-xs text-[#68716B]">
+              Member ID: <span className="font-mono font-bold text-[#174B3D]">{user.memberId}</span>{' '}
+              · Affiliate ID:{' '}
+              <span className="font-mono font-bold text-[#171A18]">
+                {data.profile.affiliateCode}
+              </span>
+            </p>
+          </div>
+          <StatusBadge
+            tone="success"
+            label={formatRoleLabel(user.roleCode, user.roleLabel, language)}
+          />
+        </div>
+
+        <form onSubmit={handleSaveProfile} className="grid gap-3.5 sm:grid-cols-2">
+          <TextField
+            id="vo-prof-name"
+            label={bi('Nama Lengkap', 'Full Name')}
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+          />
+          <TextField
+            id="vo-prof-wa"
+            label={bi('Nomor WhatsApp', 'WhatsApp Number')}
+            value={phoneWhatsapp}
+            onChange={(e) => setPhoneWhatsapp(e.target.value)}
+          />
+          <TextField
+            id="vo-prof-city"
+            label={bi('Kota / Domisili', 'City / Region')}
+            value={preferredCity}
+            onChange={(e) => setPreferredCity(e.target.value)}
+          />
+          <TextField
+            id="vo-prof-bio"
+            label={bi('Catatan Promosi / Bio', 'Promo Bio / Notes')}
+            value={bio}
+            onChange={(e) => setBio(e.target.value)}
+          />
+
+          {profileMsg ? (
+            <div
+              className={`sm:col-span-2 rounded-[12px] border px-3.5 py-2.5 text-xs ${
+                profileMsg.type === 'success'
+                  ? 'border-[#CBE7BA] bg-[#EAF6E5] text-[#174B3D]'
+                  : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+              }`}
+            >
+              {profileMsg.text}
+            </div>
+          ) : null}
+
+          <div className="sm:col-span-2">
+            <Button type="submit" variant="primary" disabled={profileSaving}>
+              {profileSaving
+                ? bi('Menyimpan...', 'Saving...')
+                : bi('Simpan Perubahan Profil', 'Save Profile')}
+            </Button>
+          </div>
+        </form>
+      </section>
+
       {availableWorkspaces.length > 1 && onSetPrimaryWorkspace ? (
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
           <div className="flex items-center gap-2">
             <Briefcase className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#171A18]">
+            <h3 className="font-display text-base font-bold text-[#171A18]">
               {bi('Workspace Utama Setelah Login', 'Default Workspace After Sign-In')}
-            </h2>
+            </h3>
           </div>
-          <p className="text-xs text-[#68716B]">
-            {bi(
-              'Akun Anda memiliki lebih dari satu peran aktif. Pilih Virtual Office yang langsung dibuka saat Anda masuk.',
-              'Your account holds multiple active roles. Choose which Virtual Office opens automatically upon login.'
-            )}
-          </p>
           <div className="flex flex-wrap gap-2">
             {availableWorkspaces.map((ws) => (
               <button
@@ -880,14 +931,17 @@ export function AffiliatePromoAccountView({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
-          <h2 className="font-display text-base font-bold text-[#171A18]">
-            {bi('Rekening Pencairan Komisi', 'Default Payout Bank Details')}
-          </h2>
+          <div className="flex items-center gap-2">
+            <CreditCard className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+            <h3 className="font-display text-base font-bold text-[#171A18]">
+              {bi('Rekening Pencairan Komisi', 'Default Payout Bank Account')}
+            </h3>
+          </div>
           <form onSubmit={handleSaveBankSettings} className="space-y-3">
             <TextField
               id="set-bank-name"
               label={bi('Bank / E-Wallet', 'Bank / E-Wallet')}
-              placeholder="BCA / Mandiri / BRI"
+              placeholder="BCA / Mandiri / BRI / BSI"
               value={bankName}
               onChange={(e) => setBankName(e.target.value)}
             />
@@ -923,9 +977,9 @@ export function AffiliatePromoAccountView({
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#171A18]">
+            <h3 className="font-display text-base font-bold text-[#171A18]">
               {bi('Keamanan Kata Sandi', 'Account Password Security')}
-            </h2>
+            </h3>
           </div>
           <form onSubmit={handleChangePassword} className="space-y-3">
             <TextField

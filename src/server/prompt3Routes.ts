@@ -364,8 +364,7 @@ export function registerPrompt3Routes(app: Express) {
       applicantMemberId: String(
         req.body?.applicantMemberId ?? sessionUser.memberId ?? ''
       ).trim().toUpperCase(),
-      acceptTerms:
-        req.body?.acceptTerms !== undefined ? Boolean(req.body.acceptTerms) : true,
+      acceptTerms: Boolean(req.body?.acceptTerms),
       businessDetails: businessDetailsInput,
     };
 
@@ -443,6 +442,8 @@ export function registerPrompt3Routes(app: Express) {
       const applicationNumber = `APP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const nowIso = new Date().toISOString();
       const initialPaymentStatus = getInitialPaymentStatusForTier(payload.partnershipTier);
+      const regFeeAmount =
+        payload.partnershipTier === 'reseller' ? 50000 : 0;
 
       await db.transaction(async (tx) => {
         await tx.insert(partnerApplications).values({

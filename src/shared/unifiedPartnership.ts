@@ -240,6 +240,36 @@ export function canCancelPartnerApplication(status: UnifiedApplicationStatus): b
   );
 }
 
+export function canAdminInitialApproveAffiliate(params: {
+  actorUserId: string;
+  actorEmail: string;
+  applicantUserId: string | null | undefined;
+  applicantEmail: string;
+  tier: string;
+  applicationStatus: UnifiedApplicationStatus;
+  hasAcceptedAgreement: boolean;
+}): { allowed: boolean; reason?: string } {
+  if (params.applicantUserId && params.applicantUserId === params.actorUserId) {
+    return { allowed: false, reason: 'Admin tidak diperbolehkan menyetujui pengajuan miliknya sendiri.' };
+  }
+  if (params.applicantEmail.trim().toLowerCase() === params.actorEmail.trim().toLowerCase()) {
+    return { allowed: false, reason: 'Admin tidak diperbolehkan menyetujui pengajuan dengan email yang sama.' };
+  }
+  if (
+    params.applicationStatus !== 'SUBMITTED' &&
+    params.applicationStatus !== 'UNDER_REVIEW'
+  ) {
+    return {
+      allowed: false,
+      reason: `Persetujuan awal hanya dapat diberikan saat status SUBMITTED atau UNDER_REVIEW (saat ini: ${params.applicationStatus}).`,
+    };
+  }
+  if (!params.hasAcceptedAgreement) {
+    return { allowed: false, reason: 'Perjanjian kemitraan belum ditandatangani pemohon.' };
+  }
+  return { allowed: true };
+}
+
 export function canAdminApproveApplication(params: {
   actorUserId: string;
   actorEmail: string;
@@ -256,10 +286,13 @@ export function canAdminApproveApplication(params: {
   if (params.applicantEmail.trim().toLowerCase() === params.actorEmail.trim().toLowerCase()) {
     return { allowed: false, reason: 'Admin tidak diperbolehkan menyetujui pengajuan dengan email yang sama.' };
   }
-  if (params.applicationStatus !== 'SUBMITTED' && params.applicationStatus !== 'UNDER_REVIEW') {
+  const allowedAppStatuses: UnifiedApplicationStatus[] = requiresRegistrationFee(params.tier)
+    ? ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED_PENDING_PAYMENT', 'PAYMENT_VERIFIED']
+    : ['SUBMITTED', 'UNDER_REVIEW'];
+  if (!allowedAppStatuses.includes(params.applicationStatus)) {
     return {
       allowed: false,
-      reason: `Pengajuan harus berada pada status SUBMITTED atau UNDER_REVIEW (saat ini: ${params.applicationStatus}).`,
+      reason: `Pengajuan harus berada pada status peninjauan/pembayaran terverifikasi (saat ini: ${params.applicationStatus}).`,
     };
   }
   if (!params.hasAcceptedAgreement) {
@@ -279,14 +312,27 @@ export function canActivatePartnerMembership(params: {
   applicationStatus: UnifiedApplicationStatus;
   paymentStatus: UnifiedPaymentStatus;
 }): { allowed: boolean; reason?: string } {
+  if (requiresRegistrationFee(params.tier)) {
+    if (params.paymentStatus !== 'PAID') {
+      return {
+        allowed: false,
+        reason: 'Affiliate Reseller hanya dapat diaktifkan setelah pembayaran Rp50.000 terverifikasi PAID.',
+      };
+    }
+    if (
+      params.applicationStatus !== 'APPROVED' &&
+      params.applicationStatus !== 'PAYMENT_VERIFIED' &&
+      params.applicationStatus !== 'APPROVED_PENDING_PAYMENT'
+    ) {
+      return {
+        allowed: false,
+        reason: 'Affiliate hanya dapat diaktifkan setelah persetujuan awal dan verifikasi pembayaran.',
+      };
+    }
+    return { allowed: true };
+  }
   if (params.applicationStatus !== 'APPROVED') {
     return { allowed: false, reason: 'Mitra hanya dapat diaktifkan setelah pengajuan berstatus APPROVED.' };
-  }
-  if (requiresRegistrationFee(params.tier) && params.paymentStatus !== 'PAID') {
-    return {
-      allowed: false,
-      reason: 'Affiliate Reseller hanya dapat diaktifkan setelah pembayaran Rp50.000 berstatus PAID.',
-    };
   }
   return { allowed: true };
 }
@@ -435,16 +481,30 @@ export function evaluateSupplierProductProposalInput(input: SupplierProposalInpu
 
 export function formatUnifiedApplicationStatus(
   status: string | null | undefined,
-  lang: 'id' | 'en' = 'id'
+  lang: 'id' | 'en' = 'id',
+  tier?: string | null
 ): string {
   const s = (status ?? 'SUBMITTED').toUpperCase();
+  const pendingFeeLabelId =
+    tier === 'reseller'
+      ? 'Disetujui Awal — Tagihan Rp50.000'
+      : tier === 'dgoinks_hub'
+        ? 'Disetujui Awal — Tagihan Rp500.000'
+        : 'Disetujui Awal — Menunggu Pembayaran';
+  const pendingFeeLabelEn =
+    tier === 'reseller'
+      ? 'Initial Approval — Pending Payment (Rp50,000)'
+      : tier === 'dgoinks_hub'
+        ? 'Initial Approval — Pending Payment (Rp500,000)'
+        : 'Initial Approval — Pending Payment';
+
   if (lang === 'en') {
     const map: Record<string, string> = {
       DRAFT: 'Draft',
       SUBMITTED: 'Submitted',
       UNDER_REVIEW: 'Under Review',
       REVISION_REQUIRED: 'Revision Required',
-      APPROVED_PENDING_PAYMENT: 'Approved — Pending Payment (Rp500.000)',
+      APPROVED_PENDING_PAYMENT: pendingFeeLabelEn,
       PAYMENT_VERIFIED: 'Payment Verified',
       PRODUCT_PREPARATION: 'Product Preparation',
       PRODUCT_DELIVERED: 'Product Delivered',
@@ -461,7 +521,7 @@ export function formatUnifiedApplicationStatus(
     SUBMITTED: 'Diajukan',
     UNDER_REVIEW: 'Sedang Ditinjau',
     REVISION_REQUIRED: 'Perlu Revisi',
-    APPROVED_PENDING_PAYMENT: 'Disetujui — Tagihan Rp500.000',
+    APPROVED_PENDING_PAYMENT: pendingFeeLabelId,
     PAYMENT_VERIFIED: 'Pembayaran Terverifikasi',
     PRODUCT_PREPARATION: 'Paket Produk Diproses',
     PRODUCT_DELIVERED: 'Paket Produk Diterima / Dikirim',
@@ -599,6 +659,7 @@ export function filterAdminApplicationsBySubmenu<
         const appSt = getAppStatus(r);
         const actSt = getActStatus(r);
         return (
+          appSt === 'PAYMENT_VERIFIED' ||
           appSt === 'APPROVED' ||
           appSt === 'PRODUCT_DELIVERED' ||
           appSt === 'ACTIVE' ||
@@ -664,11 +725,14 @@ export type AffiliateVoMenuKey =
   | 'overview'
   | 'product_catalog'
   | 'affiliate_links'
-  | 'referral_orders'
-  | 'commission'
   | 'qr_promotion'
-  | 'promotional_materials'
   | 'click_statistics'
+  | 'referral_orders'
+  | 'my_sales'
+  | 'commission'
+  | 'affiliate_wallet'
+  | 'payout_history'
+  | 'promotional_materials'
   | 'profile'
   | 'digital_card'
   | 'notifications'
@@ -679,7 +743,7 @@ export type AffiliateMobileTabKey =
   | 'overview'
   | 'product_catalog'
   | 'affiliate_links'
-  | 'referral_orders'
+  | 'commission'
   | 'account_hub';
 
 export interface AffiliateVoMenuItemDef {
@@ -691,7 +755,7 @@ export interface AffiliateVoMenuItemDef {
 }
 
 export interface AffiliateVoMenuGroupDef {
-  groupId: 'main' | 'promo' | 'account';
+  groupId: 'main' | 'promo' | 'sales' | 'account';
   titleId: string;
   titleEn: string;
   items: AffiliateVoMenuItemDef[];
@@ -707,106 +771,127 @@ export const AFFILIATE_VO_MENU_GROUPS: AffiliateVoMenuGroupDef[] = [
         key: 'overview',
         labelId: 'Beranda',
         labelEn: 'Home',
-        descId: 'Ringkasan aktivitas dan performa reseller.',
-        descEn: 'Activity summary and reseller performance.',
+        descId: 'Ringkasan performa, komisi, dan shortcut promosi.',
+        descEn: 'Performance summary, commissions, and promotion shortcuts.',
       },
       {
         key: 'product_catalog',
         labelId: 'Katalog Produk',
         labelEn: 'Product Catalog',
-        descId: 'Melihat produk resmi DGOINKS yang dapat dipromosikan.',
-        descEn: 'Browse official DGOINKS products ready for promotion.',
+        descId: 'Produk resmi DGOINKS siap promosi via Link, WhatsApp, & QR.',
+        descEn: 'Official DGOINKS products ready to promote via Link, WhatsApp & QR.',
       },
       {
         key: 'affiliate_links',
         labelId: 'Link Affiliate Saya',
         labelEn: 'My Affiliate Links',
-        descId: 'Membuat, melihat, dan menyalin link affiliate produk.',
-        descEn: 'Create, inspect, and copy product affiliate links.',
-      },
-      {
-        key: 'referral_orders',
-        labelId: 'Pesanan Referral',
-        labelEn: 'Referral Orders',
-        descId: 'Memantau pesanan yang teratribusi ke link reseller.',
-        descEn: 'Track customer orders attributed to your links.',
-      },
-      {
-        key: 'commission',
-        labelId: 'Komisi Saya',
-        labelEn: 'My Commissions',
-        descId: 'Melihat komisi tercatat, status komisi, dan riwayat pembayaran.',
-        descEn: 'Inspect recorded commissions, statuses, and payout history.',
+        descId: 'Buat, kelola status aktif, dan salin tautan referral.',
+        descEn: 'Create, toggle active status, and copy referral links.',
       },
     ],
   },
   {
     groupId: 'promo',
-    titleId: 'PROMOSI',
-    titleEn: 'PROMOTION',
+    titleId: 'PROMOSI & TRAFIK',
+    titleEn: 'PROMOTION & TRAFFIC',
     items: [
       {
         key: 'qr_promotion',
-        labelId: 'QR Code Saya',
-        labelEn: 'My QR Code',
-        descId: 'Membuat dan membagikan QR Code affiliate.',
-        descEn: 'Generate and share affiliate QR codes.',
+        labelId: 'QR Promosi',
+        labelEn: 'Promotional QR',
+        descId: 'Buat, unduh, dan bagikan QR Code link affiliate.',
+        descEn: 'Generate, download, and share affiliate link QR codes.',
+      },
+      {
+        key: 'click_statistics',
+        labelId: 'Statistik Klik',
+        labelEn: 'Click Statistics',
+        descId: 'Pantau tren klik harian, tautan terpopuler, dan konversi.',
+        descEn: 'Monitor daily click trends, top links, and conversion rate.',
       },
       {
         key: 'promotional_materials',
         labelId: 'Materi Promosi',
         labelEn: 'Promotional Materials',
-        descId: 'Gambar produk, poster, deskripsi, dan materi resmi perusahaan.',
-        descEn: 'Official product images, captions, and promotional copy.',
+        descId: 'Template edukasi WhatsApp, IG, dan materi resmi perusahaan.',
+        descEn: 'Official WhatsApp/social copy templates and promo assets.',
+      },
+    ],
+  },
+  {
+    groupId: 'sales',
+    titleId: 'PENJUALAN & KOMISI',
+    titleEn: 'SALES & COMMISSIONS',
+    items: [
+      {
+        key: 'referral_orders',
+        labelId: 'Pesanan Referral',
+        labelEn: 'Referral Orders',
+        descId: 'Semua pesanan tamu & member dari tautan Anda.',
+        descEn: 'All guest & member orders attributed to your links.',
       },
       {
-        key: 'click_statistics',
-        labelId: 'Statistik Promosi',
-        labelEn: 'Promotion Statistics',
-        descId: 'Klik, performa link, dan produk populer.',
-        descEn: 'Clicks, link performance, and popular products.',
+        key: 'my_sales',
+        labelId: 'Penjualan Saya',
+        labelEn: 'My Sales',
+        descId: 'Transaksi sukses berbayar dan dasar nilai bersih komisi.',
+        descEn: 'Paid eligible sales and net commission calculation basis.',
+      },
+      {
+        key: 'commission',
+        labelId: 'Komisi Saya',
+        labelEn: 'My Commissions',
+        descId: 'Rincian komisi 5% PT AINK JAYA SEJAHTERA dan statusnya.',
+        descEn: 'Detailed 5% PT AINK JAYA SEJAHTERA commissions & statuses.',
+      },
+      {
+        key: 'affiliate_wallet',
+        labelId: 'Dompet Affiliate',
+        labelEn: 'Affiliate Wallet',
+        descId: 'Saldo siap cair, buku besar ledger, dan formulir pencairan.',
+        descEn: 'Withdrawable balance, wallet ledger, and payout request form.',
+      },
+      {
+        key: 'payout_history',
+        labelId: 'Riwayat Pencairan',
+        labelEn: 'Payout History',
+        descId: 'Status permintaan pencairan dan bukti referensi transfer.',
+        descEn: 'Withdrawal request statuses and bank transfer references.',
       },
     ],
   },
   {
     groupId: 'account',
-    titleId: 'AKUN',
-    titleEn: 'ACCOUNT',
+    titleId: 'AKUN & BANTUAN',
+    titleEn: 'ACCOUNT & SUPPORT',
     items: [
       {
         key: 'profile',
         labelId: 'Profil Saya',
         labelEn: 'My Profile',
-        descId: 'Data profil dan informasi akun.',
-        descEn: 'Profile details and account identity.',
+        descId: 'Identitas affiliate, rekening bank pencairan, & keamanan akun.',
+        descEn: 'Affiliate identity, payout bank account, & account security.',
       },
       {
         key: 'digital_card',
-        labelId: 'Kartu Anggota',
-        labelEn: 'Member Card',
-        descId: 'Digital Member Card dan Affiliate ID.',
-        descEn: 'Digital Member Card and Affiliate ID.',
+        labelId: 'Kartu Anggota Digital',
+        labelEn: 'Digital Member Card',
+        descId: 'Kartu resmi Affiliate ID dan QR identitas Mitra.',
+        descEn: 'Official Digital Card with Affiliate ID & verification QR.',
       },
       {
         key: 'notifications',
         labelId: 'Notifikasi',
         labelEn: 'Notifications',
-        descId: 'Informasi aktivitas dan pengumuman.',
-        descEn: 'Activity updates and announcements.',
+        descId: 'Pemberitahuan pesanan, verifikasi komisi, dan pencairan.',
+        descEn: 'Order attribution, commission approval, and payout alerts.',
       },
       {
         key: 'help',
-        labelId: 'Bantuan',
-        labelEn: 'Help',
-        descId: 'Panduan penggunaan dan layanan bantuan.',
-        descEn: 'Usage guide and support helpdesk.',
-      },
-      {
-        key: 'settings',
-        labelId: 'Pengaturan',
-        labelEn: 'Settings',
-        descId: 'Pengaturan akun dan keamanan.',
-        descEn: 'Account security and payout bank settings.',
+        labelId: 'Pusat Bantuan',
+        labelEn: 'Help Center',
+        descId: 'Kebijakan komisi, panduan tanpa stok, dan bantuan admin.',
+        descEn: 'Commission policy FAQ, zero-stock guide, and admin support.',
       },
     ],
   },
@@ -822,9 +907,16 @@ export const AFFILIATE_VO_MOBILE_BOTTOM_TABS: AffiliateBottomTabDef[] = [
   { key: 'overview', labelId: 'Beranda', labelEn: 'Home' },
   { key: 'product_catalog', labelId: 'Produk', labelEn: 'Products' },
   { key: 'affiliate_links', labelId: 'Link Saya', labelEn: 'My Links' },
-  { key: 'referral_orders', labelId: 'Pesanan', labelEn: 'Orders' },
+  { key: 'commission', labelId: 'Komisi', labelEn: 'Commission' },
   { key: 'account_hub', labelId: 'Akun', labelEn: 'Account' },
 ];
+
+export function computeAffiliateConversionRate(clicks: number, orders: number): number {
+  if (!Number.isFinite(clicks) || clicks <= 0 || !Number.isFinite(orders) || orders <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.round((orders / clicks) * 1000) / 10);
+}
 
 export const AFFILIATE_ONBOARDING_STEPS = [
   {

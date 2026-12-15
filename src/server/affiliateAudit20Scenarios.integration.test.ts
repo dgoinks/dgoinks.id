@@ -257,25 +257,34 @@ describe('DGOINKS Affiliate Referral & Commission Audit — 20 End-to-End Scenar
       cookie: reg.cookie,
       body: {},
     });
-    await apiReq(`/api/partnership/applications/${appId}/payment/initiate`, {
+    const initAppr = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { action: 'initial_approve', reason: 'Syarat lengkap, buka tagihan Rp50.000.' },
+    });
+    assert.equal(initAppr.status, 200, initAppr.rawText);
+    const payInit = await apiReq(`/api/partnership/applications/${appId}/payment/initiate`, {
       method: 'POST',
       cookie: reg.cookie,
       body: { paymentMethod: 'qris', amount: 50000 },
     });
-    await apiReq(`/api/partnership/applications/${appId}/payment/proof`, {
+    assert.ok(payInit.status === 200 || payInit.status === 201, payInit.rawText);
+    const payProof = await apiReq(`/api/partnership/applications/${appId}/payment/proof`, {
       method: 'POST',
       cookie: reg.cookie,
       body: { gatewayReference: `QR-${Date.now()}`, proofNotes: 'Lunas' },
     });
-    await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
+    assert.equal(payProof.status, 200, payProof.rawText);
+    const verPay = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
       body: { action: 'verify_payment', reason: 'Mutasi masuk terverifikasi.' },
     });
+    assert.equal(verPay.status, 200, verPay.rawText);
     const approve = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
-      body: { action: 'approve', activateImmediately: true, reason: 'Aktifkan reseller.' },
+      body: { action: 'activate', reason: 'Aktifkan reseller.' },
     });
     assert.equal(approve.status, 200, approve.rawText);
 
