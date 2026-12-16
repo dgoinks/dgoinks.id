@@ -66,6 +66,7 @@ import { OrderOperationsPanel } from '../components/portal/OrderOperationsPanel'
 import { SupplierProcurementPanel } from '../components/portal/SupplierProcurementPanel';
 import { WarehouseInventoryPanel } from '../components/portal/WarehouseInventoryPanel';
 import { PWAInstallButton } from '../components/pwa/PWAControls';
+import { AccessDeniedPage } from './AccessDeniedPage';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { LoadingState } from '../components/ui/StateViews';
@@ -299,24 +300,11 @@ export function EnterpriseAdminPage({
 
   if (permError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAFFF4] py-16 px-4">
-        <div className="w-full max-w-lg">
-          <Card padding="lg" className="text-center">
-            <h1 className="font-display text-2xl font-bold text-[#9F1F1F]">
-              {bi('Akses Dibatasi', 'Access Restricted')}
-            </h1>
-            <p className="mt-2 text-sm text-[#5A695E]">{permError}</p>
-            <div className="mt-6 flex flex-wrap justify-center gap-3">
-              <Button variant="primary" onClick={() => onNavigate('portal')}>
-                {bi('Buka Portal Member', 'Open Member Portal')}
-              </Button>
-              <Button variant="outline" onClick={() => onNavigate('home')}>
-                {bi('Kembali ke Beranda', 'Return Home')}
-              </Button>
-            </div>
-          </Card>
-        </div>
-      </div>
+      <AccessDeniedPage
+        authUser={user}
+        reason={permError}
+        onNavigate={onNavigate}
+      />
     );
   }
 

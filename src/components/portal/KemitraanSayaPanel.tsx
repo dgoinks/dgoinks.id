@@ -152,6 +152,7 @@ export interface UnifiedApplicationItem {
 
 interface KemitraanSayaPanelProps {
   user: AuthenticatedUser;
+  focusedTier?: ActivePartnershipTierCode | null;
   onRefreshAccount: () => Promise<void>;
   onSwitchWorkspace?: (roleCode: string) => void;
 }
@@ -245,6 +246,7 @@ function toneForActivation(status: string): 'success' | 'warning' | 'error' | 'i
 
 export function KemitraanSayaPanel({
   user,
+  focusedTier = null,
   onRefreshAccount,
   onSwitchWorkspace,
 }: KemitraanSayaPanelProps) {
@@ -255,9 +257,17 @@ export function KemitraanSayaPanel({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Wizard / Editor State
-  const [selectedTier, setSelectedTier] = useState<ActivePartnershipTierCode>('reseller');
+  const [selectedTier, setSelectedTier] = useState<ActivePartnershipTierCode>(
+    focusedTier ?? 'reseller'
+  );
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
+
+  useEffect(() => {
+    if (focusedTier) {
+      setSelectedTier(focusedTier);
+    }
+  }, [focusedTier]);
 
   const [applicantName, setApplicantName] = useState(user.fullName);
   const [companyOrStoreName, setCompanyOrStoreName] = useState('');

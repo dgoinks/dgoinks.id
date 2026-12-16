@@ -47,6 +47,18 @@ test('validatePrompt3RegistrationInput validates required fields, terms, confirm
   assert.ok(invalid.errors.acceptTerms);
   assert.ok(invalid.errors.referralMemberId);
 
+  const missingPrivacy = validatePrompt3RegistrationInput({
+    fullName: 'Siti Rahma',
+    email: 'Siti@Example.com',
+    phoneWhatsapp: '081234567890',
+    password: 'NaturalGood1',
+    confirmPassword: 'NaturalGood1',
+    acceptTerms: true,
+    acceptPrivacy: false,
+  });
+  assert.equal(missingPrivacy.valid, false);
+  assert.ok(missingPrivacy.errors.acceptPrivacy);
+
   const valid = validatePrompt3RegistrationInput({
     fullName: 'Siti Rahma',
     email: 'Siti@Example.com',
@@ -54,12 +66,13 @@ test('validatePrompt3RegistrationInput validates required fields, terms, confirm
     password: 'NaturalGood1',
     confirmPassword: 'NaturalGood1',
     acceptTerms: true,
+    acceptPrivacy: true,
     referralMemberId: 'id00001',
   });
   assert.equal(valid.valid, true);
 });
 
-test('normalizeLoginIdentifier and validatePrompt3LoginInput accept Email or Member ID', () => {
+test('normalizeLoginIdentifier and validatePrompt3LoginInput accept Email, verified WhatsApp, or Member ID', () => {
   assert.deepEqual(normalizeLoginIdentifier('  id00007 '), {
     type: 'member_id',
     value: 'ID00007',
@@ -67,6 +80,10 @@ test('normalizeLoginIdentifier and validatePrompt3LoginInput accept Email or Mem
   assert.deepEqual(normalizeLoginIdentifier('  User@Dgoinks.com '), {
     type: 'email',
     value: 'user@dgoinks.com',
+  });
+  assert.deepEqual(normalizeLoginIdentifier(' 0812-3456-7890 '), {
+    type: 'phone',
+    value: '6281234567890',
   });
   assert.equal(normalizeLoginIdentifier('invalid-id').type, 'invalid');
 
@@ -76,6 +93,10 @@ test('normalizeLoginIdentifier and validatePrompt3LoginInput accept Email or Mem
   );
   assert.equal(
     validatePrompt3LoginInput({ identifier: 'user@dgoinks.com', password: 'NaturalGood1' }).valid,
+    true
+  );
+  assert.equal(
+    validatePrompt3LoginInput({ identifier: '+6281234567890', password: 'NaturalGood1' }).valid,
     true
   );
   assert.equal(

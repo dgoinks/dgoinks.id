@@ -3,6 +3,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
+  accountVerifications,
   addresses,
   affiliateProfiles,
   auditLogs,
@@ -26,6 +27,7 @@ import {
   resellerPackages,
   roles,
   suppliers,
+  userProfiles,
   userRoles,
   userSessions,
   users,
@@ -59,6 +61,7 @@ import {
 import {
   PASSWORD_RESET_TTL_MINUTES,
   SESSION_COOKIE_NAME,
+  SESSION_SHORT_TTL_SECONDS,
   SESSION_TTL_SECONDS,
   buildExpiredSessionCookie,
   buildSessionCookie,
@@ -77,6 +80,7 @@ import {
   isLegacyScryptHash,
   isSameOriginRequest,
   isSuperAdminRole,
+  isWhatsAppDeliveryConfigured,
   normalizeSlug,
   parseCookies,
   verifyPassword,
@@ -251,8 +255,10 @@ export async function loadAuthenticatedUserById(
       phoneWhatsapp: users.phoneWhatsapp,
       referredByMemberId: users.referredByMemberId,
       emailVerified: users.emailVerified,
+      phoneVerified: users.phoneVerified,
       profilePhotoUrl: users.profilePhotoUrl,
       acceptedTermsAt: users.acceptedTermsAt,
+      acceptedPrivacyAt: users.acceptedPrivacyAt,
       accountStatus: users.accountStatus,
       lastLoginAt: users.lastLoginAt,
       createdAt: users.createdAt,
@@ -279,6 +285,8 @@ export async function loadAuthenticatedUserById(
     affRows,
     supRows,
     orgRows,
+    userProfRows,
+    verifRows,
   ] = await Promise.all([
     db.select().from(customerProfiles).where(eq(customerProfiles.userId, u.id)).limit(1),
     db.select().from(partnerProfiles).where(eq(partnerProfiles.userId, u.id)).limit(1),
@@ -312,9 +320,17 @@ export async function loadAuthenticatedUserById(
     db.select().from(affiliateProfiles).where(eq(affiliateProfiles.userId, u.id)).limit(1),
     db.select().from(suppliers).where(eq(suppliers.userId, u.id)).limit(1),
     db.select().from(organizations).where(eq(organizations.ownerUserId, u.id)),
+    db.select().from(userProfiles).where(eq(userProfiles.userId, u.id)).limit(1),
+    db
+      .select()
+      .from(accountVerifications)
+      .where(eq(accountVerifications.userId, u.id))
+      .orderBy(desc(accountVerifications.createdAt))
+      .limit(6),
   ]);
 
   const cp = custRows[0];
+  const up = userProfRows[0];
   const pp = partnerRows[0];
   const tokenRow = tokenRows[0];
   const secCodes = secondaryRoleRows.map((r) => r.code as RoleCode);
@@ -333,6 +349,11 @@ export async function loadAuthenticatedUserById(
     }
   }
 
+  const latestEmailVerif = verifRows.find((v) => v.channel === 'email');
+  const latestWaVerif = verifRows.find((v) => v.channel === 'whatsapp');
+  const emailConfigured = isEmailDeliveryConfigured();
+  const whatsappConfigured = isWhatsAppDeliveryConfigured();
+
   return {
     id: u.id,
     memberId: u.memberId ?? 'PENDING',
@@ -347,9 +368,11 @@ export async function loadAuthenticatedUserById(
     referredByName: referrerRows[0]?.fullName ?? null,
     directReferralCount: Number(refCountRows[0]?.total ?? 0),
     emailVerified: Boolean(u.emailVerified),
+    phoneVerified: Boolean(u.phoneVerified),
     verificationToken: tokenRow && tokenRow.isActive ? tokenRow.verificationToken : null,
     profilePhotoUrl: u.profilePhotoUrl ?? null,
     acceptedTermsAt: u.acceptedTermsAt ?? null,
+    acceptedPrivacyAt: u.acceptedPrivacyAt ?? null,
     accountStatus: u.accountStatus,
     lastLoginAt: u.lastLoginAt,
     createdAt: u.createdAt,
@@ -361,6 +384,37 @@ export async function loadAuthenticatedUserById(
           notes: cp.notes,
         }
       : null,
+    userProfile: up
+      ? {
+          streetAddress: up.streetAddress ?? null,
+          district: up.district ?? null,
+          city: up.city ?? cp?.preferredCity ?? null,
+          province: up.province ?? null,
+          postalCode: up.postalCode ?? null,
+          bio: up.bio ?? cp?.notes ?? null,
+        }
+      : cp
+        ? {
+            streetAddress: null,
+            district: null,
+            city: cp.preferredCity,
+            province: null,
+            postalCode: null,
+            bio: cp.notes,
+          }
+        : null,
+    verificationChannels: {
+      emailStatus: u.emailVerified
+        ? 'verified'
+        : latestEmailVerif?.status ??
+          (emailConfigured ? 'queued' : 'pending_provider_configuration'),
+      whatsappStatus: u.phoneVerified
+        ? 'verified'
+        : latestWaVerif?.status ??
+          (whatsappConfigured ? 'queued' : 'pending_provider_configuration'),
+      emailConfigured,
+      whatsappConfigured,
+    },
     partnerProfile: pp
       ? {
           id: pp.id,
@@ -465,11 +519,13 @@ async function createSessionForUser(
   db: DbInstance,
   req: Request,
   res: Response,
-  userId: string
+  userId: string,
+  rememberMe = true
 ): Promise<string> {
   const rawToken = generateSessionToken();
   const tokenHash = hashSessionToken(rawToken);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+  const ttlSeconds = rememberMe ? SESSION_TTL_SECONDS : SESSION_SHORT_TTL_SECONDS;
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
   const ua =
     typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 200) : null;
 
@@ -488,7 +544,7 @@ async function createSessionForUser(
 
   res.setHeader(
     'Set-Cookie',
-    buildSessionCookie(rawToken, SESSION_TTL_SECONDS, isSecureRequest(req))
+    buildSessionCookie(rawToken, rememberMe ? SESSION_TTL_SECONDS : null, isSecureRequest(req))
   );
   return rawToken;
 }
@@ -820,6 +876,8 @@ export function registerStage2Routes(app: Express) {
       password: String(req.body?.password ?? ''),
       confirmPassword: String(req.body?.confirmPassword ?? ''),
       acceptTerms: Boolean(req.body?.acceptTerms),
+      acceptPrivacy:
+        req.body?.acceptPrivacy !== undefined ? Boolean(req.body.acceptPrivacy) : undefined,
       referralMemberId: String(req.body?.referralMemberId ?? '').trim().toUpperCase(),
       preferredCity: String(req.body?.preferredCity ?? '').trim(),
     };
@@ -904,7 +962,9 @@ export function registerStage2Routes(app: Express) {
             roleId: 'role_customer_member',
             referredByMemberId: resolvedReferrerMemberId,
             emailVerified: false,
+            phoneVerified: false,
             acceptedTermsAt: nowIso,
+            acceptedPrivacyAt: nowIso,
             accountStatus: 'active',
           });
 
@@ -912,6 +972,12 @@ export function registerStage2Routes(app: Express) {
             id: crypto.randomUUID(),
             userId: newUserId,
             preferredCity: payload.preferredCity || null,
+          });
+
+          await tx.insert(userProfiles).values({
+            id: crypto.randomUUID(),
+            userId: newUserId,
+            city: payload.preferredCity || null,
           });
 
           await tx.insert(userRoles).values({
@@ -926,6 +992,27 @@ export function registerStage2Routes(app: Express) {
             verificationToken: generateMemberVerificationToken(),
             isActive: true,
           });
+
+          const emailCfg = isEmailDeliveryConfigured();
+          const waCfg = isWhatsAppDeliveryConfigured();
+          await tx.insert(accountVerifications).values([
+            {
+              id: crypto.randomUUID(),
+              userId: newUserId,
+              channel: 'email',
+              targetValue: payload.email,
+              status: emailCfg ? 'queued' : 'pending_provider_configuration',
+              providerConfigured: emailCfg,
+            },
+            {
+              id: crypto.randomUUID(),
+              userId: newUserId,
+              channel: 'whatsapp',
+              targetValue: payload.phoneWhatsapp,
+              status: waCfg ? 'queued' : 'pending_provider_configuration',
+              providerConfigured: waCfg,
+            },
+          ]);
 
           if (resolvedReferrerUserId && resolvedReferrerMemberId) {
             await recordDirectReferralRelationshipInTx(tx, {
@@ -976,17 +1063,22 @@ export function registerStage2Routes(app: Express) {
 
       const user = await loadAuthenticatedUserById(db, userId);
       const emailDeliveryConfigured = isEmailDeliveryConfigured();
+      const whatsappDeliveryConfigured = isWhatsAppDeliveryConfigured();
       return res.status(201).json({
         ok: true,
         user,
         sessionToken,
         emailDeliveryConfigured,
+        whatsappDeliveryConfigured,
         emailVerificationStatus: emailDeliveryConfigured
           ? 'verification_email_queued'
           : 'pending_provider_configuration',
+        whatsappVerificationStatus: whatsappDeliveryConfigured
+          ? 'verification_whatsapp_queued'
+          : 'pending_provider_configuration',
         message: emailDeliveryConfigured
-          ? `Member account ${memberId} created. Verification email queued.`
-          : `Member account ${memberId} created. Email verification remains pending until outbound email delivery is configured.`,
+          ? `Akun Member ${memberId} berhasil dibuat. Email verifikasi masuk antrean pengiriman; verifikasi WhatsApp menunggu integrasi OTP.`
+          : `Akun Member ${memberId} berhasil dibuat. Verifikasi email & WhatsApp belum aktif dan menunggu konfigurasi penyedia layanan.`,
       });
     } catch (err) {
       const diag = await recordTursoConnectionDiagnostic({
@@ -1037,6 +1129,7 @@ export function registerStage2Routes(app: Express) {
     }
 
     const rawIdentifier = String(req.body?.identifier ?? req.body?.email ?? '').trim();
+    const rememberMe = req.body?.rememberMe !== false;
     const payload = {
       identifier: rawIdentifier,
       password: String(req.body?.password ?? ''),
@@ -1046,7 +1139,8 @@ export function registerStage2Routes(app: Express) {
     if (!validation.valid) {
       return res.status(400).json({
         ok: false,
-        message: 'Please provide a valid email or Member ID (e.g. ID00001) and password.',
+        message:
+          'Masukkan Email, nomor WhatsApp terverifikasi, atau ID Member (mis. ID00001) beserta kata sandi.',
         errors: validation.errors,
       });
     }
@@ -1054,22 +1148,62 @@ export function registerStage2Routes(app: Express) {
     const parsedId = normalizeLoginIdentifier(payload.identifier);
 
     try {
-      const rows = await db
-        .select({
-          id: users.id,
-          memberId: users.memberId,
-          passwordHash: users.passwordHash,
-          accountStatus: users.accountStatus,
-        })
-        .from(users)
-        .where(
-          parsedId.type === 'member_id'
-            ? eq(users.memberId, parsedId.value)
-            : eq(users.email, parsedId.value)
-        )
-        .limit(1);
+      let matched:
+        | {
+            id: string;
+            memberId: string | null;
+            passwordHash: string | null;
+            accountStatus: string;
+            phoneVerified?: boolean;
+          }
+        | undefined;
 
-      const matched = rows[0];
+      if (parsedId.type === 'phone') {
+        const candidates = await db
+          .select({
+            id: users.id,
+            memberId: users.memberId,
+            phoneWhatsapp: users.phoneWhatsapp,
+            phoneVerified: users.phoneVerified,
+            passwordHash: users.passwordHash,
+            accountStatus: users.accountStatus,
+          })
+          .from(users)
+          .where(sql`${users.phoneWhatsapp} IS NOT NULL`);
+        const phoneMatch = candidates.find(
+          (row) => row.phoneWhatsapp && normalizePhoneDigits(row.phoneWhatsapp) === parsedId.value
+        );
+        if (phoneMatch) {
+          if (!phoneMatch.phoneVerified) {
+            await writeAuditLog(db, phoneMatch.id, 'login_blocked_unverified_phone', 'users', phoneMatch.id, {
+              identifierType: 'phone',
+            });
+            return res.status(403).json({
+              ok: false,
+              message:
+                'Nomor WhatsApp ini belum terverifikasi. Masuk menggunakan Email atau ID Member Anda.',
+            });
+          }
+          matched = phoneMatch;
+        }
+      } else {
+        const rows = await db
+          .select({
+            id: users.id,
+            memberId: users.memberId,
+            passwordHash: users.passwordHash,
+            accountStatus: users.accountStatus,
+          })
+          .from(users)
+          .where(
+            parsedId.type === 'member_id'
+              ? eq(users.memberId, parsedId.value)
+              : eq(users.email, parsedId.value)
+          )
+          .limit(1);
+        matched = rows[0];
+      }
+
       const passwordValid = matched ? await verifyPassword(payload.password, matched.passwordHash) : false;
 
       if (!matched || !passwordValid) {
@@ -1172,9 +1306,10 @@ export function registerStage2Routes(app: Express) {
         }
       }
 
-      const sessionToken = await createSessionForUser(db, req, res, matched.id);
+      const sessionToken = await createSessionForUser(db, req, res, matched.id, rememberMe);
       await writeAuditLog(db, matched.id, 'user_login', 'users', matched.id, {
         identifierType: parsedId.type,
+        rememberMe,
       });
 
       const user = await loadAuthenticatedUserById(db, matched.id);
@@ -1202,7 +1337,10 @@ export function registerStage2Routes(app: Express) {
     }
   });
 
-  app.post('/api/auth/logout', async (req: Request, res: Response) => {
+  app.post(
+    '/api/auth/logout',
+    requireSameOriginForCookieMutation,
+    async (req: Request, res: Response) => {
     const db = getDb();
     const cookies = parseCookies(req.headers.cookie);
     const tokensToRevoke = Array.from(
@@ -1714,17 +1852,41 @@ export function registerStage2Routes(app: Express) {
         req.body?.roleCode !== undefined ||
         req.body?.roleId !== undefined ||
         req.body?.accountStatus !== undefined ||
-        req.body?.referredByMemberId !== undefined
+        req.body?.referredByMemberId !== undefined ||
+        req.body?.emailVerified !== undefined ||
+        req.body?.phoneVerified !== undefined
       ) {
         return res.status(403).json({
           ok: false,
-          message: 'Protected identity, referral, or role fields cannot be modified directly.',
+          message: 'Protected identity, verification, referral, or role fields cannot be modified directly.',
         });
       }
 
-      const fullName = String(req.body?.fullName ?? '').trim();
-      const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? '').trim();
-      const preferredCity = String(req.body?.preferredCity ?? '').trim();
+      const fullName =
+        req.body?.fullName === undefined ? user.fullName : String(req.body.fullName ?? '').trim();
+      const emailProvided = req.body?.email !== undefined;
+      const nextEmail = emailProvided
+        ? String(req.body.email ?? '').trim().toLowerCase()
+        : user.email.toLowerCase();
+      const phoneWhatsapp =
+        req.body?.phoneWhatsapp === undefined
+          ? user.phoneWhatsapp ?? ''
+          : String(req.body.phoneWhatsapp ?? '').trim();
+      const streetAddress =
+        req.body?.streetAddress !== undefined
+          ? String(req.body.streetAddress ?? '').trim()
+          : undefined;
+      const district =
+        req.body?.district !== undefined ? String(req.body.district ?? '').trim() : undefined;
+      const cityInput =
+        req.body?.city !== undefined
+          ? String(req.body.city ?? '').trim()
+          : String(req.body?.preferredCity ?? '').trim();
+      const province =
+        req.body?.province !== undefined ? String(req.body.province ?? '').trim() : undefined;
+      const postalCode =
+        req.body?.postalCode !== undefined ? String(req.body.postalCode ?? '').trim() : undefined;
+      const preferredCity = cityInput;
       const notes = String(req.body?.notes ?? '').trim();
       const profilePhotoUrl =
         req.body?.profilePhotoUrl !== undefined
@@ -1737,11 +1899,33 @@ export function registerStage2Routes(app: Express) {
           .json({ ok: false, message: 'Full name must be at least 2 characters.' });
       }
 
+      if (emailProvided && !isValidEmail(nextEmail)) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Format alamat email tidak valid.',
+        });
+      }
+
       if (profilePhotoUrl && !/^(https?:\/\/|\/)/i.test(profilePhotoUrl)) {
         return res.status(400).json({
           ok: false,
           message: 'Profile photo URL must start with https://, http://, or /.',
         });
+      }
+
+      const emailChanged = emailProvided && nextEmail !== user.email.toLowerCase();
+      if (emailChanged) {
+        const dupEmail = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.email, nextEmail))
+          .limit(1);
+        if (dupEmail.length > 0 && dupEmail[0].id !== user.id) {
+          return res.status(409).json({
+            ok: false,
+            message: 'Alamat email ini sudah digunakan oleh akun Member lain.',
+          });
+        }
       }
 
       if (phoneWhatsapp) {
@@ -1761,48 +1945,146 @@ export function registerStage2Routes(app: Express) {
         }
       }
 
+      const phoneChanged =
+        normalizePhoneDigits(phoneWhatsapp) !== normalizePhoneDigits(user.phoneWhatsapp ?? '');
+
       try {
+        const nowIso = new Date().toISOString();
         const userUpdates: Record<string, unknown> = {
           fullName,
           phoneWhatsapp: phoneWhatsapp || null,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
+        if (emailChanged) {
+          userUpdates.email = nextEmail;
+          userUpdates.emailVerified = false;
+        }
+        if (phoneChanged) {
+          userUpdates.phoneVerified = false;
+        }
         if (profilePhotoUrl !== undefined) {
           userUpdates.profilePhotoUrl = profilePhotoUrl;
         }
-        await db
-          .update(users)
-          .set(userUpdates)
-          .where(eq(users.id, user.id));
 
-        const existingCust = await db
-          .select({ id: customerProfiles.id })
-          .from(customerProfiles)
-          .where(eq(customerProfiles.userId, user.id))
-          .limit(1);
+        await db.transaction(async (tx) => {
+          await tx.update(users).set(userUpdates).where(eq(users.id, user.id));
 
-        if (existingCust.length > 0) {
-          await db
-            .update(customerProfiles)
-            .set({
+          if (emailChanged) {
+            const emailCfg = isEmailDeliveryConfigured();
+            await tx.insert(accountVerifications).values({
+              id: crypto.randomUUID(),
+              userId: user.id,
+              channel: 'email',
+              targetValue: nextEmail,
+              status: emailCfg ? 'queued' : 'pending_provider_configuration',
+              providerConfigured: emailCfg,
+            });
+          }
+
+          if (phoneChanged && phoneWhatsapp) {
+            const waCfg = isWhatsAppDeliveryConfigured();
+            await tx.insert(accountVerifications).values({
+              id: crypto.randomUUID(),
+              userId: user.id,
+              channel: 'whatsapp',
+              targetValue: phoneWhatsapp,
+              status: waCfg ? 'queued' : 'pending_provider_configuration',
+              providerConfigured: waCfg,
+            });
+          }
+
+          const existingCust = await tx
+            .select({ id: customerProfiles.id })
+            .from(customerProfiles)
+            .where(eq(customerProfiles.userId, user.id))
+            .limit(1);
+
+          if (existingCust.length > 0) {
+            await tx
+              .update(customerProfiles)
+              .set({
+                preferredCity: preferredCity || null,
+                notes: notes || null,
+                updatedAt: nowIso,
+              })
+              .where(eq(customerProfiles.userId, user.id));
+          } else {
+            await tx.insert(customerProfiles).values({
+              id: crypto.randomUUID(),
+              userId: user.id,
               preferredCity: preferredCity || null,
               notes: notes || null,
-              updatedAt: new Date().toISOString(),
-            })
-            .where(eq(customerProfiles.userId, user.id));
-        } else {
-          await db.insert(customerProfiles).values({
-            id: crypto.randomUUID(),
-            userId: user.id,
-            preferredCity: preferredCity || null,
-            notes: notes || null,
-          });
-        }
+            });
+          }
 
-        await writeAuditLog(db, user.id, 'member_profile_updated', 'users', user.id);
+          const existingProf = await tx
+            .select()
+            .from(userProfiles)
+            .where(eq(userProfiles.userId, user.id))
+            .limit(1);
+
+          if (existingProf.length > 0) {
+            await tx
+              .update(userProfiles)
+              .set({
+                streetAddress:
+                  streetAddress !== undefined
+                    ? streetAddress || null
+                    : existingProf[0].streetAddress,
+                district:
+                  district !== undefined ? district || null : existingProf[0].district,
+                city: cityInput || null,
+                province:
+                  province !== undefined ? province || null : existingProf[0].province,
+                postalCode:
+                  postalCode !== undefined ? postalCode || null : existingProf[0].postalCode,
+                bio: notes || null,
+                avatarUrl:
+                  profilePhotoUrl !== undefined ? profilePhotoUrl : existingProf[0].avatarUrl,
+                updatedAt: nowIso,
+              })
+              .where(eq(userProfiles.userId, user.id));
+          } else {
+            await tx.insert(userProfiles).values({
+              id: crypto.randomUUID(),
+              userId: user.id,
+              streetAddress: streetAddress || null,
+              district: district || null,
+              city: cityInput || null,
+              province: province || null,
+              postalCode: postalCode || null,
+              bio: notes || null,
+              avatarUrl: profilePhotoUrl ?? null,
+            });
+          }
+        });
+
+        await writeAuditLog(
+          db,
+          user.id,
+          emailChanged || phoneChanged
+            ? 'member_profile_reverification_triggered'
+            : 'member_profile_updated',
+          'users',
+          user.id,
+          {
+            emailChanged,
+            phoneChanged,
+          }
+        );
 
         const updatedUser = await loadAuthenticatedUserById(db, user.id);
-        return res.json({ ok: true, user: updatedUser, message: 'Profile saved to Turso.' });
+        return res.json({
+          ok: true,
+          user: updatedUser,
+          reverificationRequired: {
+            email: emailChanged,
+            whatsapp: phoneChanged,
+          },
+          message: emailChanged || phoneChanged
+            ? 'Profil disimpan. Perubahan email/WhatsApp memerlukan verifikasi ulang.'
+            : 'Profil Member berhasil disimpan ke database.',
+        });
       } catch (err) {
         return res.status(500).json({
           ok: false,

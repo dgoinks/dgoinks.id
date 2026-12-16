@@ -280,11 +280,22 @@ describe('DGOINKS Enterprise Administration & Management Control Center Integrat
     });
     assert.equal(selfSuspend.status, 403);
 
-    // Suspending customUserId deletes their sessions in Turso
-    const suspendCustom = await apiReq(`/api/enterprise/users/${customUserId}`, {
+    // Suspending without reason is rejected (400)
+    const suspendMissingReason = await apiReq(`/api/enterprise/users/${customUserId}`, {
       method: 'PATCH',
       cookie: superAdminCookie,
       body: { accountStatus: 'suspended' },
+    });
+    assert.equal(suspendMissingReason.status, 400);
+
+    // Suspending customUserId with audit reason deletes their sessions in Turso
+    const suspendCustom = await apiReq(`/api/enterprise/users/${customUserId}`, {
+      method: 'PATCH',
+      cookie: superAdminCookie,
+      body: {
+        accountStatus: 'suspended',
+        reason: 'Penonaktifan akun uji coba sesuai SOP keamanan.',
+      },
     });
     assert.equal(suspendCustom.status, 200);
 
@@ -298,6 +309,37 @@ describe('DGOINKS Enterprise Administration & Management Control Center Integrat
     // Suspended user cookie no longer authenticates
     const afterSuspendCall = await apiReq('/api/enterprise/audit-logs', { cookie: customUserCookie });
     assert.equal(afterSuspendCall.status, 401);
+
+    // Inspect user detail securitySummary & revoke active sessions for memberId
+    const detailBefore = await apiReq(`/api/enterprise/users/${memberId}`, {
+      cookie: superAdminCookie,
+    });
+    assert.equal(detailBefore.status, 200);
+    assert.ok(detailBefore.data.securitySummary);
+    assert.ok(detailBefore.data.securitySummary.activeSessionsCount >= 1);
+    assert.equal(detailBefore.data.securitySummary.phoneVerified, false);
+
+    const revokeRes = await apiReq(`/api/enterprise/users/${memberId}/revoke-sessions`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { reason: 'Verifikasi putus sesi aktif oleh Super Admin.' },
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const revokedMemberCheck = await apiReq('/api/portal/overview', { cookie: memberCookie });
+    assert.equal(revokedMemberCheck.status, 401);
+
+    // Re-login member so Test 3 can place orders cleanly
+    authRateLimiters.login.reset();
+    const memberRelogin = await apiReq('/api/auth/login', {
+      method: 'POST',
+      body: {
+        identifier: 'member.ent@example.com',
+        password: 'ValidPassword123!',
+      },
+    });
+    assert.equal(memberRelogin.status, 200);
+    memberCookie = memberRelogin.cookie;
 
     // User listing omits passwordHash
     const usersList = await apiReq('/api/enterprise/users', { cookie: superAdminCookie });

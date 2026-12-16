@@ -6,9 +6,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import express from 'express';
+import { eq } from 'drizzle-orm';
 import { bootstrapTursoDatabase } from '../db/bootstrap';
 import { getDb, resetDbClientCache } from '../db/client';
-import { passwordResetTokens, roles, users } from '../db/schema';
+import {
+  accountVerifications,
+  auditLogs,
+  passwordResetTokens,
+  roles,
+  userProfiles,
+  users,
+} from '../db/schema';
 import { SESSION_COOKIE_NAME, generatePasswordResetToken, hashTokenDigest } from './auth';
 import { registerApiRoutes } from './registerApiRoutes';
 import { authRateLimiters } from './stage2Routes';
@@ -618,5 +626,249 @@ describe('DGOINKS Prompt 3 Portal Integration Tests', () => {
 
     const afterLogout = await apiJson('/api/portal/overview', { headers: bearerHeader });
     assert.equal(afterLogout.status, 401);
+  });
+
+  test('8. Prompt 01 Foundation Security: Argon2id DB storage, 401 wrong password, role tamper guard, 403 RBAC & logout CSRF', async () => {
+    authRateLimiters.register.reset();
+    authRateLimiters.login.reset();
+
+    // Register attempting roleCode escalation in body -> strictly assigned customer_member
+    const tamperRegister = await apiJson('/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Role Tamper Test',
+        email: 'roletamper@example.com',
+        phoneWhatsapp: '+628199999955',
+        password: 'ValidPassword123!',
+        confirmPassword: 'ValidPassword123!',
+        acceptTerms: true,
+        roleCode: 'super_admin',
+      },
+    });
+    assert.equal(tamperRegister.status, 201);
+    assert.equal(tamperRegister.data.user.roleCode, 'customer_member');
+    const memberCookie = tamperRegister.cookie;
+    const memberUserId = tamperRegister.data.user.id;
+
+    // DB stored passwordHash is Argon2id, never plaintext
+    const db = getDb()!;
+    const dbUserRows = await db.query.users.findMany({
+      where: (u, { eq: eqOp }) => eqOp(u.id, memberUserId),
+      limit: 1,
+    });
+    assert.equal(dbUserRows.length, 1);
+    const storedHash = dbUserRows[0].passwordHash;
+    assert.ok(typeof storedHash === 'string' && storedHash.startsWith('$argon2id$'));
+    assert.notEqual(storedHash, 'ValidPassword123!');
+
+    // Wrong password rejected with 401
+    const wrongPwLogin = await apiJson('/api/auth/login', {
+      method: 'POST',
+      body: {
+        identifier: 'roletamper@example.com',
+        password: 'WrongPassword999!',
+      },
+    });
+    assert.equal(wrongPwLogin.status, 401);
+
+    // customer_member blocked from admin/enterprise endpoints with 403
+    const enterpriseDenied = await apiJson('/api/enterprise/me-permissions', {
+      cookie: memberCookie,
+    });
+    assert.equal(enterpriseDenied.status, 403);
+
+    const adminAppsDenied = await apiJson('/api/admin/applications', {
+      cookie: memberCookie,
+    });
+    assert.equal(adminAppsDenied.status, 403);
+
+    // Unauthenticated call to protected route returns 401
+    const unauthPortal = await apiJson('/api/portal/overview');
+    assert.equal(unauthPortal.status, 401);
+
+    // Cross-origin logout CSRF blocked with 403
+    const crossOriginLogout = await apiJson('/api/auth/logout', {
+      method: 'POST',
+      cookie: memberCookie,
+      headers: {
+        Origin: 'https://evil.attacker.example',
+        Host: new URL(baseUrl).host,
+      },
+    });
+    assert.equal(crossOriginLogout.status, 403);
+
+    // Valid logout revokes session -> protected route returns 401
+    const validLogout = await apiJson('/api/auth/logout', {
+      method: 'POST',
+      cookie: memberCookie,
+    });
+    assert.equal(validLogout.status, 200);
+    const afterLogoutMe = await apiJson('/api/members/me', { cookie: memberCookie });
+    assert.equal(afterLogoutMe.status, 401);
+  });
+
+  test('9. Prompt 02 Account & Ruang Anggota: acceptPrivacy, WA login gate, rememberMe cookie, profile reset & rejected role preservation', async () => {
+    authRateLimiters.register.reset();
+    authRateLimiters.login.reset();
+
+    // Explicit acceptPrivacy: false -> 400
+    const noPrivacyRes = await apiJson('/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Privacy Missing User',
+        email: 'noprivacy@example.com',
+        phoneWhatsapp: '+628199999970',
+        password: 'ValidPassword123!',
+        confirmPassword: 'ValidPassword123!',
+        acceptTerms: true,
+        acceptPrivacy: false,
+      },
+    });
+    assert.equal(noPrivacyRes.status, 400);
+    assert.ok(noPrivacyRes.data.errors.acceptPrivacy);
+
+    // Valid registration creates user_profiles and account_verifications honestly
+    const regP2 = await apiJson('/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Siti Prompt Dua',
+        email: 'siti.p2@example.com',
+        phoneWhatsapp: '081355551234',
+        password: 'ValidPassword123!',
+        confirmPassword: 'ValidPassword123!',
+        acceptTerms: true,
+        acceptPrivacy: true,
+      },
+    });
+    assert.equal(regP2.status, 201);
+    const p2UserId = regP2.data.user.id as string;
+    const p2MemberId = regP2.data.user.memberId as string;
+    const p2Cookie = regP2.cookie;
+    assert.equal(regP2.data.user.phoneVerified, false);
+    assert.equal(regP2.data.user.emailVerified, false);
+    assert.ok(regP2.data.user.acceptedPrivacyAt);
+
+    const db = getDb()!;
+    const verRows = await db
+      .select()
+      .from(accountVerifications)
+      .where(eq(accountVerifications.userId, p2UserId));
+    assert.equal(verRows.length, 2);
+    assert.ok(verRows.some((v) => v.channel === 'email' && v.status === 'pending_provider_configuration'));
+    assert.ok(verRows.some((v) => v.channel === 'whatsapp' && v.status === 'pending_provider_configuration'));
+
+    const profRows = await db
+      .select()
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, p2UserId));
+    assert.equal(profRows.length, 1);
+
+    // Login with unverified WhatsApp -> 403
+    const unverifiedWaLogin = await apiJson('/api/auth/login', {
+      method: 'POST',
+      body: {
+        identifier: '081355551234',
+        password: 'ValidPassword123!',
+      },
+    });
+    assert.equal(unverifiedWaLogin.status, 403);
+
+    // Mark WhatsApp verified in DB -> WA login succeeds with rememberMe: false (no Max-Age)
+    await db.update(users).set({ phoneVerified: true }).where(eq(users.id, p2UserId));
+    const verifiedWaLogin = await apiJson('/api/auth/login', {
+      method: 'POST',
+      body: {
+        identifier: '+6281355551234',
+        password: 'ValidPassword123!',
+        rememberMe: false,
+      },
+    });
+    assert.equal(verifiedWaLogin.status, 200);
+    assert.equal(verifiedWaLogin.data.user.memberId, p2MemberId);
+    const shortCookieHeader = verifiedWaLogin.res.headers.get('set-cookie') ?? '';
+    assert.equal(shortCookieHeader.includes('Max-Age='), false);
+
+    // Profile PATCH rejects protected fields (emailVerified/phoneVerified/memberId) with 403
+    const tamperProfile = await apiJson('/api/portal/profile', {
+      method: 'PATCH',
+      cookie: p2Cookie,
+      body: { emailVerified: true },
+    });
+    assert.equal(tamperProfile.status, 403);
+
+    // Profile PATCH rejects duplicate email with 409
+    const dupEmailProfile = await apiJson('/api/portal/profile', {
+      method: 'PATCH',
+      cookie: p2Cookie,
+      body: { email: 'chief.admin@aink.co.id' },
+    });
+    assert.equal(dupEmailProfile.status, 409);
+
+    // Valid Profile PATCH updates address & resets phoneVerified when phone changes
+    const validProfile = await apiJson('/api/portal/profile', {
+      method: 'PATCH',
+      cookie: p2Cookie,
+      body: {
+        fullName: 'Siti Prompt Dua Baru',
+        email: 'siti.p2.updated@example.com',
+        phoneWhatsapp: '081355559999',
+        streetAddress: 'Jl. Melati No. 12',
+        district: 'Cicendo',
+        city: 'Bandung',
+        province: 'Jawa Barat',
+        postalCode: '40171',
+      },
+    });
+    assert.equal(validProfile.status, 200);
+    assert.equal(validProfile.data.user.fullName, 'Siti Prompt Dua Baru');
+    assert.equal(validProfile.data.user.email, 'siti.p2.updated@example.com');
+    assert.equal(validProfile.data.user.phoneVerified, false);
+    assert.equal(validProfile.data.user.emailVerified, false);
+    assert.equal(validProfile.data.user.userProfile.streetAddress, 'Jl. Melati No. 12');
+    assert.equal(validProfile.data.user.userProfile.postalCode, '40171');
+
+    const logsForProfile = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.targetId, p2UserId));
+    assert.ok(logsForProfile.length >= 1);
+
+    // Rejecting a partner application preserves customer_member role and active accountStatus & same Member ID
+    const hubApply = await apiJson('/api/partners/applications', {
+      method: 'POST',
+      cookie: p2Cookie,
+      body: {
+        applicantName: 'Siti Prompt Dua Baru',
+        companyOrStoreName: 'Hub Uji Tolak',
+        email: 'siti.p2.updated@example.com',
+        phoneWhatsapp: '+6281355559999',
+        cityProvince: 'Bandung, Jawa Barat',
+        district: 'Cicendo',
+        partnershipTier: 'dgoinks_hub',
+        businessSummary: 'Pengajuan hub yang akan ditolak untuk verifikasi ketahanan akun member.',
+        acceptTerms: true,
+        businessDetails: {
+          storageCapacityDesc: '15 sqm dry storage',
+          operatingSchedule: 'Mon-Sat 08:00-17:00',
+        },
+      },
+    });
+    assert.equal(hubApply.status, 201);
+
+    const rejectApp = await apiJson(`/api/admin/applications/${hubApply.data.id}`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: {
+        reviewStatus: 'rejected',
+        reviewNotes: 'Lokasi gudang belum memenuhi standar area bebas lembap.',
+      },
+    });
+    assert.equal(rejectApp.status, 200);
+
+    const p2AfterReject = await apiJson('/api/portal/overview', { cookie: p2Cookie });
+    assert.equal(p2AfterReject.status, 200);
+    assert.equal(p2AfterReject.data.user.memberId, p2MemberId);
+    assert.equal(p2AfterReject.data.user.roleCode, 'customer_member');
+    assert.equal(p2AfterReject.data.user.accountStatus, 'active');
   });
 });

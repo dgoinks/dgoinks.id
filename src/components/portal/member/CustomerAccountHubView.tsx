@@ -17,7 +17,7 @@ import {
   Trash2,
   UserCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   formatAccountStatusLabel,
   formatRoleLabel,
@@ -46,6 +46,8 @@ export type CustomerAccountSection =
   | 'addresses'
   | 'notifications'
   | 'kemitraan_saya'
+  | 'affiliate_door'
+  | 'hub_door'
   | 'help'
   | 'security';
 
@@ -88,15 +90,34 @@ export function CustomerAccountHubView({
 
   // Profile form state
   const [fullName, setFullName] = useState(user.fullName);
+  const [email, setEmail] = useState(user.email);
   const [phoneWhatsapp, setPhoneWhatsapp] = useState(user.phoneWhatsapp ?? '');
-  const [preferredCity, setPreferredCity] = useState(user.customerProfile?.preferredCity ?? '');
-  const [notes, setNotes] = useState(user.customerProfile?.notes ?? '');
+  const [streetAddress, setStreetAddress] = useState(user.userProfile?.streetAddress ?? '');
+  const [profileDistrict, setProfileDistrict] = useState(user.userProfile?.district ?? '');
+  const [preferredCity, setPreferredCity] = useState(
+    user.userProfile?.city ?? user.customerProfile?.preferredCity ?? ''
+  );
+  const [profileProvince, setProfileProvince] = useState(user.userProfile?.province ?? '');
+  const [profilePostalCode, setProfilePostalCode] = useState(user.userProfile?.postalCode ?? '');
+  const [notes, setNotes] = useState(user.userProfile?.bio ?? user.customerProfile?.notes ?? '');
   const [profileSaving, setProfileSaving] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  useEffect(() => {
+    setFullName(user.fullName);
+    setEmail(user.email);
+    setPhoneWhatsapp(user.phoneWhatsapp ?? '');
+    setStreetAddress(user.userProfile?.streetAddress ?? '');
+    setProfileDistrict(user.userProfile?.district ?? '');
+    setPreferredCity(user.userProfile?.city ?? user.customerProfile?.preferredCity ?? '');
+    setProfileProvince(user.userProfile?.province ?? '');
+    setProfilePostalCode(user.userProfile?.postalCode ?? '');
+    setNotes(user.userProfile?.bio ?? user.customerProfile?.notes ?? '');
+  }, [user]);
 
   // Address form state
   const [showAddrForm, setShowAddrForm] = useState(false);
@@ -133,14 +154,27 @@ export function CustomerAccountHubView({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ fullName, phoneWhatsapp, preferredCity, notes }),
+        body: JSON.stringify({
+          fullName,
+          email,
+          phoneWhatsapp,
+          streetAddress,
+          district: profileDistrict,
+          city: preferredCity,
+          preferredCity,
+          province: profileProvince,
+          postalCode: profilePostalCode,
+          notes,
+        }),
       });
       const data = await res.json();
       if (res.ok && data.user) {
         onUserUpdated(data.user);
         setProfileFeedback({
           type: 'success',
-          message: bi('Detail profil berhasil disimpan.', 'Profile details updated.'),
+          message:
+            data.message ??
+            bi('Detail profil berhasil disimpan.', 'Profile details updated.'),
         });
       } else {
         setProfileFeedback({
@@ -197,8 +231,14 @@ export function CustomerAccountHubView({
         credentials: 'same-origin',
         body: JSON.stringify({
           fullName,
+          email,
           phoneWhatsapp,
+          streetAddress,
+          district: profileDistrict,
+          city: preferredCity,
           preferredCity,
+          province: profileProvince,
+          postalCode: profilePostalCode,
           notes,
           profilePhotoUrl: uploadData.secureUrl,
         }),
@@ -385,9 +425,20 @@ export function CustomerAccountHubView({
         {/* Group 1: Profil & Identitas */}
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-hidden">
           <p className="px-4 pt-3.5 pb-2 text-[11px] font-bold tracking-wide text-[#68716B]">
-            {bi('AKUN & IDENTITAS', 'ACCOUNT & IDENTITY')}
+            {bi('RUANG ANGGOTA & IDENTITAS', 'MEMBER SPACE & IDENTITY')}
           </p>
           <div className="divide-y divide-[#E7EBE8]">
+            <button
+              type="button"
+              onClick={() => onSwitchMainTab('beranda')}
+              className="flex w-full min-h-[48px] items-center justify-between px-4 py-3 text-left hover:bg-[#F8FAF8] cursor-pointer"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
+                <BadgeCheck className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+                <span>{bi('Beranda', 'Home')}</span>
+              </span>
+              <ChevronRight className="h-4 w-4 text-[#68716B]" />
+            </button>
             <button
               type="button"
               onClick={() => onChangeSection('profile')}
@@ -406,7 +457,7 @@ export function CustomerAccountHubView({
             >
               <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
                 <BadgeCheck className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                <span>{bi('Kartu Anggota', 'Digital Member Card')}</span>
+                <span>{bi('Kartu Digital Member', 'Digital Member Card')}</span>
               </span>
               <ChevronRight className="h-4 w-4 text-[#68716B]" />
             </button>
@@ -417,7 +468,7 @@ export function CustomerAccountHubView({
             >
               <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
                 <MapPin className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                <span>{bi('Alamat Pengiriman', 'Delivery Addresses')}</span>
+                <span>{bi('Alamat Saya', 'My Addresses')}</span>
               </span>
               <span className="flex items-center gap-2 text-xs text-[#68716B] tabular-nums">
                 {addresses.length}
@@ -479,12 +530,34 @@ export function CustomerAccountHubView({
           </div>
         </section>
 
-        {/* Group 3: Kemitraan, Bantuan & Keamanan */}
+        {/* Group 3: Pintu Kemitraan, Bantuan & Pengaturan Akun */}
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] overflow-hidden">
           <p className="px-4 pt-3.5 pb-2 text-[11px] font-bold tracking-wide text-[#68716B]">
-            {bi('KEMITRAAN & KEAMANAN', 'PARTNERSHIPS & SECURITY')}
+            {bi('PINTU KEMITRAAN & AKUN', 'PARTNERSHIPS & ACCOUNT')}
           </p>
           <div className="divide-y divide-[#E7EBE8]">
+            <button
+              type="button"
+              onClick={() => onChangeSection('affiliate_door')}
+              className="flex w-full min-h-[48px] items-center justify-between px-4 py-3 text-left hover:bg-[#F8FAF8] cursor-pointer"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
+                <Handshake className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+                <span>{bi('Affiliate Reseller', 'Affiliate Reseller')}</span>
+              </span>
+              <ChevronRight className="h-4 w-4 text-[#68716B]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeSection('hub_door')}
+              className="flex w-full min-h-[48px] items-center justify-between px-4 py-3 text-left hover:bg-[#F8FAF8] cursor-pointer"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
+                <Briefcase className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+                <span>{bi('Kemitraan DGOINKS HUB', 'DGOINKS HUB Partnership')}</span>
+              </span>
+              <ChevronRight className="h-4 w-4 text-[#68716B]" />
+            </button>
             <button
               type="button"
               onClick={() => onChangeSection('kemitraan_saya')}
@@ -492,7 +565,7 @@ export function CustomerAccountHubView({
             >
               <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
                 <Handshake className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                <span>{bi('Kemitraan Saya', 'My Partnerships')}</span>
+                <span>{bi('Semua Kemitraan Saya', 'All My Partnerships')}</span>
               </span>
               <ChevronRight className="h-4 w-4 text-[#68716B]" />
             </button>
@@ -503,7 +576,7 @@ export function CustomerAccountHubView({
             >
               <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
                 <HelpCircle className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                <span>{bi('Bantuan', 'Help Center')}</span>
+                <span>{bi('Pusat Bantuan', 'Help Center')}</span>
               </span>
               <ChevronRight className="h-4 w-4 text-[#68716B]" />
             </button>
@@ -514,7 +587,7 @@ export function CustomerAccountHubView({
             >
               <span className="flex items-center gap-3 text-sm font-medium text-[#171A18]">
                 <KeyRound className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-                <span>{bi('Pengaturan Keamanan', 'Security Settings')}</span>
+                <span>{bi('Pengaturan Akun', 'Account Settings')}</span>
               </span>
               <ChevronRight className="h-4 w-4 text-[#68716B]" />
             </button>
@@ -528,7 +601,7 @@ export function CustomerAccountHubView({
           className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-[14px] border border-[#F4CCD1] bg-[#FFFFFF] px-4 py-3 text-sm font-semibold text-[#9F303F] hover:bg-[#FCEEEF] cursor-pointer"
         >
           <LogOut className="h-4 w-4" aria-hidden="true" />
-          <span>{bi('Logout / Keluar Akun', 'Sign Out')}</span>
+          <span>{bi('Keluar', 'Sign Out')}</span>
         </button>
       </div>
     );
@@ -549,7 +622,7 @@ export function CustomerAccountHubView({
       </div>
 
       {section === 'profile' ? (
-        <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 space-y-5">
+        <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-6 space-y-5" data-testid="member-profile-section">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div className="h-14 w-14 shrink-0 overflow-hidden rounded-full border border-[#CBE7BA] bg-[#EAF6E5] flex items-center justify-center">
@@ -584,6 +657,26 @@ export function CustomerAccountHubView({
             </label>
           </div>
 
+          {/* Read-only Identity & Account Status Summary */}
+          <div className="grid gap-3 rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 sm:grid-cols-3 text-xs">
+            <div>
+              <p className="font-semibold text-[#68716B]">{bi('ID Member (Permanen)', 'Member ID (Immutable)')}</p>
+              <p className="mt-0.5 font-mono text-sm font-bold text-[#174B3D]">{user.memberId}</p>
+            </div>
+            <div>
+              <p className="font-semibold text-[#68716B]">{bi('Peran Saat Ini', 'Current Role')}</p>
+              <p className="mt-0.5 font-semibold text-[#171A18]">
+                {formatRoleLabel(user.roleCode, user.roleLabel, language)}
+              </p>
+            </div>
+            <div>
+              <p className="font-semibold text-[#68716B]">{bi('Tanggal Bergabung', 'Joined Date')}</p>
+              <p className="mt-0.5 font-medium text-[#171A18] tabular-nums">
+                {user.createdAt ? user.createdAt.slice(0, 10) : '-'}
+              </p>
+            </div>
+          </div>
+
           <form onSubmit={handleSaveProfile} className="grid gap-4 sm:grid-cols-2">
             <TextField
               id="cust-profile-name"
@@ -591,25 +684,107 @@ export function CustomerAccountHubView({
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
             />
-            <TextField
-              id="cust-profile-wa"
-              label={bi('Nomor HP / WhatsApp', 'Mobile / WhatsApp')}
-              value={phoneWhatsapp}
-              onChange={(e) => setPhoneWhatsapp(e.target.value)}
-            />
+            <div className="space-y-1.5">
+              <TextField
+                id="cust-profile-email"
+                type="email"
+                label={bi('Email', 'Email')}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                helperText={
+                  email.trim().toLowerCase() !== user.email.trim().toLowerCase()
+                    ? bi(
+                        'Perubahan email akan mereset status verifikasi email menjadi Belum Terverifikasi.',
+                        'Changing email resets email verification status.'
+                      )
+                    : undefined
+                }
+              />
+              <div className="flex items-center justify-between text-[11px] text-[#68716B]">
+                <span>{bi('Status Verifikasi Email', 'Email Verification')}</span>
+                <StatusBadge
+                  tone={user.emailVerified ? 'success' : 'warning'}
+                  label={
+                    user.emailVerified
+                      ? bi('Terverifikasi', 'Verified')
+                      : bi('Belum Terverifikasi', 'Unverified')
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <TextField
+                id="cust-profile-wa"
+                label={bi('Nomor HP / WhatsApp', 'Mobile / WhatsApp')}
+                value={phoneWhatsapp}
+                onChange={(e) => setPhoneWhatsapp(e.target.value)}
+                helperText={
+                  phoneWhatsapp.trim() !== (user.phoneWhatsapp ?? '').trim()
+                    ? bi(
+                        'Perubahan WhatsApp akan mereset status verifikasi WhatsApp dan tidak dapat dipakai login sampai terverifikasi.',
+                        'Changing WhatsApp resets verification status.'
+                      )
+                    : undefined
+                }
+              />
+              <div className="flex items-center justify-between text-[11px] text-[#68716B]">
+                <span>{bi('Status Verifikasi WhatsApp', 'WhatsApp Verification')}</span>
+                <StatusBadge
+                  tone={user.phoneVerified ? 'success' : 'warning'}
+                  label={
+                    user.phoneVerified
+                      ? bi('Terverifikasi', 'Verified')
+                      : bi('Belum Terverifikasi', 'Unverified')
+                  }
+                />
+              </div>
+            </div>
+
             <TextField
               id="cust-profile-city"
-              label={bi('Kota / Wilayah', 'City / Region')}
+              label={bi('Kota / Kabupaten', 'City / Regency')}
               value={preferredCity}
               onChange={(e) => setPreferredCity(e.target.value)}
             />
-            <TextAreaField
-              id="cust-profile-notes"
-              label={bi('Catatan Profil', 'Profile Notes')}
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+
+            <div className="sm:col-span-2">
+              <TextField
+                id="cust-profile-street"
+                label={bi('Alamat Lengkap / Jalan', 'Street Address')}
+                placeholder={bi('Nama jalan, nomor rumah, RT/RW', 'Street, house number')}
+                value={streetAddress}
+                onChange={(e) => setStreetAddress(e.target.value)}
+              />
+            </div>
+
+            <TextField
+              id="cust-profile-district"
+              label={bi('Kecamatan', 'District')}
+              value={profileDistrict}
+              onChange={(e) => setProfileDistrict(e.target.value)}
             />
+            <TextField
+              id="cust-profile-province"
+              label={bi('Provinsi', 'Province')}
+              value={profileProvince}
+              onChange={(e) => setProfileProvince(e.target.value)}
+            />
+            <TextField
+              id="cust-profile-postal"
+              label={bi('Kode Pos', 'Postal Code')}
+              value={profilePostalCode}
+              onChange={(e) => setProfilePostalCode(e.target.value)}
+            />
+            <div className="sm:col-span-2">
+              <TextAreaField
+                id="cust-profile-notes"
+                label={bi('Catatan Profil', 'Profile Notes')}
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
             <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
               {profileFeedback ? (
                 <p
@@ -779,9 +954,16 @@ export function CustomerAccountHubView({
         <NotificationCenterView onUnreadCountChange={onUnreadNotifCountChange} />
       ) : null}
 
-      {section === 'kemitraan_saya' ? (
+      {section === 'kemitraan_saya' || section === 'affiliate_door' || section === 'hub_door' ? (
         <KemitraanSayaPanel
           user={user}
+          focusedTier={
+            section === 'affiliate_door'
+              ? 'reseller'
+              : section === 'hub_door'
+                ? 'dgoinks_hub'
+                : null
+          }
           onRefreshAccount={onRefreshAll}
           onSwitchWorkspace={onSwitchWorkspace}
         />

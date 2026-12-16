@@ -6,6 +6,7 @@ import {
   type AppRoute,
   type AuthenticatedUser,
 } from '../../shared/ecosystem';
+import { DGOINKS_LOGO_SRC } from '../BrandMark';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -106,14 +107,29 @@ export function DigitalMemberCard({
       ctx.fillStyle = '#A8D92F';
       ctx.fillRect(12, 144, canvas.width - 24, 8);
 
-      // Brand wordmark & company
+      // Brand logo & company
+      const logoImg = new Image();
+      logoImg.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve) => {
+        logoImg.onload = () => resolve();
+        logoImg.onerror = () => resolve();
+        logoImg.src = DGOINKS_LOGO_SRC;
+      });
+      let textOffsetX = 56;
+      if (logoImg.complete && logoImg.naturalWidth > 0) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(52, 42, 64, 64);
+        ctx.drawImage(logoImg, 56, 46, 56, 56);
+        textOffsetX = 132;
+      }
+
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '700 38px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('DGOINKS', 56, 74);
+      ctx.fillText('DGOINKS', textOffsetX, 74);
 
       ctx.fillStyle = '#D7E9DE';
       ctx.font = '500 20px "DM Sans", sans-serif';
-      ctx.fillText('PT AINK JAYA SEJAHTERA · Natural Goodness', 56, 110);
+      ctx.fillText('PT AINK JAYA SEJAHTERA · Natural Goodness', textOffsetX, 110);
 
       // Official Digital Card label on right
       ctx.textAlign = 'right';
@@ -271,16 +287,25 @@ export function DigitalMemberCard({
         className="mt-5 overflow-hidden rounded-[18px] border border-[#B9DBA0] bg-[#FFFFFF]"
       >
         {/* Top corporate deep-green header band */}
-        <div className="bg-[#28643B] px-5 py-5 sm:px-6 text-[#FFFFFF] border-b-4 border-[#A8D92F]">
+        <div className="bg-[#174B3D] px-5 py-5 sm:px-6 text-[#FFFFFF] border-b-4 border-[#8FD85B]">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="font-display text-xl font-bold tracking-tight">DGOINKS</p>
-              <p className="mt-0.5 text-xs text-[#D7E9DE]">
-                PT AINK JAYA SEJAHTERA · Natural Goodness
-              </p>
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-[#FFFFFF] p-1">
+                <img
+                  src={DGOINKS_LOGO_SRC}
+                  alt="Logo resmi DGOINKS"
+                  className="h-9 w-9 object-contain"
+                />
+              </div>
+              <div>
+                <p className="font-display text-xl font-bold tracking-tight">DGOINKS</p>
+                <p className="mt-0.5 text-xs text-[#D7E9DE]">
+                  PT AINK JAYA SEJAHTERA · Natural Goodness
+                </p>
+              </div>
             </div>
             <div className="text-left sm:text-right">
-              <p className="text-[11px] font-semibold tracking-wide text-[#A8D92F]">
+              <p className="text-[11px] font-semibold tracking-wide text-[#8FD85B]">
                 {bi('ID MEMBER RESMI', 'OFFICIAL MEMBER ID')}
               </p>
               <p
@@ -367,10 +392,16 @@ export function DigitalMemberCard({
               }
               className="h-36 w-36 rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-1"
             />
-            <div className="mt-2.5 flex items-center gap-1.5 text-[11px] font-medium text-[#28643B]">
+            <div className="mt-2.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#174B3D]">
               <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{bi('Pindai untuk verifikasi status aktif', 'Scan to verify active status')}</span>
+              <span>{bi('Pindai untuk verifikasi keaktifan Member', 'Scan to verify active membership')}</span>
             </div>
+            <p className="mt-1.5 text-center text-[10px] leading-relaxed text-[#68716B]">
+              {bi(
+                'QR Code ini hanya untuk verifikasi identitas & status aktif akun di server — bukan bukti pembayaran atau persetujuan otomatis kemitraan.',
+                'This QR Code only verifies member identity & active account status — not proof of payment or automatic partner approval.'
+              )}
+            </p>
           </div>
         </div>
       </div>

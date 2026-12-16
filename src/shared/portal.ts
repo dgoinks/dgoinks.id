@@ -13,12 +13,13 @@ export interface Prompt3RegistrationInput {
   password: string;
   confirmPassword: string;
   acceptTerms: boolean;
+  acceptPrivacy?: boolean;
   referralMemberId?: string;
   preferredCity?: string;
 }
 
 export interface Prompt3LoginInput {
-  identifier: string; // Email or Member ID (e.g. ID00001)
+  identifier: string; // Email, verified WhatsApp number, or Member ID (e.g. ID00001)
   password: string;
 }
 
@@ -146,7 +147,7 @@ export function isStrongPassword(password: string): { valid: boolean; reason?: s
 }
 
 export function normalizeLoginIdentifier(raw: string): {
-  type: 'member_id' | 'email' | 'invalid';
+  type: 'member_id' | 'email' | 'phone' | 'invalid';
   value: string;
 } {
   const trimmed = raw.trim();
@@ -156,6 +157,12 @@ export function normalizeLoginIdentifier(raw: string): {
   }
   if (isValidEmail(trimmed)) {
     return { type: 'email', value: trimmed.toLowerCase() };
+  }
+  if (/^[+0-9\s().-]{9,22}$/.test(trimmed)) {
+    const digits = normalizePhoneDigits(trimmed);
+    if (digits.length >= 9 && digits.length <= 16) {
+      return { type: 'phone', value: digits };
+    }
   }
   return { type: 'invalid', value: trimmed };
 }
@@ -187,7 +194,11 @@ export function validatePrompt3RegistrationInput(
   }
 
   if (input.acceptTerms !== true) {
-    errors.acceptTerms = 'You must agree to the DGOINKS Terms & Privacy Policy.';
+    errors.acceptTerms = 'Anda wajib menyetujui Syarat & Ketentuan DGOINKS.';
+  }
+
+  if (input.acceptPrivacy === false) {
+    errors.acceptPrivacy = 'Anda wajib menyetujui Kebijakan Privasi DGOINKS.';
   }
 
   const ref = (input.referralMemberId ?? '').trim();
@@ -207,7 +218,8 @@ export function validatePrompt3LoginInput(
   const errors: Partial<Record<keyof Prompt3LoginInput, string>> = {};
   const parsed = normalizeLoginIdentifier(input.identifier);
   if (parsed.type === 'invalid') {
-    errors.identifier = 'Enter a valid email address or Member ID (e.g. ID00001).';
+    errors.identifier =
+      'Masukkan email, nomor WhatsApp aktif yang terverifikasi, atau ID Member (mis. ID00001).';
   }
   if (!input.password) {
     errors.password = 'Please enter your password.';

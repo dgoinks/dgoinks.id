@@ -1950,9 +1950,11 @@ function buildSessionCookie(token, maxAgeSeconds = SESSION_TTL_SECONDS, secure =
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
-    secure ? "SameSite=None" : "SameSite=Lax",
-    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`
+    secure ? "SameSite=None" : "SameSite=Lax"
   ];
+  if (maxAgeSeconds !== null) {
+    parts.push(`Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
+  }
   if (secure) {
     parts.push("Secure");
     parts.push("Partitioned");
@@ -2008,11 +2010,17 @@ function isEmailDeliveryConfigured() {
     process.env.SMTP_HOST?.trim() && process.env.SMTP_FROM?.trim() || process.env.RESEND_API_KEY?.trim()
   );
 }
-var SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, PASSWORD_RESET_TTL_MINUTES, ARGON2_OPTIONS, SCRYPT_KEYLEN, SCRYPT_COST, nativeArgon2LoadAttempted, nativeArgon2Module;
+function isWhatsAppDeliveryConfigured() {
+  return Boolean(
+    process.env.WHATSAPP_API_URL?.trim() && process.env.WHATSAPP_API_TOKEN?.trim()
+  );
+}
+var SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, SESSION_SHORT_TTL_SECONDS, PASSWORD_RESET_TTL_MINUTES, ARGON2_OPTIONS, SCRYPT_KEYLEN, SCRYPT_COST, nativeArgon2LoadAttempted, nativeArgon2Module;
 var init_auth = __esm({
   "src/server/auth.ts"() {
     SESSION_COOKIE_NAME = "dgoinks_session";
     SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+    SESSION_SHORT_TTL_SECONDS = 60 * 60 * 12;
     PASSWORD_RESET_TTL_MINUTES = 30;
     ARGON2_OPTIONS = {
       algorithm: 2,
@@ -2032,6 +2040,7 @@ var init_auth = __esm({
 // src/db/schema.ts
 var schema_exports = {};
 __export(schema_exports, {
+  accountVerifications: () => accountVerifications,
   activityLogs: () => activityLogs,
   addresses: () => addresses,
   administrativeNotifications: () => administrativeNotifications,
@@ -2161,7 +2170,7 @@ import {
   text,
   uniqueIndex
 } from "drizzle-orm/sqlite-core";
-var roles, users, memberSequences, memberVerificationTokens, passwordResetTokens, permissions, userRoles, userSessions, customerProfiles, partnerProfiles, partnerApplications, partnerApprovalHistory, productCategories, products, productVariants, productImages, productPrices, suppliers, warehouses, warehouseUsers, inventoryBalances, inventoryMovements, stockTransfers, stockTransferItems, purchaseOrders, purchaseOrderItems, goodsReceipts, goodsReceiptItems, inventoryStocks, addresses, orders, orderItems, orderStatusHistory, stockReservations, fulfillments, returns, returnItems, payments, contactInquiries, siteContents, faqs, auditLogs, organizationScopes, rolePermissions, administrativeNotifications, notificationRecipients, systemSettings, commissionPolicies, commissionPolicyVersions, referralRelationships, commissionRecords, commissionStatusHistory, partnerWallets, walletLedger, walletAdjustments, settlementBatches, settlementItems, settlementStatusHistory, financialReconciliation, financialAuditLogs, financeModuleSettings, wishlistItems, reconciliationFindings, reconciliationFindingHistory, notifications, notificationPreferences, notificationTemplates, notificationQueue, notificationDeliveryLogs, communicationConsents, communicationIntegrations, activityLogs, webhookEvents, mediaAssets, resellerPricingRules, resellerCustomers, resellerStockOrders, resellerStockOrderItems, authConnectionDiagnostics, resellerPackages, resellerPackageItems, resellerPackageOrders, resellerPackagePayments, resellerPackageStockReservations, hubProfiles, hubPaymentProfileHistory, hubStockExtensions, hubStockOpnames, hubStockCorrections, hubProcurementOrders, hubProcurementItems, hubGoodsReceipts, hubGoodsReceiptItems, hubPickupRecords, hubPosTransactions, hubPosItems, hubOperationalCosts, hubTrainingEvents, hubTrainingRegistrations, userProfiles, organizations, organizationMembers, partnerTierMemberships, partnerApplicationDocuments, partnerAgreements, partnerPayments, affiliateProfiles, affiliateLinks, affiliateClickEvents, affiliatePayoutRequests, supplierProductProposals, productHppProfiles, productPriceSchedules, pricingPromotions, pricingPromotionUsages, pricingBundles, pricingBundleItems, pricingChangeProposals, pricingChangeLogs, webPushSubscriptions;
+var roles, users, memberSequences, memberVerificationTokens, passwordResetTokens, permissions, userRoles, userSessions, customerProfiles, partnerProfiles, partnerApplications, partnerApprovalHistory, productCategories, products, productVariants, productImages, productPrices, suppliers, warehouses, warehouseUsers, inventoryBalances, inventoryMovements, stockTransfers, stockTransferItems, purchaseOrders, purchaseOrderItems, goodsReceipts, goodsReceiptItems, inventoryStocks, addresses, orders, orderItems, orderStatusHistory, stockReservations, fulfillments, returns, returnItems, payments, contactInquiries, siteContents, faqs, auditLogs, organizationScopes, rolePermissions, administrativeNotifications, notificationRecipients, systemSettings, commissionPolicies, commissionPolicyVersions, referralRelationships, commissionRecords, commissionStatusHistory, partnerWallets, walletLedger, walletAdjustments, settlementBatches, settlementItems, settlementStatusHistory, financialReconciliation, financialAuditLogs, financeModuleSettings, wishlistItems, reconciliationFindings, reconciliationFindingHistory, notifications, notificationPreferences, notificationTemplates, notificationQueue, notificationDeliveryLogs, communicationConsents, communicationIntegrations, activityLogs, webhookEvents, mediaAssets, resellerPricingRules, resellerCustomers, resellerStockOrders, resellerStockOrderItems, authConnectionDiagnostics, resellerPackages, resellerPackageItems, resellerPackageOrders, resellerPackagePayments, resellerPackageStockReservations, hubProfiles, hubPaymentProfileHistory, hubStockExtensions, hubStockOpnames, hubStockCorrections, hubProcurementOrders, hubProcurementItems, hubGoodsReceipts, hubGoodsReceiptItems, hubPickupRecords, hubPosTransactions, hubPosItems, hubOperationalCosts, hubTrainingEvents, hubTrainingRegistrations, userProfiles, organizations, organizationMembers, partnerTierMemberships, partnerApplicationDocuments, partnerAgreements, partnerPayments, affiliateProfiles, affiliateLinks, affiliateClickEvents, affiliatePayoutRequests, supplierProductProposals, productHppProfiles, productPriceSchedules, pricingPromotions, pricingPromotionUsages, pricingBundles, pricingBundleItems, pricingChangeProposals, pricingChangeLogs, webPushSubscriptions, accountVerifications;
 var init_schema = __esm({
   "src/db/schema.ts"() {
     roles = sqliteTable("roles", {
@@ -2185,7 +2194,9 @@ var init_schema = __esm({
         roleId: text("role_id").notNull().references(() => roles.id),
         referredByMemberId: text("referred_by_member_id"),
         emailVerified: integer("email_verified", { mode: "boolean" }).notNull().default(false),
+        phoneVerified: integer("phone_verified", { mode: "boolean" }).notNull().default(false),
         acceptedTermsAt: text("accepted_terms_at"),
+        acceptedPrivacyAt: text("accepted_privacy_at"),
         profilePhotoUrl: text("profile_photo_url"),
         accountStatus: text("account_status").notNull().default("pending_verification"),
         lastLoginAt: text("last_login_at"),
@@ -4327,8 +4338,11 @@ var init_schema = __esm({
       id: text("id").primaryKey(),
       userId: text("user_id").notNull().unique().references(() => users.id, { onDelete: "cascade" }),
       nationalIdNumber: text("national_id_number"),
+      streetAddress: text("street_address"),
+      district: text("district"),
       city: text("city"),
       province: text("province"),
+      postalCode: text("postal_code"),
       bio: text("bio"),
       avatarUrl: text("avatar_url"),
       preferredLanguage: text("preferred_language").notNull().default("id"),
@@ -4879,6 +4893,26 @@ var init_schema = __esm({
       },
       (table) => [
         index("web_push_subs_user_active_idx").on(table.userId, table.isActive)
+      ]
+    );
+    accountVerifications = sqliteTable(
+      "account_verifications",
+      {
+        id: text("id").primaryKey(),
+        userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        channel: text("channel").notNull(),
+        // 'email' | 'whatsapp'
+        targetValue: text("target_value").notNull(),
+        tokenDigest: text("token_digest"),
+        status: text("status").notNull().default("pending_provider_configuration"),
+        // 'pending_provider_configuration' | 'queued' | 'verified' | 'expired' | 'revoked'
+        providerConfigured: integer("provider_configured", { mode: "boolean" }).notNull().default(false),
+        expiresAt: text("expires_at"),
+        verifiedAt: text("verified_at"),
+        createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
+      },
+      (table) => [
+        index("account_verifs_user_channel_idx").on(table.userId, table.channel, table.status)
       ]
     );
   }
@@ -5500,6 +5534,12 @@ function normalizeLoginIdentifier(raw) {
   if (isValidEmail(trimmed)) {
     return { type: "email", value: trimmed.toLowerCase() };
   }
+  if (/^[+0-9\s().-]{9,22}$/.test(trimmed)) {
+    const digits = normalizePhoneDigits(trimmed);
+    if (digits.length >= 9 && digits.length <= 16) {
+      return { type: "phone", value: digits };
+    }
+  }
   return { type: "invalid", value: trimmed };
 }
 function validatePrompt3RegistrationInput(input) {
@@ -5522,7 +5562,10 @@ function validatePrompt3RegistrationInput(input) {
     errors.confirmPassword = "Password confirmation does not match.";
   }
   if (input.acceptTerms !== true) {
-    errors.acceptTerms = "You must agree to the DGOINKS Terms & Privacy Policy.";
+    errors.acceptTerms = "Anda wajib menyetujui Syarat & Ketentuan DGOINKS.";
+  }
+  if (input.acceptPrivacy === false) {
+    errors.acceptPrivacy = "Anda wajib menyetujui Kebijakan Privasi DGOINKS.";
   }
   const ref = (input.referralMemberId ?? "").trim();
   if (ref.length > 0 && !MEMBER_ID_PATTERN.test(ref)) {
@@ -5537,7 +5580,7 @@ function validatePrompt3LoginInput(input) {
   const errors = {};
   const parsed = normalizeLoginIdentifier(input.identifier);
   if (parsed.type === "invalid") {
-    errors.identifier = "Enter a valid email address or Member ID (e.g. ID00001).";
+    errors.identifier = "Masukkan email, nomor WhatsApp aktif yang terverifikasi, atau ID Member (mis. ID00001).";
   }
   if (!input.password) {
     errors.password = "Please enter your password.";
@@ -11156,6 +11199,7 @@ function registerEnterpriseAdminRoutes(app) {
           roleLabel: roles.displayName,
           accountStatus: users.accountStatus,
           emailVerified: users.emailVerified,
+          phoneVerified: users.phoneVerified,
           referredByMemberId: users.referredByMemberId,
           lastLoginAt: users.lastLoginAt,
           createdAt: users.createdAt,
@@ -11164,7 +11208,16 @@ function registerEnterpriseAdminRoutes(app) {
         if (uRows.length === 0) {
           return res.status(404).json({ ok: false, message: "User not found." });
         }
-        const [secondaryRoleRows, partnerRows, userOrders, userLogs] = await Promise.all([
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const [
+          secondaryRoleRows,
+          partnerRows,
+          userOrders,
+          userLogs,
+          userProfRows,
+          activeSessionRows,
+          recentActivities
+        ] = await Promise.all([
           db.select({ roleCode: roles.code, displayName: roles.displayName }).from(userRoles).innerJoin(roles, eq7(userRoles.roleId, roles.id)).where(eq7(userRoles.userId, targetUserId)),
           db.select().from(partnerProfiles).where(eq7(partnerProfiles.userId, targetUserId)).limit(1),
           db.select({
@@ -11179,18 +11232,44 @@ function registerEnterpriseAdminRoutes(app) {
             action: auditLogs.action,
             eventType: auditLogs.eventType,
             targetTable: auditLogs.targetTable,
+            detailsJson: auditLogs.detailsJson,
             createdAt: auditLogs.createdAt
-          }).from(auditLogs).where(orMatchUserId(targetUserId)).orderBy(desc5(auditLogs.createdAt)).limit(15)
+          }).from(auditLogs).where(orMatchUserId(targetUserId)).orderBy(desc5(auditLogs.createdAt)).limit(20),
+          db.select().from(userProfiles).where(eq7(userProfiles.userId, targetUserId)).limit(1),
+          db.select({ id: userSessions.id, expiresAt: userSessions.expiresAt }).from(userSessions).where(eq7(userSessions.userId, targetUserId)),
+          db.select({
+            id: activityLogs.id,
+            activityType: activityLogs.activityType,
+            category: activityLogs.category,
+            result: activityLogs.result,
+            createdAt: activityLogs.createdAt
+          }).from(activityLogs).where(eq7(activityLogs.userId, targetUserId)).orderBy(desc5(activityLogs.createdAt)).limit(20)
         ]);
+        const activeSessionsCount = activeSessionRows.filter((s) => s.expiresAt > nowIso).length;
+        const recentFailedLoginsCount = recentActivities.filter(
+          (a) => a.activityType === "login_failed"
+        ).length;
         return res.json({
           ok: true,
           user: {
             ...uRows[0],
             secondaryRoles: secondaryRoleRows.map((r) => r.roleCode),
-            partnerProfile: partnerRows[0] ?? null
+            partnerProfile: partnerRows[0] ?? null,
+            userProfile: userProfRows[0] ?? null
+          },
+          securitySummary: {
+            activeSessionsCount,
+            recentFailedLoginsCount,
+            emailVerified: Boolean(uRows[0].emailVerified),
+            phoneVerified: Boolean(uRows[0].phoneVerified),
+            lastLoginAt: uRows[0].lastLoginAt
           },
           recentOrders: userOrders,
-          recentAuditLogs: userLogs
+          recentAuditLogs: userLogs.map((l) => ({
+            ...l,
+            detailsJson: sanitizeAuditDetails(l.detailsJson)
+          })),
+          recentActivities
         });
       } catch (err) {
         return res.status(500).json({
@@ -11210,6 +11289,7 @@ function registerEnterpriseAdminRoutes(app) {
       const targetUserId = String(req.params.id ?? "");
       const nextRoleCode = typeof req.body?.roleCode === "string" ? req.body.roleCode.trim() : null;
       const nextStatus = typeof req.body?.accountStatus === "string" ? req.body.accountStatus.trim() : null;
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
       const secondaryRoleCodes = Array.isArray(req.body?.secondaryRoles) ? req.body.secondaryRoles.map((r) => String(r).trim()).filter(Boolean) : null;
       try {
         const targetRows = await db.select({
@@ -11232,6 +11312,18 @@ function registerEnterpriseAdminRoutes(app) {
         });
         if (!check.allowed) {
           return res.status(403).json({ ok: false, message: check.reason });
+        }
+        const existingRoleRows = await db.select({ roleCode: roles.code }).from(userRoles).innerJoin(roles, eq7(userRoles.roleId, roles.id)).where(eq7(userRoles.userId, targetUserId));
+        const existingCodes = existingRoleRows.map((r) => r.roleCode);
+        const isStatusChanging = Boolean(nextStatus && nextStatus !== target.accountStatus);
+        const isDeactivatingRole = Boolean(
+          secondaryRoleCodes && existingCodes.some((c) => c !== (nextRoleCode ?? target.roleCode) && !secondaryRoleCodes.includes(c))
+        );
+        if ((isStatusChanging || isDeactivatingRole) && reason.length < 5) {
+          return res.status(400).json({
+            ok: false,
+            message: "Alasan perubahan wajib diisi minimal 5 karakter saat mengubah status akun atau menonaktifkan peran."
+          });
         }
         const retiredRoles = /* @__PURE__ */ new Set(["distributor", "strategic_partner"]);
         if (nextRoleCode && retiredRoles.has(nextRoleCode) || secondaryRoleCodes && secondaryRoleCodes.some((r) => retiredRoles.has(r))) {
@@ -11295,16 +11387,22 @@ function registerEnterpriseAdminRoutes(app) {
           "users",
           targetUserId,
           {
+            actorEmail: actor.email,
+            previousRoleCode: target.roleCode,
             nextRoleCode,
+            previousStatus: target.accountStatus,
             nextStatus,
-            secondaryRoleCodes
+            previousSecondaryRoles: existingCodes,
+            secondaryRoleCodes,
+            reason: reason || null,
+            changedAt: nowIso
           },
           { actorRole: actor.roleCode, eventType: "governance" }
         );
         await emitAdminNotification(db, {
           category: "governance",
           title: `User Access Updated (${target.email})`,
-          message: `${actor.email} updated ${target.email}${nextRoleCode ? ` role to ${nextRoleCode}` : ""}${nextStatus ? ` status to ${nextStatus}` : ""}.`,
+          message: `${actor.email} updated ${target.email}${nextRoleCode ? ` role to ${nextRoleCode}` : ""}${nextStatus ? ` status to ${nextStatus}` : ""}${reason ? ` \u2014 Alasan: ${reason}` : ""}.`,
           severity: nextStatus === "suspended" ? "warning" : "info",
           targetEntity: "users",
           targetId: targetUserId,
@@ -11315,6 +11413,56 @@ function registerEnterpriseAdminRoutes(app) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : "Unable to update user."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/enterprise/users/:id/revoke-sessions",
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission("users", "update"),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const targetUserId = String(req.params.id ?? "");
+      const reason = typeof req.body?.reason === "string" && req.body.reason.trim().length >= 3 ? req.body.reason.trim() : "Tindakan inspeksi keamanan oleh admin.";
+      try {
+        const targetRows = await db.select({ id: users.id, email: users.email, roleCode: roles.code }).from(users).innerJoin(roles, eq7(users.roleId, roles.id)).where(eq7(users.id, targetUserId)).limit(1);
+        if (targetRows.length === 0) {
+          return res.status(404).json({ ok: false, message: "User not found." });
+        }
+        const target = targetRows[0];
+        if ((target.roleCode === "super_admin" || target.roleCode === "admin") && actor.roleCode !== "super_admin") {
+          return res.status(403).json({
+            ok: false,
+            message: "Hanya Super Admin yang dapat memutus sesi akun Admin atau Super Admin."
+          });
+        }
+        const existingSessions = await db.select({ id: userSessions.id }).from(userSessions).where(eq7(userSessions.userId, targetUserId));
+        await db.delete(userSessions).where(eq7(userSessions.userId, targetUserId));
+        await writeAuditLog(
+          db,
+          actor.id,
+          "admin_revoked_user_sessions",
+          "user_sessions",
+          targetUserId,
+          {
+            actorEmail: actor.email,
+            targetEmail: target.email,
+            revokedCount: existingSessions.length,
+            reason
+          },
+          { actorRole: actor.roleCode, eventType: "security" }
+        );
+        return res.json({
+          ok: true,
+          revokedCount: existingSessions.length,
+          message: `${existingSessions.length} sesi aktif milik ${target.email} telah diputus.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Unable to revoke user sessions."
         });
       }
     }
@@ -22830,8 +22978,10 @@ async function loadAuthenticatedUserById(db, userId) {
     phoneWhatsapp: users.phoneWhatsapp,
     referredByMemberId: users.referredByMemberId,
     emailVerified: users.emailVerified,
+    phoneVerified: users.phoneVerified,
     profilePhotoUrl: users.profilePhotoUrl,
     acceptedTermsAt: users.acceptedTermsAt,
+    acceptedPrivacyAt: users.acceptedPrivacyAt,
     accountStatus: users.accountStatus,
     lastLoginAt: users.lastLoginAt,
     createdAt: users.createdAt,
@@ -22851,7 +23001,9 @@ async function loadAuthenticatedUserById(db, userId) {
     memRows,
     affRows,
     supRows,
-    orgRows
+    orgRows,
+    userProfRows,
+    verifRows
   ] = await Promise.all([
     db.select().from(customerProfiles).where(eq12(customerProfiles.userId, u.id)).limit(1),
     db.select().from(partnerProfiles).where(eq12(partnerProfiles.userId, u.id)).limit(1),
@@ -22865,9 +23017,12 @@ async function loadAuthenticatedUserById(db, userId) {
     db.select().from(partnerTierMemberships).where(eq12(partnerTierMemberships.userId, u.id)),
     db.select().from(affiliateProfiles).where(eq12(affiliateProfiles.userId, u.id)).limit(1),
     db.select().from(suppliers).where(eq12(suppliers.userId, u.id)).limit(1),
-    db.select().from(organizations).where(eq12(organizations.ownerUserId, u.id))
+    db.select().from(organizations).where(eq12(organizations.ownerUserId, u.id)),
+    db.select().from(userProfiles).where(eq12(userProfiles.userId, u.id)).limit(1),
+    db.select().from(accountVerifications).where(eq12(accountVerifications.userId, u.id)).orderBy(desc10(accountVerifications.createdAt)).limit(6)
   ]);
   const cp = custRows[0];
+  const up = userProfRows[0];
   const pp = partnerRows[0];
   const tokenRow = tokenRows[0];
   const secCodes = secondaryRoleRows.map((r) => r.code);
@@ -22885,6 +23040,10 @@ async function loadAuthenticatedUserById(db, userId) {
       activePartnerSet.add(sc);
     }
   }
+  const latestEmailVerif = verifRows.find((v) => v.channel === "email");
+  const latestWaVerif = verifRows.find((v) => v.channel === "whatsapp");
+  const emailConfigured = isEmailDeliveryConfigured();
+  const whatsappConfigured = isWhatsAppDeliveryConfigured();
   return {
     id: u.id,
     memberId: u.memberId ?? "PENDING",
@@ -22899,9 +23058,11 @@ async function loadAuthenticatedUserById(db, userId) {
     referredByName: referrerRows[0]?.fullName ?? null,
     directReferralCount: Number(refCountRows[0]?.total ?? 0),
     emailVerified: Boolean(u.emailVerified),
+    phoneVerified: Boolean(u.phoneVerified),
     verificationToken: tokenRow && tokenRow.isActive ? tokenRow.verificationToken : null,
     profilePhotoUrl: u.profilePhotoUrl ?? null,
     acceptedTermsAt: u.acceptedTermsAt ?? null,
+    acceptedPrivacyAt: u.acceptedPrivacyAt ?? null,
     accountStatus: u.accountStatus,
     lastLoginAt: u.lastLoginAt,
     createdAt: u.createdAt,
@@ -22911,6 +23072,27 @@ async function loadAuthenticatedUserById(db, userId) {
       preferredHubId: cp.preferredHubId,
       notes: cp.notes
     } : null,
+    userProfile: up ? {
+      streetAddress: up.streetAddress ?? null,
+      district: up.district ?? null,
+      city: up.city ?? cp?.preferredCity ?? null,
+      province: up.province ?? null,
+      postalCode: up.postalCode ?? null,
+      bio: up.bio ?? cp?.notes ?? null
+    } : cp ? {
+      streetAddress: null,
+      district: null,
+      city: cp.preferredCity,
+      province: null,
+      postalCode: null,
+      bio: cp.notes
+    } : null,
+    verificationChannels: {
+      emailStatus: u.emailVerified ? "verified" : latestEmailVerif?.status ?? (emailConfigured ? "queued" : "pending_provider_configuration"),
+      whatsappStatus: u.phoneVerified ? "verified" : latestWaVerif?.status ?? (whatsappConfigured ? "queued" : "pending_provider_configuration"),
+      emailConfigured,
+      whatsappConfigured
+    },
     partnerProfile: pp ? {
       id: pp.id,
       partnerCode: pp.partnerCode,
@@ -22993,10 +23175,11 @@ async function resolveSessionUser(req) {
   }
   return loadAuthenticatedUserById(db, session.userId);
 }
-async function createSessionForUser(db, req, res, userId) {
+async function createSessionForUser(db, req, res, userId, rememberMe = true) {
   const rawToken = generateSessionToken();
   const tokenHash = hashSessionToken(rawToken);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1e3).toISOString();
+  const ttlSeconds = rememberMe ? SESSION_TTL_SECONDS : SESSION_SHORT_TTL_SECONDS;
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1e3).toISOString();
   const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 200) : null;
   await db.insert(userSessions).values({
     id: crypto18.randomUUID(),
@@ -23008,7 +23191,7 @@ async function createSessionForUser(db, req, res, userId) {
   await db.update(users).set({ lastLoginAt: (/* @__PURE__ */ new Date()).toISOString(), updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq12(users.id, userId));
   res.setHeader(
     "Set-Cookie",
-    buildSessionCookie(rawToken, SESSION_TTL_SECONDS, isSecureRequest(req))
+    buildSessionCookie(rawToken, rememberMe ? SESSION_TTL_SECONDS : null, isSecureRequest(req))
   );
   return rawToken;
 }
@@ -23300,6 +23483,7 @@ function registerStage2Routes(app) {
       password: String(req.body?.password ?? ""),
       confirmPassword: String(req.body?.confirmPassword ?? ""),
       acceptTerms: Boolean(req.body?.acceptTerms),
+      acceptPrivacy: req.body?.acceptPrivacy !== void 0 ? Boolean(req.body.acceptPrivacy) : void 0,
       referralMemberId: String(req.body?.referralMemberId ?? "").trim().toUpperCase(),
       preferredCity: String(req.body?.preferredCity ?? "").trim()
     };
@@ -23367,13 +23551,20 @@ function registerStage2Routes(app) {
             roleId: "role_customer_member",
             referredByMemberId: resolvedReferrerMemberId,
             emailVerified: false,
+            phoneVerified: false,
             acceptedTermsAt: nowIso,
+            acceptedPrivacyAt: nowIso,
             accountStatus: "active"
           });
           await tx.insert(customerProfiles).values({
             id: crypto18.randomUUID(),
             userId: newUserId,
             preferredCity: payload.preferredCity || null
+          });
+          await tx.insert(userProfiles).values({
+            id: crypto18.randomUUID(),
+            userId: newUserId,
+            city: payload.preferredCity || null
           });
           await tx.insert(userRoles).values({
             id: crypto18.randomUUID(),
@@ -23386,6 +23577,26 @@ function registerStage2Routes(app) {
             verificationToken: generateMemberVerificationToken(),
             isActive: true
           });
+          const emailCfg = isEmailDeliveryConfigured();
+          const waCfg = isWhatsAppDeliveryConfigured();
+          await tx.insert(accountVerifications).values([
+            {
+              id: crypto18.randomUUID(),
+              userId: newUserId,
+              channel: "email",
+              targetValue: payload.email,
+              status: emailCfg ? "queued" : "pending_provider_configuration",
+              providerConfigured: emailCfg
+            },
+            {
+              id: crypto18.randomUUID(),
+              userId: newUserId,
+              channel: "whatsapp",
+              targetValue: payload.phoneWhatsapp,
+              status: waCfg ? "queued" : "pending_provider_configuration",
+              providerConfigured: waCfg
+            }
+          ]);
           if (resolvedReferrerUserId && resolvedReferrerMemberId) {
             await recordDirectReferralRelationshipInTx(tx, {
               referrerUserId: resolvedReferrerUserId,
@@ -23431,13 +23642,16 @@ function registerStage2Routes(app) {
       });
       const user = await loadAuthenticatedUserById(db, userId);
       const emailDeliveryConfigured = isEmailDeliveryConfigured();
+      const whatsappDeliveryConfigured = isWhatsAppDeliveryConfigured();
       return res.status(201).json({
         ok: true,
         user,
         sessionToken,
         emailDeliveryConfigured,
+        whatsappDeliveryConfigured,
         emailVerificationStatus: emailDeliveryConfigured ? "verification_email_queued" : "pending_provider_configuration",
-        message: emailDeliveryConfigured ? `Member account ${memberId} created. Verification email queued.` : `Member account ${memberId} created. Email verification remains pending until outbound email delivery is configured.`
+        whatsappVerificationStatus: whatsappDeliveryConfigured ? "verification_whatsapp_queued" : "pending_provider_configuration",
+        message: emailDeliveryConfigured ? `Akun Member ${memberId} berhasil dibuat. Email verifikasi masuk antrean pengiriman; verifikasi WhatsApp menunggu integrasi OTP.` : `Akun Member ${memberId} berhasil dibuat. Verifikasi email & WhatsApp belum aktif dan menunggu konfigurasi penyedia layanan.`
       });
     } catch (err) {
       const diag = await recordTursoConnectionDiagnostic({
@@ -23485,6 +23699,7 @@ function registerStage2Routes(app) {
       });
     }
     const rawIdentifier = String(req.body?.identifier ?? req.body?.email ?? "").trim();
+    const rememberMe = req.body?.rememberMe !== false;
     const payload = {
       identifier: rawIdentifier,
       password: String(req.body?.password ?? "")
@@ -23493,21 +23708,48 @@ function registerStage2Routes(app) {
     if (!validation.valid) {
       return res.status(400).json({
         ok: false,
-        message: "Please provide a valid email or Member ID (e.g. ID00001) and password.",
+        message: "Masukkan Email, nomor WhatsApp terverifikasi, atau ID Member (mis. ID00001) beserta kata sandi.",
         errors: validation.errors
       });
     }
     const parsedId = normalizeLoginIdentifier(payload.identifier);
     try {
-      const rows = await db.select({
-        id: users.id,
-        memberId: users.memberId,
-        passwordHash: users.passwordHash,
-        accountStatus: users.accountStatus
-      }).from(users).where(
-        parsedId.type === "member_id" ? eq12(users.memberId, parsedId.value) : eq12(users.email, parsedId.value)
-      ).limit(1);
-      const matched = rows[0];
+      let matched;
+      if (parsedId.type === "phone") {
+        const candidates = await db.select({
+          id: users.id,
+          memberId: users.memberId,
+          phoneWhatsapp: users.phoneWhatsapp,
+          phoneVerified: users.phoneVerified,
+          passwordHash: users.passwordHash,
+          accountStatus: users.accountStatus
+        }).from(users).where(sql7`${users.phoneWhatsapp} IS NOT NULL`);
+        const phoneMatch = candidates.find(
+          (row) => row.phoneWhatsapp && normalizePhoneDigits(row.phoneWhatsapp) === parsedId.value
+        );
+        if (phoneMatch) {
+          if (!phoneMatch.phoneVerified) {
+            await writeAuditLog(db, phoneMatch.id, "login_blocked_unverified_phone", "users", phoneMatch.id, {
+              identifierType: "phone"
+            });
+            return res.status(403).json({
+              ok: false,
+              message: "Nomor WhatsApp ini belum terverifikasi. Masuk menggunakan Email atau ID Member Anda."
+            });
+          }
+          matched = phoneMatch;
+        }
+      } else {
+        const rows = await db.select({
+          id: users.id,
+          memberId: users.memberId,
+          passwordHash: users.passwordHash,
+          accountStatus: users.accountStatus
+        }).from(users).where(
+          parsedId.type === "member_id" ? eq12(users.memberId, parsedId.value) : eq12(users.email, parsedId.value)
+        ).limit(1);
+        matched = rows[0];
+      }
       const passwordValid = matched ? await verifyPassword(payload.password, matched.passwordHash) : false;
       if (!matched || !passwordValid) {
         await writeAuditLog(db, matched?.id ?? null, "login_failed", "users", matched?.id ?? null, {
@@ -23592,9 +23834,10 @@ function registerStage2Routes(app) {
         } catch {
         }
       }
-      const sessionToken = await createSessionForUser(db, req, res, matched.id);
+      const sessionToken = await createSessionForUser(db, req, res, matched.id, rememberMe);
       await writeAuditLog(db, matched.id, "user_login", "users", matched.id, {
-        identifierType: parsedId.type
+        identifierType: parsedId.type,
+        rememberMe
       });
       const user = await loadAuthenticatedUserById(db, matched.id);
       return res.json({
@@ -23620,52 +23863,56 @@ function registerStage2Routes(app) {
       });
     }
   });
-  app.post("/api/auth/logout", async (req, res) => {
-    const db = getDb();
-    const cookies = parseCookies(req.headers.cookie);
-    const tokensToRevoke = Array.from(
-      new Set(
-        [cookies[SESSION_COOKIE_NAME], extractBearerToken(req.headers.authorization)].filter(
-          (v) => Boolean(v)
-        )
-      )
-    );
-    const activeUser = db ? await resolveSessionUser(req).catch(() => null) : null;
-    if (db && tokensToRevoke.length > 0) {
-      try {
-        await db.delete(userSessions).where(
-          inArray10(
-            userSessions.tokenHash,
-            tokensToRevoke.map((t) => hashSessionToken(t))
+  app.post(
+    "/api/auth/logout",
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const cookies = parseCookies(req.headers.cookie);
+      const tokensToRevoke = Array.from(
+        new Set(
+          [cookies[SESSION_COOKIE_NAME], extractBearerToken(req.headers.authorization)].filter(
+            (v) => Boolean(v)
           )
-        );
-        if (activeUser) {
-          const pushEndpoint = typeof req.body?.pushEndpoint === "string" ? req.body.pushEndpoint.trim() : "";
-          if (pushEndpoint) {
-            const { revokeUserPushSubscriptions: revokeUserPushSubscriptions2 } = await Promise.resolve().then(() => (init_pwaPushRoutes(), pwaPushRoutes_exports));
-            await revokeUserPushSubscriptions2(db, {
+        )
+      );
+      const activeUser = db ? await resolveSessionUser(req).catch(() => null) : null;
+      if (db && tokensToRevoke.length > 0) {
+        try {
+          await db.delete(userSessions).where(
+            inArray10(
+              userSessions.tokenHash,
+              tokensToRevoke.map((t) => hashSessionToken(t))
+            )
+          );
+          if (activeUser) {
+            const pushEndpoint = typeof req.body?.pushEndpoint === "string" ? req.body.pushEndpoint.trim() : "";
+            if (pushEndpoint) {
+              const { revokeUserPushSubscriptions: revokeUserPushSubscriptions2 } = await Promise.resolve().then(() => (init_pwaPushRoutes(), pwaPushRoutes_exports));
+              await revokeUserPushSubscriptions2(db, {
+                userId: activeUser.id,
+                endpoint: pushEndpoint
+              });
+            }
+            await recordActivityEvent(db, {
               userId: activeUser.id,
-              endpoint: pushEndpoint
+              actorEmail: activeUser.email,
+              actorRole: activeUser.roleCode,
+              activityType: "user_logout",
+              category: "auth",
+              entityType: "users",
+              entityId: activeUser.id,
+              ipAddress: getRequestClientKey(req),
+              userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null
             });
           }
-          await recordActivityEvent(db, {
-            userId: activeUser.id,
-            actorEmail: activeUser.email,
-            actorRole: activeUser.roleCode,
-            activityType: "user_logout",
-            category: "auth",
-            entityType: "users",
-            entityId: activeUser.id,
-            ipAddress: getRequestClientKey(req),
-            userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null
-          });
+        } catch {
         }
-      } catch {
       }
+      res.setHeader("Set-Cookie", buildExpiredSessionCookie(isSecureRequest(req)));
+      return res.json({ ok: true });
     }
-    res.setHeader("Set-Cookie", buildExpiredSessionCookie(isSecureRequest(req)));
-    return res.json({ ok: true });
-  });
+  );
   app.post(
     "/api/auth/change-password",
     requireSameOriginForCookieMutation,
@@ -24026,25 +24273,48 @@ function registerStage2Routes(app) {
     async (req, res) => {
       const db = getDb();
       const user = req.authUser;
-      if (req.body?.memberId !== void 0 || req.body?.roleCode !== void 0 || req.body?.roleId !== void 0 || req.body?.accountStatus !== void 0 || req.body?.referredByMemberId !== void 0) {
+      if (req.body?.memberId !== void 0 || req.body?.roleCode !== void 0 || req.body?.roleId !== void 0 || req.body?.accountStatus !== void 0 || req.body?.referredByMemberId !== void 0 || req.body?.emailVerified !== void 0 || req.body?.phoneVerified !== void 0) {
         return res.status(403).json({
           ok: false,
-          message: "Protected identity, referral, or role fields cannot be modified directly."
+          message: "Protected identity, verification, referral, or role fields cannot be modified directly."
         });
       }
       const fullName = String(req.body?.fullName ?? "").trim();
+      const emailProvided = req.body?.email !== void 0;
+      const nextEmail = emailProvided ? String(req.body.email ?? "").trim().toLowerCase() : user.email.toLowerCase();
       const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? "").trim();
-      const preferredCity = String(req.body?.preferredCity ?? "").trim();
+      const streetAddress = req.body?.streetAddress !== void 0 ? String(req.body.streetAddress ?? "").trim() : void 0;
+      const district = req.body?.district !== void 0 ? String(req.body.district ?? "").trim() : void 0;
+      const cityInput = req.body?.city !== void 0 ? String(req.body.city ?? "").trim() : String(req.body?.preferredCity ?? "").trim();
+      const province = req.body?.province !== void 0 ? String(req.body.province ?? "").trim() : void 0;
+      const postalCode = req.body?.postalCode !== void 0 ? String(req.body.postalCode ?? "").trim() : void 0;
+      const preferredCity = cityInput;
       const notes = String(req.body?.notes ?? "").trim();
       const profilePhotoUrl = req.body?.profilePhotoUrl !== void 0 ? String(req.body.profilePhotoUrl ?? "").trim() || null : void 0;
       if (fullName.length < 2) {
         return res.status(400).json({ ok: false, message: "Full name must be at least 2 characters." });
+      }
+      if (emailProvided && !isValidEmail(nextEmail)) {
+        return res.status(400).json({
+          ok: false,
+          message: "Format alamat email tidak valid."
+        });
       }
       if (profilePhotoUrl && !/^(https?:\/\/|\/)/i.test(profilePhotoUrl)) {
         return res.status(400).json({
           ok: false,
           message: "Profile photo URL must start with https://, http://, or /."
         });
+      }
+      const emailChanged = emailProvided && nextEmail !== user.email.toLowerCase();
+      if (emailChanged) {
+        const dupEmail = await db.select({ id: users.id }).from(users).where(eq12(users.email, nextEmail)).limit(1);
+        if (dupEmail.length > 0 && dupEmail[0].id !== user.id) {
+          return res.status(409).json({
+            ok: false,
+            message: "Alamat email ini sudah digunakan oleh akun Member lain."
+          });
+        }
       }
       if (phoneWhatsapp) {
         const digits = normalizePhoneDigits(phoneWhatsapp);
@@ -24062,34 +24332,110 @@ function registerStage2Routes(app) {
           });
         }
       }
+      const phoneChanged = normalizePhoneDigits(phoneWhatsapp) !== normalizePhoneDigits(user.phoneWhatsapp ?? "");
       try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const userUpdates = {
           fullName,
           phoneWhatsapp: phoneWhatsapp || null,
-          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          updatedAt: nowIso
         };
+        if (emailChanged) {
+          userUpdates.email = nextEmail;
+          userUpdates.emailVerified = false;
+        }
+        if (phoneChanged) {
+          userUpdates.phoneVerified = false;
+        }
         if (profilePhotoUrl !== void 0) {
           userUpdates.profilePhotoUrl = profilePhotoUrl;
         }
-        await db.update(users).set(userUpdates).where(eq12(users.id, user.id));
-        const existingCust = await db.select({ id: customerProfiles.id }).from(customerProfiles).where(eq12(customerProfiles.userId, user.id)).limit(1);
-        if (existingCust.length > 0) {
-          await db.update(customerProfiles).set({
-            preferredCity: preferredCity || null,
-            notes: notes || null,
-            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-          }).where(eq12(customerProfiles.userId, user.id));
-        } else {
-          await db.insert(customerProfiles).values({
-            id: crypto18.randomUUID(),
-            userId: user.id,
-            preferredCity: preferredCity || null,
-            notes: notes || null
-          });
-        }
-        await writeAuditLog(db, user.id, "member_profile_updated", "users", user.id);
+        await db.transaction(async (tx) => {
+          await tx.update(users).set(userUpdates).where(eq12(users.id, user.id));
+          if (emailChanged) {
+            const emailCfg = isEmailDeliveryConfigured();
+            await tx.insert(accountVerifications).values({
+              id: crypto18.randomUUID(),
+              userId: user.id,
+              channel: "email",
+              targetValue: nextEmail,
+              status: emailCfg ? "queued" : "pending_provider_configuration",
+              providerConfigured: emailCfg
+            });
+          }
+          if (phoneChanged && phoneWhatsapp) {
+            const waCfg = isWhatsAppDeliveryConfigured();
+            await tx.insert(accountVerifications).values({
+              id: crypto18.randomUUID(),
+              userId: user.id,
+              channel: "whatsapp",
+              targetValue: phoneWhatsapp,
+              status: waCfg ? "queued" : "pending_provider_configuration",
+              providerConfigured: waCfg
+            });
+          }
+          const existingCust = await tx.select({ id: customerProfiles.id }).from(customerProfiles).where(eq12(customerProfiles.userId, user.id)).limit(1);
+          if (existingCust.length > 0) {
+            await tx.update(customerProfiles).set({
+              preferredCity: preferredCity || null,
+              notes: notes || null,
+              updatedAt: nowIso
+            }).where(eq12(customerProfiles.userId, user.id));
+          } else {
+            await tx.insert(customerProfiles).values({
+              id: crypto18.randomUUID(),
+              userId: user.id,
+              preferredCity: preferredCity || null,
+              notes: notes || null
+            });
+          }
+          const existingProf = await tx.select().from(userProfiles).where(eq12(userProfiles.userId, user.id)).limit(1);
+          if (existingProf.length > 0) {
+            await tx.update(userProfiles).set({
+              streetAddress: streetAddress !== void 0 ? streetAddress || null : existingProf[0].streetAddress,
+              district: district !== void 0 ? district || null : existingProf[0].district,
+              city: cityInput || null,
+              province: province !== void 0 ? province || null : existingProf[0].province,
+              postalCode: postalCode !== void 0 ? postalCode || null : existingProf[0].postalCode,
+              bio: notes || null,
+              avatarUrl: profilePhotoUrl !== void 0 ? profilePhotoUrl : existingProf[0].avatarUrl,
+              updatedAt: nowIso
+            }).where(eq12(userProfiles.userId, user.id));
+          } else {
+            await tx.insert(userProfiles).values({
+              id: crypto18.randomUUID(),
+              userId: user.id,
+              streetAddress: streetAddress || null,
+              district: district || null,
+              city: cityInput || null,
+              province: province || null,
+              postalCode: postalCode || null,
+              bio: notes || null,
+              avatarUrl: profilePhotoUrl ?? null
+            });
+          }
+        });
+        await writeAuditLog(
+          db,
+          user.id,
+          emailChanged || phoneChanged ? "member_profile_reverification_triggered" : "member_profile_updated",
+          "users",
+          user.id,
+          {
+            emailChanged,
+            phoneChanged
+          }
+        );
         const updatedUser = await loadAuthenticatedUserById(db, user.id);
-        return res.json({ ok: true, user: updatedUser, message: "Profile saved to Turso." });
+        return res.json({
+          ok: true,
+          user: updatedUser,
+          reverificationRequired: {
+            email: emailChanged,
+            whatsapp: phoneChanged
+          },
+          message: emailChanged || phoneChanged ? "Profil disimpan. Perubahan email/WhatsApp memerlukan verifikasi ulang." : "Profil Member berhasil disimpan ke database."
+        });
       } catch (err) {
         return res.status(500).json({
           ok: false,
@@ -25333,7 +25679,7 @@ async function bootstrapTursoDatabase(options) {
     await client.execute("SELECT 1");
     await client.execute("PRAGMA foreign_keys = ON");
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
-    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:affiliate_master_rebuild_v2`).digest("hex").slice(0, 20);
+    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:prompt2_account_verifications_v1`).digest("hex").slice(0, 20);
     if (!options?.force) {
       const quickTablesRes = await client.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
@@ -25341,7 +25687,7 @@ async function bootstrapTursoDatabase(options) {
       const quickTables = quickTablesRes.rows.map((r) => String(r.name ?? "")).filter(Boolean);
       const quickSet = new Set(quickTables);
       const missingQuick = STAGE1_EXPECTED_TABLES.filter((t) => !quickSet.has(t));
-      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics") && quickSet.has("reseller_packages") && quickSet.has("reseller_package_items") && quickSet.has("reseller_package_orders") && quickSet.has("reseller_package_payments") && quickSet.has("reseller_package_stock_reservations") && quickSet.has("hub_profiles") && quickSet.has("hub_stock_extensions") && quickSet.has("hub_stock_opnames") && quickSet.has("hub_stock_corrections") && quickSet.has("hub_procurement_orders") && quickSet.has("hub_procurement_items") && quickSet.has("hub_goods_receipts") && quickSet.has("hub_goods_receipt_items") && quickSet.has("hub_pickup_records") && quickSet.has("hub_pos_transactions") && quickSet.has("hub_pos_items") && quickSet.has("hub_operational_costs") && quickSet.has("hub_training_events") && quickSet.has("hub_training_registrations") && quickSet.has("user_profiles") && quickSet.has("organizations") && quickSet.has("organization_members") && quickSet.has("partner_tier_memberships") && quickSet.has("partner_application_documents") && quickSet.has("partner_agreements") && quickSet.has("partner_payments") && quickSet.has("affiliate_profiles") && quickSet.has("affiliate_links") && quickSet.has("affiliate_click_events") && quickSet.has("affiliate_payout_requests") && quickSet.has("supplier_product_proposals") && quickSet.has("hub_payment_profile_history") && quickSet.has("product_hpp_profiles") && quickSet.has("product_price_schedules") && quickSet.has("pricing_promotions") && quickSet.has("pricing_promotion_usages") && quickSet.has("pricing_bundles") && quickSet.has("pricing_bundle_items") && quickSet.has("pricing_change_proposals") && quickSet.has("pricing_change_logs") && quickSet.has("web_push_subscriptions")) {
+      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics") && quickSet.has("reseller_packages") && quickSet.has("reseller_package_items") && quickSet.has("reseller_package_orders") && quickSet.has("reseller_package_payments") && quickSet.has("reseller_package_stock_reservations") && quickSet.has("hub_profiles") && quickSet.has("hub_stock_extensions") && quickSet.has("hub_stock_opnames") && quickSet.has("hub_stock_corrections") && quickSet.has("hub_procurement_orders") && quickSet.has("hub_procurement_items") && quickSet.has("hub_goods_receipts") && quickSet.has("hub_goods_receipt_items") && quickSet.has("hub_pickup_records") && quickSet.has("hub_pos_transactions") && quickSet.has("hub_pos_items") && quickSet.has("hub_operational_costs") && quickSet.has("hub_training_events") && quickSet.has("hub_training_registrations") && quickSet.has("user_profiles") && quickSet.has("organizations") && quickSet.has("organization_members") && quickSet.has("partner_tier_memberships") && quickSet.has("partner_application_documents") && quickSet.has("partner_agreements") && quickSet.has("partner_payments") && quickSet.has("affiliate_profiles") && quickSet.has("affiliate_links") && quickSet.has("affiliate_click_events") && quickSet.has("affiliate_payout_requests") && quickSet.has("supplier_product_proposals") && quickSet.has("hub_payment_profile_history") && quickSet.has("product_hpp_profiles") && quickSet.has("product_price_schedules") && quickSet.has("pricing_promotions") && quickSet.has("pricing_promotion_usages") && quickSet.has("pricing_bundles") && quickSet.has("pricing_bundle_items") && quickSet.has("pricing_change_proposals") && quickSet.has("pricing_change_logs") && quickSet.has("web_push_subscriptions") && quickSet.has("account_verifications")) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
           args: []
@@ -25415,6 +25761,7 @@ async function bootstrapTursoDatabase(options) {
         if (/^CREATE TABLE IF NOT EXISTS `hub_training_events`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `hub_training_registrations`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `user_profiles`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `account_verifications`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `organizations`/i.test(s)) return 6;
         if (/^CREATE TABLE IF NOT EXISTS `organization_members`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `partner_tier_memberships`/i.test(s)) return 7;

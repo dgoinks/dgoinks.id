@@ -28,7 +28,11 @@ import {
   type ProductVariantSummary,
 } from '../../../shared/ecosystem';
 import { formatReviewStatusLabel } from '../../../shared/portal';
-import type { WorkspaceMembershipOption } from '../../../shared/unifiedPartnership';
+import {
+  resolveMemberRoleStatuses,
+  type MemberRoleStatusCode,
+  type WorkspaceMembershipOption,
+} from '../../../shared/unifiedPartnership';
 import { useLocalizedCopy } from '../../../utils/languageContext';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { formatRp, formatShortDate } from '../affiliate/types';
@@ -67,6 +71,8 @@ interface CustomerHomeViewProps {
       | 'addresses'
       | 'notifications'
       | 'kemitraan_saya'
+      | 'affiliate_door'
+      | 'hub_door'
       | 'help'
       | 'security'
   ) => void;
@@ -111,6 +117,36 @@ export function CustomerHomeView({
   const hasPendingApplication = Boolean(
     latestApp && !['approved', 'rejected', 'cancelled'].includes(latestApp.reviewStatus)
   );
+
+  const memberRoleStatuses = useMemo(
+    () =>
+      resolveMemberRoleStatuses({
+        accountStatus: user.accountStatus,
+        roleCode: user.roleCode,
+        secondaryRoles: user.secondaryRoles,
+        activePartnerRoles: user.activePartnerRoles,
+        partnerTierMemberships: user.partnerTierMemberships,
+        applications,
+      }),
+    [
+      user.accountStatus,
+      user.roleCode,
+      user.secondaryRoles,
+      user.activePartnerRoles,
+      user.partnerTierMemberships,
+      applications,
+    ]
+  );
+
+  const toneForRoleStatus = (
+    code: MemberRoleStatusCode
+  ): 'success' | 'warning' | 'error' | 'info' | 'neutral' => {
+    if (code === 'aktif' || code === 'disetujui') return 'success';
+    if (code === 'perlu_perbaikan' || code === 'menunggu_pembayaran') return 'warning';
+    if (code === 'pengajuan_diproses') return 'info';
+    if (code === 'ditolak' || code === 'dinonaktifkan') return 'error';
+    return 'neutral';
+  };
 
   const orderSummary = useMemo(() => {
     let awaitingPayment = 0;
@@ -244,7 +280,167 @@ export function CustomerHomeView({
         </div>
       </section>
 
-      {/* 2. Conditional Partner Virtual Office Switcher (ONLY if user holds active partner role) */}
+      {/* 2. Kartu Ringkasan Ruang Anggota (Status Keanggotaan, Status Akun, Peran, Informasi Profil) */}
+      <section
+        data-testid="member-summary-card"
+        className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7EBE8] pb-3">
+          <div>
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#174B3D]">
+              {bi('Ringkasan Akun & Ruang Anggota DGOINKS', 'DGOINKS Member Account Summary')}
+            </h2>
+            <p className="text-xs text-[#68716B]">
+              {bi(
+                'Satu akun dan ID Member untuk belanja, keanggotaan, dan peran kemitraan resmi.',
+                'One unified account and Member ID for shopping, membership, and approved partner roles.'
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenAccountSection('profile')}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-[9px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 text-xs font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+          >
+            <span>{bi('Kelola Profil', 'Edit Profile')}</span>
+          </button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-1">
+            <p className="text-[11px] font-semibold text-[#68716B]">
+              {bi('Status Keanggotaan', 'Membership Status')}
+            </p>
+            <p className="font-display text-sm font-bold text-[#174B3D]">
+              {bi('Member Resmi DGOINKS', 'Official DGOINKS Member')}
+            </p>
+            <p className="text-xs text-[#68716B]">
+              ID: <span className="font-mono font-bold text-[#171A18]">{user.memberId}</span> ·{' '}
+              {bi('Sejak', 'Since')} {user.createdAt.slice(0, 10)}
+            </p>
+          </div>
+
+          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-1.5">
+            <p className="text-[11px] font-semibold text-[#68716B]">
+              {bi('Status Akun & Verifikasi', 'Account & Verification')}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusBadge
+                tone={user.accountStatus === 'active' ? 'success' : 'error'}
+                label={user.accountStatus === 'active' ? bi('Aktif', 'Active') : user.accountStatus}
+              />
+              <StatusBadge
+                tone={user.emailVerified ? 'success' : 'warning'}
+                label={
+                  user.emailVerified
+                    ? bi('Email Terverifikasi', 'Email Verified')
+                    : bi('Email Belum Terverifikasi', 'Email Unverified')
+                }
+              />
+              <StatusBadge
+                tone={user.phoneVerified ? 'success' : 'warning'}
+                label={
+                  user.phoneVerified
+                    ? bi('WA Terverifikasi', 'WA Verified')
+                    : bi('WA Belum Terverifikasi', 'WA Unverified')
+                }
+              />
+            </div>
+          </div>
+
+          <div className="rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3.5 space-y-1 sm:col-span-2">
+            <p className="text-[11px] font-semibold text-[#68716B]">
+              {bi('Informasi Profil Utama', 'Primary Profile Information')}
+            </p>
+            <div className="grid gap-1 sm:grid-cols-2 text-xs text-[#171A18]">
+              <p className="truncate">
+                <span className="text-[#68716B]">Email:</span> {user.email}
+              </p>
+              <p className="truncate">
+                <span className="text-[#68716B]">WhatsApp:</span>{' '}
+                {user.phoneWhatsapp || bi('Belum diisi', 'Not set')}
+              </p>
+              <p className="truncate sm:col-span-2">
+                <span className="text-[#68716B]">{bi('Domisili:', 'Location:')}</span>{' '}
+                {user.userProfile?.city || user.customerProfile?.preferredCity || bi('Belum dilengkapi', 'Incomplete')}
+                {user.userProfile?.province ? `, ${user.userProfile.province}` : ''}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Status Peran & Pintu Masuk Kemitraan */}
+        <div className="space-y-2 pt-1">
+          <p className="text-xs font-bold text-[#171A18]">
+            {bi('Peran yang Dimiliki & Pintu Pengajuan Resmi', 'Assigned Roles & Official Doors')}
+          </p>
+          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+            {memberRoleStatuses.map((item) => (
+              <div
+                key={item.roleCode}
+                className="flex flex-col justify-between rounded-[14px] border border-[#E7EBE8] bg-[#F8FAF8] p-3 gap-2"
+              >
+                <div>
+                  <p className="text-xs font-bold text-[#171A18]">
+                    {language === 'id' ? item.titleId : item.titleEn}
+                  </p>
+                  <div className="mt-1.5">
+                    <StatusBadge
+                      tone={toneForRoleStatus(item.statusCode)}
+                      label={language === 'id' ? item.statusLabelId : item.statusLabelEn}
+                    />
+                  </div>
+                </div>
+                {item.roleCode === 'reseller' || item.roleCode === 'dgoinks_hub' ? (
+                  item.canAccessWorkspace && onSwitchWorkspace ? (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchWorkspace(item.roleCode)}
+                      className="inline-flex min-h-[32px] items-center justify-center rounded-[8px] bg-[#174B3D] px-2.5 text-[11px] font-semibold text-[#FFFFFF] hover:bg-[#123c31] cursor-pointer"
+                    >
+                      {bi('Buka Ruang Kerja', 'Open Workspace')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenAccountSection(
+                          item.roleCode === 'reseller' ? 'affiliate_door' : 'hub_door'
+                        )
+                      }
+                      className="inline-flex min-h-[32px] items-center justify-center rounded-[8px] border border-[#CBE7BA] bg-[#EAF6E5] px-2.5 text-[11px] font-semibold text-[#174B3D] hover:bg-[#DDF2C5] cursor-pointer"
+                    >
+                      {item.statusCode === 'belum_mengajukan'
+                        ? bi('Ajukan Sekarang', 'Apply Now')
+                        : bi('Lihat Status', 'View Status')}
+                    </button>
+                  )
+                ) : item.roleCode === 'supplier' ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      item.canAccessWorkspace && onSwitchWorkspace
+                        ? onSwitchWorkspace('supplier')
+                        : onOpenAccountSection('kemitraan_saya')
+                    }
+                    className="inline-flex min-h-[32px] items-center justify-center rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 text-[11px] font-semibold text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
+                  >
+                    {item.canAccessWorkspace
+                      ? bi('Buka Ruang Kerja', 'Open Workspace')
+                      : bi('Lihat Kemitraan', 'View Partnership')}
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-medium text-[#174B3D]">
+                    {bi('Ruang Kerja Aktif Saat Ini', 'Current Active Space')}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Conditional Partner Virtual Office Switcher (ONLY if user holds active partner role) */}
       {partnerWorkspaces.length > 0 && onSwitchWorkspace ? (
         <section
           data-testid="member-partner-switcher"
@@ -256,12 +452,12 @@ export function CustomerHomeView({
             </div>
             <div>
               <p className="text-xs font-bold text-[#174B3D]">
-                {bi('Akses Kemitraan Aktif Tersedia', 'Active Partner Workspace Available')}
+                {bi('Pilih Ruang Kerja Kemitraan', 'Switch Active Workspace')}
               </p>
               <p className="mt-0.5 text-xs text-[#335A4E]">
                 {bi(
-                  'Akun Anda juga terdaftar sebagai mitra resmi. Masuk ke Virtual Office untuk mengelola aktivitas mitra.',
-                  'Your account also holds an active partnership role. Switch to Virtual Office to manage partner tools.'
+                  'Akun Anda terhubung dengan lebih dari satu peran aktif. Pilih ruang kerja sesuai peran resmi yang disetujui.',
+                  'Your account holds multiple approved active roles. Switch workspaces seamlessly.'
                 )}
               </p>
             </div>

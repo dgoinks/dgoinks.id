@@ -3,6 +3,7 @@ import type { Express, NextFunction, Response } from 'express';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { getDb, getTursoConfigStatus } from '../db/client';
 import {
+  activityLogs,
   administrativeNotifications,
   auditLogs,
   commissionPolicies,
@@ -28,6 +29,7 @@ import {
   rolePermissions,
   roles,
   systemSettings,
+  userProfiles,
   userRoles,
   users,
   userSessions,
@@ -716,6 +718,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             roleLabel: roles.displayName,
             accountStatus: users.accountStatus,
             emailVerified: users.emailVerified,
+            phoneVerified: users.phoneVerified,
             referredByMemberId: users.referredByMemberId,
             lastLoginAt: users.lastLoginAt,
             createdAt: users.createdAt,
@@ -730,7 +733,16 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           return res.status(404).json({ ok: false, message: 'User not found.' });
         }
 
-        const [secondaryRoleRows, partnerRows, userOrders, userLogs] = await Promise.all([
+        const nowIso = new Date().toISOString();
+        const [
+          secondaryRoleRows,
+          partnerRows,
+          userOrders,
+          userLogs,
+          userProfRows,
+          activeSessionRows,
+          recentActivities,
+        ] = await Promise.all([
           db
             .select({ roleCode: roles.code, displayName: roles.displayName })
             .from(userRoles)
@@ -755,13 +767,36 @@ export function registerEnterpriseAdminRoutes(app: Express) {
               action: auditLogs.action,
               eventType: auditLogs.eventType,
               targetTable: auditLogs.targetTable,
+              detailsJson: auditLogs.detailsJson,
               createdAt: auditLogs.createdAt,
             })
             .from(auditLogs)
             .where(orMatchUserId(targetUserId))
             .orderBy(desc(auditLogs.createdAt))
-            .limit(15),
+            .limit(20),
+          db.select().from(userProfiles).where(eq(userProfiles.userId, targetUserId)).limit(1),
+          db
+            .select({ id: userSessions.id, expiresAt: userSessions.expiresAt })
+            .from(userSessions)
+            .where(eq(userSessions.userId, targetUserId)),
+          db
+            .select({
+              id: activityLogs.id,
+              activityType: activityLogs.activityType,
+              category: activityLogs.category,
+              result: activityLogs.result,
+              createdAt: activityLogs.createdAt,
+            })
+            .from(activityLogs)
+            .where(eq(activityLogs.userId, targetUserId))
+            .orderBy(desc(activityLogs.createdAt))
+            .limit(20),
         ]);
+
+        const activeSessionsCount = activeSessionRows.filter((s) => s.expiresAt > nowIso).length;
+        const recentFailedLoginsCount = recentActivities.filter(
+          (a) => a.activityType === 'login_failed'
+        ).length;
 
         return res.json({
           ok: true,
@@ -769,9 +804,21 @@ export function registerEnterpriseAdminRoutes(app: Express) {
             ...uRows[0],
             secondaryRoles: secondaryRoleRows.map((r) => r.roleCode),
             partnerProfile: partnerRows[0] ?? null,
+            userProfile: userProfRows[0] ?? null,
+          },
+          securitySummary: {
+            activeSessionsCount,
+            recentFailedLoginsCount,
+            emailVerified: Boolean(uRows[0].emailVerified),
+            phoneVerified: Boolean(uRows[0].phoneVerified),
+            lastLoginAt: uRows[0].lastLoginAt,
           },
           recentOrders: userOrders,
-          recentAuditLogs: userLogs,
+          recentAuditLogs: userLogs.map((l) => ({
+            ...l,
+            detailsJson: sanitizeAuditDetails(l.detailsJson),
+          })),
+          recentActivities,
         });
       } catch (err) {
         return res.status(500).json({
@@ -792,6 +839,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
       const targetUserId = String(req.params.id ?? '');
       const nextRoleCode = typeof req.body?.roleCode === 'string' ? req.body.roleCode.trim() : null;
       const nextStatus = typeof req.body?.accountStatus === 'string' ? req.body.accountStatus.trim() : null;
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
       const secondaryRoleCodes: string[] | null = Array.isArray(req.body?.secondaryRoles)
         ? req.body.secondaryRoles.map((r: unknown) => String(r).trim()).filter(Boolean)
         : null;
@@ -825,6 +873,25 @@ export function registerEnterpriseAdminRoutes(app: Express) {
 
         if (!check.allowed) {
           return res.status(403).json({ ok: false, message: check.reason });
+        }
+
+        const existingRoleRows = await db
+          .select({ roleCode: roles.code })
+          .from(userRoles)
+          .innerJoin(roles, eq(userRoles.roleId, roles.id))
+          .where(eq(userRoles.userId, targetUserId));
+        const existingCodes = existingRoleRows.map((r) => r.roleCode);
+        const isStatusChanging = Boolean(nextStatus && nextStatus !== target.accountStatus);
+        const isDeactivatingRole = Boolean(
+          secondaryRoleCodes && existingCodes.some((c) => c !== (nextRoleCode ?? target.roleCode) && !secondaryRoleCodes.includes(c))
+        );
+
+        if ((isStatusChanging || isDeactivatingRole) && reason.length < 5) {
+          return res.status(400).json({
+            ok: false,
+            message:
+              'Alasan perubahan wajib diisi minimal 5 karakter saat mengubah status akun atau menonaktifkan peran.',
+          });
         }
 
         const retiredRoles = new Set(['distributor', 'strategic_partner']);
@@ -909,9 +976,15 @@ export function registerEnterpriseAdminRoutes(app: Express) {
           'users',
           targetUserId,
           {
+            actorEmail: actor.email,
+            previousRoleCode: target.roleCode,
             nextRoleCode,
+            previousStatus: target.accountStatus,
             nextStatus,
+            previousSecondaryRoles: existingCodes,
             secondaryRoleCodes,
+            reason: reason || null,
+            changedAt: nowIso,
           },
           { actorRole: actor.roleCode, eventType: 'governance' }
         );
@@ -919,7 +992,7 @@ export function registerEnterpriseAdminRoutes(app: Express) {
         await emitAdminNotification(db, {
           category: 'governance',
           title: `User Access Updated (${target.email})`,
-          message: `${actor.email} updated ${target.email}${nextRoleCode ? ` role to ${nextRoleCode}` : ''}${nextStatus ? ` status to ${nextStatus}` : ''}.`,
+          message: `${actor.email} updated ${target.email}${nextRoleCode ? ` role to ${nextRoleCode}` : ''}${nextStatus ? ` status to ${nextStatus}` : ''}${reason ? ` — Alasan: ${reason}` : ''}.`,
           severity: nextStatus === 'suspended' ? 'warning' : 'info',
           targetEntity: 'users',
           targetId: targetUserId,
@@ -931,6 +1004,78 @@ export function registerEnterpriseAdminRoutes(app: Express) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Unable to update user.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/enterprise/users/:id/revoke-sessions',
+    requireSameOriginForCookieMutation,
+    requireEnterprisePermission('users', 'update'),
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const targetUserId = String(req.params.id ?? '');
+      const reason =
+        typeof req.body?.reason === 'string' && req.body.reason.trim().length >= 3
+          ? req.body.reason.trim()
+          : 'Tindakan inspeksi keamanan oleh admin.';
+
+      try {
+        const targetRows = await db
+          .select({ id: users.id, email: users.email, roleCode: roles.code })
+          .from(users)
+          .innerJoin(roles, eq(users.roleId, roles.id))
+          .where(eq(users.id, targetUserId))
+          .limit(1);
+
+        if (targetRows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'User not found.' });
+        }
+
+        const target = targetRows[0];
+        if (
+          (target.roleCode === 'super_admin' || target.roleCode === 'admin') &&
+          actor.roleCode !== 'super_admin'
+        ) {
+          return res.status(403).json({
+            ok: false,
+            message: 'Hanya Super Admin yang dapat memutus sesi akun Admin atau Super Admin.',
+          });
+        }
+
+        const existingSessions = await db
+          .select({ id: userSessions.id })
+          .from(userSessions)
+          .where(eq(userSessions.userId, targetUserId));
+
+        await db.delete(userSessions).where(eq(userSessions.userId, targetUserId));
+
+        await writeAuditLog(
+          db,
+          actor.id,
+          'admin_revoked_user_sessions',
+          'user_sessions',
+          targetUserId,
+          {
+            actorEmail: actor.email,
+            targetEmail: target.email,
+            revokedCount: existingSessions.length,
+            reason,
+          },
+          { actorRole: actor.roleCode, eventType: 'security' }
+        );
+
+        return res.json({
+          ok: true,
+          revokedCount: existingSessions.length,
+          message: `${existingSessions.length} sesi aktif milik ${target.email} telah diputus.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Unable to revoke user sessions.',
         });
       }
     }

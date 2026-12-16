@@ -21,6 +21,7 @@ import {
   getRequiredRegistrationFeeAmount,
   isCommissionEligiblePaymentCategory,
   requiresRegistrationFee,
+  resolveMemberRoleStatuses,
   resolvePostLoginDestination,
   resolveUserAvailableWorkspaces,
   summarizeAffiliateCommissions,
@@ -362,5 +363,59 @@ test('Virtual Office grouped 15 menus, 5 mobile tabs, 5 onboarding steps, commis
   assert.equal(perf7d.periodOrders, 3);
   assert.equal(perf7d.topClickedLinks[0].linkCode, 'DGA-1');
   assert.ok(perf7d.recentActivities.length >= 4);
+});
+
+test('resolveMemberRoleStatuses maps all Prompt 02 per-role statuses accurately', () => {
+  const defaultStatuses = resolveMemberRoleStatuses({
+    accountStatus: 'active',
+    roleCode: 'customer_member',
+  });
+  const byRole = Object.fromEntries(defaultStatuses.map((item) => [item.roleCode, item.statusLabelId]));
+  assert.equal(byRole.customer_member, 'Aktif');
+  assert.equal(byRole.reseller, 'Belum mengajukan');
+  assert.equal(byRole.dgoinks_hub, 'Belum mengajukan');
+  assert.equal(byRole.supplier, 'Belum mengajukan');
+
+  const multiStatuses = resolveMemberRoleStatuses({
+    accountStatus: 'active',
+    roleCode: 'customer_member',
+    partnerTierMemberships: [
+      { partnerTier: 'reseller', activationStatus: 'ACTIVE' },
+      { partnerTier: 'dgoinks_hub', activationStatus: 'SUSPENDED' },
+    ],
+    applications: [
+      { partnershipTier: 'reseller', applicationStatus: 'APPROVED', activationStatus: 'ACTIVE' },
+      { partnershipTier: 'dgoinks_hub', applicationStatus: 'PAYMENT_PENDING', activationStatus: 'INACTIVE' },
+      { partnershipTier: 'supplier', applicationStatus: 'REJECTED', activationStatus: 'INACTIVE' },
+    ],
+  });
+  const multiMap = Object.fromEntries(multiStatuses.map((item) => [item.roleCode, item.statusLabelId]));
+  assert.equal(multiMap.customer_member, 'Aktif');
+  assert.equal(multiMap.reseller, 'Aktif');
+  assert.equal(multiMap.dgoinks_hub, 'Dinonaktifkan');
+  assert.equal(multiMap.supplier, 'Ditolak');
+
+  const pendingStatuses = resolveMemberRoleStatuses({
+    accountStatus: 'active',
+    roleCode: 'customer_member',
+    applications: [
+      { partnershipTier: 'reseller', applicationStatus: 'SUBMITTED', activationStatus: 'INACTIVE' },
+      { partnershipTier: 'dgoinks_hub', applicationStatus: 'REVISION_REQUIRED', activationStatus: 'INACTIVE' },
+      { partnershipTier: 'supplier', applicationStatus: 'APPROVED', activationStatus: 'INACTIVE' },
+    ],
+  });
+  const pendingMap = Object.fromEntries(pendingStatuses.map((item) => [item.roleCode, item.statusLabelId]));
+  assert.equal(pendingMap.reseller, 'Pengajuan diproses');
+  assert.equal(pendingMap.dgoinks_hub, 'Perlu perbaikan');
+  assert.equal(pendingMap.supplier, 'Disetujui');
+
+  const waitingPayment = resolveMemberRoleStatuses({
+    accountStatus: 'active',
+    roleCode: 'customer_member',
+    applications: [
+      { partnershipTier: 'dgoinks_hub', applicationStatus: 'APPROVED_PENDING_PAYMENT', activationStatus: 'INACTIVE' },
+    ],
+  });
+  assert.equal(waitingPayment.find((i) => i.roleCode === 'dgoinks_hub')?.statusLabelId, 'Menunggu pembayaran');
 });
 

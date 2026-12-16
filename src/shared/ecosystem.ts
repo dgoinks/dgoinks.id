@@ -9,11 +9,14 @@ export type AppRoute =
   | 'faq'
   | 'login'
   | 'register'
+  | 'forgot-password'
   | 'portal'
   | 'admin'
   | 'checkout'
   | 'track'
-  | 'verify';
+  | 'verify'
+  | 'forbidden'
+  | 'not-found';
 
 export type PartnershipTierCode =
   | 'reseller'
@@ -274,13 +277,29 @@ export interface AuthenticatedUser {
   referredByName: string | null;
   directReferralCount: number;
   emailVerified: boolean;
+  phoneVerified?: boolean;
   verificationToken: string | null;
   profilePhotoUrl: string | null;
   acceptedTermsAt: string | null;
+  acceptedPrivacyAt?: string | null;
   accountStatus: string;
   lastLoginAt: string | null;
   createdAt: string;
   customerProfile: CustomerProfileRecord | null;
+  userProfile?: {
+    streetAddress: string | null;
+    district: string | null;
+    city: string | null;
+    province: string | null;
+    postalCode: string | null;
+    bio: string | null;
+  } | null;
+  verificationChannels?: {
+    emailStatus: string;
+    whatsappStatus: string;
+    emailConfigured: boolean;
+    whatsappConfigured: boolean;
+  };
   partnerProfile: PartnerProfileSummary | null;
   activePartnerRoles?: RoleCode[];
   partnerTierMemberships?: Array<{

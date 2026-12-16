@@ -30,6 +30,7 @@ import type {
 import type { WorkspaceMembershipOption } from '../../shared/unifiedPartnership';
 import { useLocalizedCopy } from '../../utils/languageContext';
 import { apiFetch } from '../../utils/sessionClient';
+import { DGOINKS_LOGO_SRC } from '../BrandMark';
 import { MemberOrdersPanel } from './MemberOrdersPanel';
 import { MemberWishlistPanel } from './MemberWishlistPanel';
 import {
@@ -199,9 +200,9 @@ export function CustomerMemberWorkspace({
     Icon: typeof Home;
     badge?: number;
   }> = [
-    { tab: 'beranda', label: bi('Beranda Member', 'Member Home'), Icon: Home },
+    { tab: 'beranda', label: bi('Beranda', 'Home'), Icon: Home },
     { tab: 'belanja', label: bi('Belanja Produk', 'Shop Products'), Icon: Store },
-    { tab: 'pesanan', label: bi('Pesanan Saya', 'My Orders'), Icon: Receipt },
+    { tab: 'pesanan', label: bi('Riwayat Pesanan', 'Order History'), Icon: Receipt },
     {
       tab: 'favorit',
       label: bi('Favorit / Wishlist', 'Wishlist'),
@@ -217,17 +218,19 @@ export function CustomerMemberWorkspace({
     badge?: number;
   }> = [
     { section: 'profile', label: bi('Profil Saya', 'My Profile'), Icon: UserCircle },
-    { section: 'digital_card', label: bi('Kartu Anggota', 'Member Card'), Icon: BadgeCheck },
-    { section: 'addresses', label: bi('Alamat Pengiriman', 'Addresses'), Icon: MapPin },
+    { section: 'digital_card', label: bi('Kartu Digital Member', 'Digital Member Card'), Icon: BadgeCheck },
+    { section: 'addresses', label: bi('Alamat Saya', 'My Addresses'), Icon: MapPin },
+    { section: 'affiliate_door', label: bi('Affiliate Reseller', 'Affiliate Reseller'), Icon: Handshake },
+    { section: 'hub_door', label: bi('Kemitraan DGOINKS HUB', 'DGOINKS HUB Partnership'), Icon: Briefcase },
+    { section: 'kemitraan_saya', label: bi('Semua Kemitraan Saya', 'All My Partnerships'), Icon: Handshake },
     {
       section: 'notifications',
       label: bi('Notifikasi', 'Notifications'),
       Icon: Bell,
       badge: liveUnreadCount,
     },
-    { section: 'kemitraan_saya', label: bi('Kemitraan Saya', 'My Partnerships'), Icon: Handshake },
-    { section: 'help', label: bi('Bantuan', 'Help Center'), Icon: HelpCircle },
-    { section: 'security', label: bi('Pengaturan Keamanan', 'Security'), Icon: KeyRound },
+    { section: 'help', label: bi('Pusat Bantuan', 'Help Center'), Icon: HelpCircle },
+    { section: 'security', label: bi('Pengaturan Akun', 'Account Settings'), Icon: KeyRound },
   ];
 
   return (
@@ -238,20 +241,27 @@ export function CustomerMemberWorkspace({
       {/* Mobile-First Sticky App Bar matching Affiliate Virtual Office (desktop uses single global Header) */}
       <div className="sticky top-0 z-30 border-b border-[#E7EBE8] bg-[#F8FAF8]/95 backdrop-blur-md lg:hidden">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => navigateTab('beranda')}
-              className="inline-flex items-center gap-2.5 shrink-0 rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-2 shrink-0 rounded-lg cursor-pointer"
               aria-label={bi('Beranda Member DGOINKS', 'DGOINKS Member Home')}
             >
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-[11px] bg-[#174B3D] font-display text-base font-bold text-[#FFFFFF]">
-                D
+              <span className="inline-flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] p-0.5">
+                <img
+                  src={DGOINKS_LOGO_SRC}
+                  alt="DGOINKS"
+                  className="h-full w-full object-contain"
+                />
               </span>
-              <span className="font-display text-lg font-bold tracking-tight text-[#174B3D]">
+              <span className="font-display text-base font-bold tracking-tight text-[#174B3D]">
                 DGOINKS
               </span>
             </button>
+            <span className="inline-flex md:hidden rounded-[6px] bg-[#EAF6E5] px-2 py-0.5 font-mono text-[11px] font-bold text-[#174B3D] shrink-0">
+              {user.memberId}
+            </span>
             <span className="hidden md:inline-block text-xs font-medium text-[#68716B] truncate">
               · {bi('Halo,', 'Hello,')} <strong className="text-[#171A18]">{user.fullName}</strong> (
               <span className="font-mono font-semibold text-[#174B3D]">{user.memberId}</span>)
@@ -310,9 +320,17 @@ export function CustomerMemberWorkspace({
               type="button"
               onClick={() => navigateTab('akun', 'menu')}
               aria-label={bi('Akun & Profil', 'Account & Profile')}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#174B3D] font-display text-xs font-bold text-[#FFFFFF] cursor-pointer"
+              className="inline-flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-[#174B3D] font-display text-xs font-bold text-[#FFFFFF] cursor-pointer"
             >
-              {initials || 'DG'}
+              {user.profilePhotoUrl ? (
+                <img
+                  src={user.profilePhotoUrl}
+                  alt={user.fullName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                initials || 'DG'
+              )}
             </button>
           </div>
         </div>
@@ -421,7 +439,7 @@ export function CustomerMemberWorkspace({
                   className="flex w-full min-h-[38px] items-center gap-2.5 rounded-[11px] px-3 py-2 text-xs font-semibold text-[#9F303F] hover:bg-[#FCEEEF] cursor-pointer"
                 >
                   <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{bi('Keluar Akun', 'Sign Out')}</span>
+                  <span>{bi('Keluar', 'Sign Out')}</span>
                 </button>
               </div>
             </div>

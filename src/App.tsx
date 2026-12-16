@@ -6,6 +6,7 @@ import { Header } from './components/layout/Header';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { PWAStatusAndUpdateBanners } from './components/pwa/PWAControls';
 import { AboutPage } from './pages/AboutPage';
+import { AccessDeniedPage } from './pages/AccessDeniedPage';
 import { AuthPage } from './pages/AuthPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { ContactPage } from './pages/ContactPage';
@@ -14,6 +15,7 @@ import { HomePage } from './pages/HomePage';
 import { IngredientsPage } from './pages/IngredientsPage';
 import { LocationsPage } from './pages/LocationsPage';
 import { MemberVerifyPage } from './pages/MemberVerifyPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { PortalPage } from './pages/PortalPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
@@ -35,6 +37,12 @@ import {
 } from './shared/i18n';
 import type { DatabaseConnectionSnapshot } from './shared/dbDiagnostics';
 import { resolveEffectiveUnitPrice } from './shared/operations';
+import { resolvePostAuthAppRoute } from './shared/pwa';
+import {
+  parseAppRouteLocation,
+  shouldRedirectAuthenticatedFromAuthRoute,
+  type ParsedAppRouteState,
+} from './shared/routing';
 import { LanguageContext } from './utils/languageContext';
 import {
   ensurePwaServiceWorkerRegistered,
@@ -63,24 +71,6 @@ const INITIAL_DB_SNAPSHOT: DatabaseConnectionSnapshot = {
   recentErrorCount: 0,
 };
 
-const VALID_ROUTES = new Set<AppRoute>([
-  'home',
-  'about',
-  'products',
-  'ingredients',
-  'locations',
-  'partnership',
-  'contact',
-  'faq',
-  'login',
-  'register',
-  'portal',
-  'admin',
-  'checkout',
-  'track',
-  'verify',
-]);
-
 const CART_STORAGE_KEY = 'dgoinks_cart_v1';
 
 function loadStoredCart(): CartItem[] {
@@ -104,55 +94,15 @@ function loadStoredLanguage(): LanguageCode {
   }
 }
 
-function readRouteState(): {
-  route: AppRoute;
-  verifyToken: string;
-  productQuery: string;
-} {
+function readRouteState(): ParsedAppRouteState {
   if (typeof window === 'undefined') {
-    return { route: 'home', verifyToken: '', productQuery: '' };
+    return { route: 'home', verifyToken: '', productQuery: '', resetToken: '' };
   }
-  const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-  const rawHash = window.location.hash.replace(/^#/, '');
-  const qIdx = rawHash.indexOf('?');
-  const hashPathRaw = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash;
-  const hashSearch = qIdx >= 0 ? rawHash.slice(qIdx + 1) : '';
-  const hashParams = hashSearch ? new URLSearchParams(hashSearch) : null;
-  const searchParams = window.location.search ? new URLSearchParams(window.location.search) : null;
-  let productQuery = (hashParams?.get('product') || searchParams?.get('product') || '').trim();
-  const hashPath = hashPathRaw.replace(/^\/+/, '');
-
-  if (pathname.startsWith('/product/') && pathname.length > '/product/'.length) {
-    const slugFromPath = decodeURIComponent(pathname.slice('/product/'.length)).trim();
-    if (slugFromPath && (!hashPath || hashPath === 'products')) {
-      return {
-        route: 'products',
-        verifyToken: '',
-        productQuery: slugFromPath,
-      };
-    }
-    if (slugFromPath && !productQuery) {
-      productQuery = slugFromPath;
-    }
-  }
-
-  if (hashPath.startsWith('verify/')) {
-    return {
-      route: 'verify',
-      verifyToken: decodeURIComponent(hashPath.slice('verify/'.length)),
-      productQuery: '',
-    };
-  }
-
-  if (hashPath && VALID_ROUTES.has(hashPath as AppRoute)) {
-    return {
-      route: hashPath as AppRoute,
-      verifyToken: '',
-      productQuery,
-    };
-  }
-
-  return { route: 'home', verifyToken: '', productQuery };
+  return parseAppRouteLocation({
+    pathname: window.location.pathname,
+    search: window.location.search,
+    hash: window.location.hash,
+  });
 }
 
 export default function App() {
@@ -160,6 +110,7 @@ export default function App() {
   const [activeRoute, setActiveRoute] = useState<AppRoute>(initialRouteState.route);
   const [verifyToken, setVerifyToken] = useState<string>(initialRouteState.verifyToken);
   const [pendingProductQuery, setPendingProductQuery] = useState<string>(initialRouteState.productQuery);
+  const [pendingResetToken, setPendingResetToken] = useState<string>(initialRouteState.resetToken);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -362,6 +313,9 @@ export default function App() {
     if (route !== 'verify') {
       setVerifyToken('');
     }
+    if (route !== 'login' && route !== 'forgot-password') {
+      setPendingResetToken('');
+    }
     if (typeof window !== 'undefined') {
       if (window.location.pathname !== '/') {
         window.history.replaceState(null, '', `/${window.location.search}`);
@@ -473,6 +427,7 @@ export default function App() {
       setActiveRoute(parsed.route);
       setVerifyToken(parsed.verifyToken);
       setPendingProductQuery(parsed.productQuery);
+      setPendingResetToken(parsed.resetToken);
       setMobileMenuOpen(false);
       captureAffiliateRef();
     };
@@ -496,8 +451,21 @@ export default function App() {
     if (activeRoute === 'partnership' && authUser) {
       setPortalInitialTab('kemitraan_saya');
       navigateTo('portal');
+      return;
     }
-  }, [activeRoute, authUser, navigateTo]);
+    if (shouldRedirectAuthenticatedFromAuthRoute(activeRoute, authUser) && authUser) {
+      const target = resolvePostAuthAppRoute({
+        user: authUser,
+        postAuthRedirect,
+      });
+      if (target === 'partnership') {
+        setPortalInitialTab('kemitraan_saya');
+        navigateTo('portal');
+      } else {
+        navigateTo(target);
+      }
+    }
+  }, [activeRoute, authUser, postAuthRedirect, navigateTo]);
 
   const loadPlatformData = useCallback(async () => {
     setCatalogLoading(true);
@@ -1088,9 +1056,10 @@ export default function App() {
 
         {activeRoute === 'faq' ? <FaqPage dbFaqs={dbFaqs} onNavigate={navigateTo} /> : null}
 
-        {activeRoute === 'login' || activeRoute === 'register' ? (
+        {activeRoute === 'login' || activeRoute === 'register' || activeRoute === 'forgot-password' ? (
           <AuthPage
             mode={activeRoute}
+            initialResetToken={pendingResetToken}
             hasAdminAccount={hasAdminAccount}
             dbConfigured={catalogLoading ? true : dbConfigured}
             dbDiagnostics={dbDiagnostics}
@@ -1173,6 +1142,14 @@ export default function App() {
 
         {activeRoute === 'track' ? (
           <TrackOrderPage authUser={authUser} onNavigate={navigateTo} />
+        ) : null}
+
+        {activeRoute === 'forbidden' ? (
+          <AccessDeniedPage authUser={authUser} onNavigate={navigateTo} />
+        ) : null}
+
+        {activeRoute === 'not-found' ? (
+          <NotFoundPage authUser={authUser} onNavigate={navigateTo} />
         ) : null}
       </main>
 

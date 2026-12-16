@@ -3,7 +3,8 @@ import { argon2id as wasmArgon2id, argon2Verify as wasmArgon2Verify } from 'hash
 import type { PartnershipTierCode, RoleCode } from '../shared/ecosystem';
 
 export const SESSION_COOKIE_NAME = 'dgoinks_session';
-export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days (rememberMe enabled)
+export const SESSION_SHORT_TTL_SECONDS = 60 * 60 * 12; // 12 hours (non-persistent session)
 export const PASSWORD_RESET_TTL_MINUTES = 30;
 
 const ARGON2_OPTIONS = {
@@ -177,7 +178,7 @@ export function extractBearerToken(authorizationHeader: string | undefined): str
 
 export function buildSessionCookie(
   token: string,
-  maxAgeSeconds = SESSION_TTL_SECONDS,
+  maxAgeSeconds: number | null = SESSION_TTL_SECONDS,
   secure = false
 ): string {
   const parts = [
@@ -185,8 +186,10 @@ export function buildSessionCookie(
     'Path=/',
     'HttpOnly',
     secure ? 'SameSite=None' : 'SameSite=Lax',
-    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
+  if (maxAgeSeconds !== null) {
+    parts.push(`Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
+  }
   if (secure) {
     parts.push('Secure');
     parts.push('Partitioned');
@@ -267,5 +270,11 @@ export function isEmailDeliveryConfigured(): boolean {
   return Boolean(
     (process.env.SMTP_HOST?.trim() && process.env.SMTP_FROM?.trim()) ||
       process.env.RESEND_API_KEY?.trim()
+  );
+}
+
+export function isWhatsAppDeliveryConfigured(): boolean {
+  return Boolean(
+    process.env.WHATSAPP_API_URL?.trim() && process.env.WHATSAPP_API_TOKEN?.trim()
   );
 }

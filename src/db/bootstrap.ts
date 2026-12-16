@@ -164,7 +164,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:affiliate_master_rebuild_v2`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt2_account_verifications_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -224,7 +224,8 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('pricing_bundle_items') &&
         quickSet.has('pricing_change_proposals') &&
         quickSet.has('pricing_change_logs') &&
-        quickSet.has('web_push_subscriptions')
+        quickSet.has('web_push_subscriptions') &&
+        quickSet.has('account_verifications')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -304,6 +305,7 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `hub_training_events`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `hub_training_registrations`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `user_profiles`/i.test(s)) return 6;
+        if (/^CREATE TABLE IF NOT EXISTS `account_verifications`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `organizations`/i.test(s)) return 6;
         if (/^CREATE TABLE IF NOT EXISTS `organization_members`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `partner_tier_memberships`/i.test(s)) return 7;

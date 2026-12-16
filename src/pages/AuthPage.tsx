@@ -23,7 +23,8 @@ import { useLocalizedCopy } from '../utils/languageContext';
 import { setClientSessionToken } from '../utils/sessionClient';
 
 interface AuthPageProps {
-  mode: 'login' | 'register';
+  mode: 'login' | 'register' | 'forgot-password';
+  initialResetToken?: string;
   hasAdminAccount: boolean;
   dbConfigured: boolean;
   dbDiagnostics?: DatabaseConnectionSnapshot;
@@ -35,6 +36,7 @@ interface AuthPageProps {
 
 export function AuthPage({
   mode,
+  initialResetToken = '',
   hasAdminAccount,
   dbConfigured,
   dbDiagnostics,
@@ -44,7 +46,8 @@ export function AuthPage({
   onAuthenticated,
 }: AuthPageProps) {
   const { language, bi } = useLocalizedCopy();
-  const [authTab, setAuthTab] = useState<'login' | 'register' | 'bootstrap'>(mode);
+  const normalizedMode: 'login' | 'register' = mode === 'forgot-password' ? 'login' : mode;
+  const [authTab, setAuthTab] = useState<'login' | 'register' | 'bootstrap'>(normalizedMode);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -54,11 +57,15 @@ export function AuthPage({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [acceptTerms, setAcceptTerms] = useState(false);
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
 
-  const [showRecovery, setShowRecovery] = useState(false);
+  const [showRecovery, setShowRecovery] = useState(
+    mode === 'forgot-password' || Boolean(initialResetToken)
+  );
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
-  const [resetToken, setResetToken] = useState('');
+  const [resetToken, setResetToken] = useState(initialResetToken);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [recoverySubmitting, setRecoverySubmitting] = useState(false);
@@ -72,12 +79,22 @@ export function AuthPage({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    setAuthTab(mode);
+    setAuthTab(mode === 'forgot-password' ? 'login' : mode);
+    if (mode === 'forgot-password') {
+      setShowRecovery(true);
+    } else if (mode === 'register') {
+      setShowRecovery(false);
+    } else if (initialResetToken) {
+      setShowRecovery(true);
+    }
+    if (initialResetToken) {
+      setResetToken(initialResetToken);
+    }
     setFieldErrors({});
     setAuthError(null);
-  }, [mode]);
+  }, [mode, initialResetToken]);
 
-  const effectiveTab = authTab === 'bootstrap' && hasAdminAccount ? mode : authTab;
+  const effectiveTab = authTab === 'bootstrap' && hasAdminAccount ? normalizedMode : authTab;
   const isRegister = effectiveTab === 'register';
   const isBootstrap = effectiveTab === 'bootstrap';
 
@@ -104,6 +121,7 @@ export function AuthPage({
         password,
         confirmPassword,
         acceptTerms,
+        acceptPrivacy,
         referralMemberId: isRegister ? referralMemberId : undefined,
         preferredCity,
       });
@@ -139,12 +157,14 @@ export function AuthPage({
               password,
               confirmPassword,
               acceptTerms,
+              acceptPrivacy,
               referralMemberId: isRegister ? referralMemberId : '',
               preferredCity,
             }
           : {
               identifier: loginIdentifier,
               password,
+              rememberMe,
             };
 
       const res = await fetch(endpoint, {
@@ -334,8 +354,8 @@ export function AuthPage({
                         'Generates an automatic Member ID (ID00001+) and official DGOINKS Customer / Member account. Partner privileges require separate review.'
                       )
                     : bi(
-                        'Masuk menggunakan Alamat Email atau Member ID resmi Anda (contoh: ID00001).',
-                        'Sign in using your Email Address or official Member ID (e.g. ID00001).'
+                        'Masuk menggunakan Email, nomor WhatsApp terverifikasi, atau ID Member resmi Anda (contoh: ID00001).',
+                        'Sign in using your Email, verified WhatsApp number, or official Member ID (e.g. ID00001).'
                       )}
               </p>
 
@@ -398,7 +418,12 @@ export function AuthPage({
                     </h2>
                     <button
                       type="button"
-                      onClick={() => setShowRecovery(false)}
+                      onClick={() => {
+                        setShowRecovery(false);
+                        if (mode === 'forgot-password') {
+                          onNavigate('login');
+                        }
+                      }}
                       className="text-xs font-semibold text-[#28643B] hover:underline cursor-pointer shrink-0"
                     >
                       {bi('Kembali Masuk', 'Back to Sign In')}
@@ -565,19 +590,19 @@ export function AuthPage({
                         </div>
                       ) : null}
 
-                      <div className="space-y-1">
+                      <div className="space-y-2.5 rounded-[12px] border border-[#DCE8D0] bg-[#F8FAF8] p-3">
                         <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
                           <input
                             id="auth-accept-terms"
                             type="checkbox"
                             checked={acceptTerms}
                             onChange={(e) => setAcceptTerms(e.target.checked)}
-                            className="mt-0.5 h-4 w-4 accent-[#28643B]"
+                            className="mt-0.5 h-4 w-4 accent-[#174B3D]"
                           />
                           <span>
                             {bi('Saya menyetujui ', 'I agree to the ')}
-                            <span className="font-semibold text-[#17211B]">
-                              {bi('Syarat, Ketentuan & Kebijakan Privasi DGOINKS', 'DGOINKS Terms & Privacy Policy')}
+                            <span className="font-semibold text-[#171A18]">
+                              {bi('Syarat & Ketentuan DGOINKS', 'DGOINKS Terms & Conditions')}
                             </span>{' '}
                             (PT AINK JAYA SEJAHTERA).
                           </span>
@@ -585,15 +610,42 @@ export function AuthPage({
                         {fieldErrors.acceptTerms ? (
                           <p className="text-xs text-[#9F303F]">{fieldErrors.acceptTerms}</p>
                         ) : null}
+
+                        <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[#5A695E] cursor-pointer">
+                          <input
+                            id="auth-accept-privacy"
+                            type="checkbox"
+                            checked={acceptPrivacy}
+                            onChange={(e) => setAcceptPrivacy(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 accent-[#174B3D]"
+                          />
+                          <span>
+                            {bi('Saya menyetujui ', 'I agree to the ')}
+                            <span className="font-semibold text-[#171A18]">
+                              {bi('Kebijakan Privasi DGOINKS', 'DGOINKS Privacy Policy')}
+                            </span>{' '}
+                            {bi('terkait pengelolaan data anggota.', 'for member data processing.')}
+                          </span>
+                        </label>
+                        {fieldErrors.acceptPrivacy ? (
+                          <p className="text-xs text-[#9F303F]">{fieldErrors.acceptPrivacy}</p>
+                        ) : null}
                       </div>
+
+                      <p className="rounded-[12px] border border-[#DCE8D0] bg-[#EAF6E5]/65 px-3 py-2 text-[11px] leading-relaxed text-[#174B3D]">
+                        {bi(
+                          'Catatan verifikasi: Status verifikasi email dan WhatsApp tetap tercatat Belum Terverifikasi sampai integrasi layanan kirim email / OTP WhatsApp aktif.',
+                          'Verification note: Email & WhatsApp verification remains Unverified until outbound email / WhatsApp OTP delivery is configured.'
+                        )}
+                      </p>
                     </>
                   ) : (
                     <>
                       <TextField
                         id="auth-identifier"
                         type="text"
-                        label={bi('Alamat Email atau Member ID', 'Email Address or Member ID')}
-                        placeholder={bi('nama@domain.com atau ID00001', 'name@domain.com or ID00001')}
+                        label={bi('Email, WhatsApp Terverifikasi, atau ID Member', 'Email, Verified WhatsApp, or Member ID')}
+                        placeholder={bi('nama@domain.com, 0812..., atau ID00001', 'name@domain.com, 0812..., or ID00001')}
                         value={loginIdentifier}
                         error={fieldErrors.identifier}
                         onChange={(e) => setLoginIdentifier(e.target.value)}
@@ -609,7 +661,17 @@ export function AuthPage({
                         onChange={(e) => setPassword(e.target.value)}
                       />
 
-                      <div className="flex justify-end">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 text-xs text-[#5A695E] cursor-pointer">
+                          <input
+                            id="auth-remember-me"
+                            type="checkbox"
+                            checked={rememberMe}
+                            onChange={(e) => setRememberMe(e.target.checked)}
+                            className="h-4 w-4 accent-[#174B3D]"
+                          />
+                          <span>{bi('Ingat sesi di perangkat ini', 'Keep session on this device')}</span>
+                        </label>
                         <button
                           type="button"
                           onClick={() => {
@@ -617,8 +679,9 @@ export function AuthPage({
                               loginIdentifier.includes('@') ? loginIdentifier : ''
                             );
                             setShowRecovery(true);
+                            onNavigate('forgot-password');
                           }}
-                          className="text-xs font-semibold text-[#28643B] hover:underline cursor-pointer"
+                          className="text-xs font-semibold text-[#174B3D] hover:underline cursor-pointer"
                         >
                           {bi('Lupa Kata Sandi?', 'Forgot Password?')}
                         </button>

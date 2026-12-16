@@ -1427,3 +1427,193 @@ export function computeAffiliatePerformanceSnapshot(params: {
   };
 }
 
+export type MemberRoleStatusCode =
+  | 'belum_mengajukan'
+  | 'pengajuan_diproses'
+  | 'perlu_perbaikan'
+  | 'disetujui'
+  | 'menunggu_pembayaran'
+  | 'aktif'
+  | 'ditolak'
+  | 'dinonaktifkan';
+
+export interface MemberRoleStatusItem {
+  roleCode: 'customer_member' | 'reseller' | 'dgoinks_hub' | 'supplier';
+  titleId: string;
+  titleEn: string;
+  statusCode: MemberRoleStatusCode;
+  statusLabelId: string;
+  statusLabelEn: string;
+  canAccessWorkspace: boolean;
+  canApplyOrEdit: boolean;
+  reason?: string | null;
+}
+
+const MEMBER_ROLE_STATUS_LABELS: Record<
+  MemberRoleStatusCode,
+  { id: string; en: string }
+> = {
+  belum_mengajukan: { id: 'Belum mengajukan', en: 'Not applied yet' },
+  pengajuan_diproses: { id: 'Pengajuan diproses', en: 'Application in progress' },
+  perlu_perbaikan: { id: 'Perlu perbaikan', en: 'Revision required' },
+  disetujui: { id: 'Disetujui', en: 'Approved' },
+  menunggu_pembayaran: { id: 'Menunggu pembayaran', en: 'Awaiting payment' },
+  aktif: { id: 'Aktif', en: 'Active' },
+  ditolak: { id: 'Ditolak', en: 'Rejected' },
+  dinonaktifkan: { id: 'Dinonaktifkan', en: 'Deactivated' },
+};
+
+function mapUnifiedToMemberRoleStatus(
+  unifiedStatus: string | null | undefined,
+  activationStatus?: string | null
+): MemberRoleStatusCode {
+  if (activationStatus === 'SUSPENDED' || activationStatus === 'REVOKED') {
+    return 'dinonaktifkan';
+  }
+  if (activationStatus === 'ACTIVE' || unifiedStatus === 'ACTIVE') {
+    return 'aktif';
+  }
+  switch (unifiedStatus) {
+    case 'DRAFT':
+    case 'SUBMITTED':
+    case 'UNDER_REVIEW':
+    case 'PAYMENT_VERIFIED':
+      return 'pengajuan_diproses';
+    case 'REVISION_REQUIRED':
+      return 'perlu_perbaikan';
+    case 'APPROVED':
+      return 'disetujui';
+    case 'APPROVED_PENDING_PAYMENT':
+    case 'PAYMENT_PENDING':
+      return 'menunggu_pembayaran';
+    case 'REJECTED':
+      return 'ditolak';
+    case 'SUSPENDED':
+    case 'REVOKED':
+      return 'dinonaktifkan';
+    default:
+      return 'belum_mengajukan';
+  }
+}
+
+export function resolveMemberRoleStatuses(params: {
+  accountStatus: string;
+  roleCode: string;
+  secondaryRoles?: string[];
+  activePartnerRoles?: string[];
+  partnerTierMemberships?: Array<{
+    partnerTier: string;
+    activationStatus: string;
+  }>;
+  applications?: Array<{
+    partnershipTier: string;
+    reviewStatus?: string | null;
+    applicationStatus?: string | null;
+    activationStatus?: string | null;
+    reviewNotes?: string | null;
+    statusReason?: string | null;
+    createdAt?: string | null;
+  }>;
+}): MemberRoleStatusItem[] {
+  const activeSet = new Set(params.activePartnerRoles ?? []);
+  const secondarySet = new Set(params.secondaryRoles ?? []);
+  const membershipByTier = new Map<string, { partnerTier: string; activationStatus: string }>();
+  for (const m of params.partnerTierMemberships ?? []) {
+    membershipByTier.set(m.partnerTier, m);
+  }
+
+  const latestAppByTier = new Map<
+    string,
+    NonNullable<typeof params.applications>[number]
+  >();
+  for (const app of params.applications ?? []) {
+    const existing = latestAppByTier.get(app.partnershipTier);
+    if (!existing) {
+      latestAppByTier.set(app.partnershipTier, app);
+    }
+  }
+
+  const customerStatus: MemberRoleStatusCode =
+    params.accountStatus === 'suspended'
+      ? 'dinonaktifkan'
+      : params.accountStatus === 'pending_verification'
+        ? 'pengajuan_diproses'
+        : 'aktif';
+
+  const tiers: Array<{
+    roleCode: 'reseller' | 'dgoinks_hub' | 'supplier';
+    titleId: string;
+    titleEn: string;
+  }> = [
+    { roleCode: 'reseller', titleId: 'Affiliate Reseller', titleEn: 'Affiliate Reseller' },
+    { roleCode: 'dgoinks_hub', titleId: 'Kemitraan DGOINKS HUB', titleEn: 'DGOINKS HUB Partner' },
+    { roleCode: 'supplier', titleId: 'Supplier / Mitra UMKM', titleEn: 'Supplier / MSME Partner' },
+  ];
+
+  const items: MemberRoleStatusItem[] = [
+    {
+      roleCode: 'customer_member',
+      titleId: 'Customer Member',
+      titleEn: 'Customer Member',
+      statusCode: customerStatus,
+      statusLabelId: MEMBER_ROLE_STATUS_LABELS[customerStatus].id,
+      statusLabelEn: MEMBER_ROLE_STATUS_LABELS[customerStatus].en,
+      canAccessWorkspace: customerStatus === 'aktif',
+      canApplyOrEdit: false,
+      reason: null,
+    },
+  ];
+
+  for (const t of tiers) {
+    const mem = membershipByTier.get(t.roleCode);
+    const app = latestAppByTier.get(t.roleCode);
+    let statusCode: MemberRoleStatusCode = 'belum_mengajukan';
+
+    if (mem) {
+      if (mem.activationStatus === 'SUSPENDED' || mem.activationStatus === 'REVOKED') {
+        statusCode = 'dinonaktifkan';
+      } else if (mem.activationStatus === 'ACTIVE') {
+        statusCode = 'aktif';
+      }
+    }
+
+    if (statusCode === 'belum_mengajukan' && app) {
+      const unifiedAppStatus =
+        app.applicationStatus || normalizeLegacyReviewToUnified(app.reviewStatus ?? '');
+      statusCode = mapUnifiedToMemberRoleStatus(
+        unifiedAppStatus,
+        app.activationStatus
+      );
+    }
+
+    if (
+      statusCode === 'belum_mengajukan' &&
+      (activeSet.has(t.roleCode) ||
+        params.roleCode === t.roleCode ||
+        secondarySet.has(t.roleCode))
+    ) {
+      statusCode = 'aktif';
+    }
+
+    items.push({
+      roleCode: t.roleCode,
+      titleId: t.titleId,
+      titleEn: t.titleEn,
+      statusCode,
+      statusLabelId: MEMBER_ROLE_STATUS_LABELS[statusCode].id,
+      statusLabelEn: MEMBER_ROLE_STATUS_LABELS[statusCode].en,
+      canAccessWorkspace: statusCode === 'aktif',
+      canApplyOrEdit:
+        statusCode === 'belum_mengajukan' ||
+        statusCode === 'perlu_perbaikan' ||
+        statusCode === 'ditolak' ||
+        statusCode === 'pengajuan_diproses' ||
+        statusCode === 'menunggu_pembayaran',
+      reason: app?.statusReason ?? app?.reviewNotes ?? null,
+    });
+  }
+
+  return items;
+}
+
+

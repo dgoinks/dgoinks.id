@@ -48,7 +48,9 @@ export const users = sqliteTable(
       .references(() => roles.id),
     referredByMemberId: text('referred_by_member_id'),
     emailVerified: integer('email_verified', { mode: 'boolean' }).notNull().default(false),
+    phoneVerified: integer('phone_verified', { mode: 'boolean' }).notNull().default(false),
     acceptedTermsAt: text('accepted_terms_at'),
+    acceptedPrivacyAt: text('accepted_privacy_at'),
     profilePhotoUrl: text('profile_photo_url'),
     accountStatus: text('account_status').notNull().default('pending_verification'),
     lastLoginAt: text('last_login_at'),
@@ -2761,8 +2763,11 @@ export const userProfiles = sqliteTable('user_profiles', {
     .unique()
     .references(() => users.id, { onDelete: 'cascade' }),
   nationalIdNumber: text('national_id_number'),
+  streetAddress: text('street_address'),
+  district: text('district'),
   city: text('city'),
   province: text('province'),
+  postalCode: text('postal_code'),
   bio: text('bio'),
   avatarUrl: text('avatar_url'),
   preferredLanguage: text('preferred_language').notNull().default('id'),
@@ -3431,6 +3436,33 @@ export const webPushSubscriptions = sqliteTable(
   },
   (table) => [
     index('web_push_subs_user_active_idx').on(table.userId, table.isActive),
+  ]
+);
+
+// ---------------------------------------------------------------------------
+// Account Verifications (Email / WhatsApp honest verification tracking)
+// ---------------------------------------------------------------------------
+
+export const accountVerifications = sqliteTable(
+  'account_verifications',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channel: text('channel').notNull(), // 'email' | 'whatsapp'
+    targetValue: text('target_value').notNull(),
+    tokenDigest: text('token_digest'),
+    status: text('status').notNull().default('pending_provider_configuration'), // 'pending_provider_configuration' | 'queued' | 'verified' | 'expired' | 'revoked'
+    providerConfigured: integer('provider_configured', { mode: 'boolean' }).notNull().default(false),
+    expiresAt: text('expires_at'),
+    verifiedAt: text('verified_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('account_verifs_user_channel_idx').on(table.userId, table.channel, table.status),
   ]
 );
 

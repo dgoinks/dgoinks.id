@@ -1,39 +1,30 @@
-const SESSION_STORAGE_KEY = 'dgoinks_iframe_session_v1';
+const LEGACY_SESSION_STORAGE_KEY = 'dgoinks_iframe_session_v1';
 
 let inMemorySessionToken: string | null = null;
 
-export function getClientSessionToken(): string | null {
-  if (inMemorySessionToken) return inMemorySessionToken;
-  if (typeof window === 'undefined') return null;
+function purgeLegacyStorageTokens(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (stored && stored.trim()) {
-      inMemorySessionToken = stored.trim();
-      return inMemorySessionToken;
-    }
+    window.sessionStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
   } catch {
     // Ignore storage access errors in restricted iframes
   }
-  return null;
+}
+
+export function getClientSessionToken(): string | null {
+  return inMemorySessionToken;
 }
 
 export function setClientSessionToken(token: string | null | undefined): void {
   const normalized = typeof token === 'string' && token.trim() ? token.trim() : null;
   inMemorySessionToken = normalized;
-  if (typeof window === 'undefined') return;
-  try {
-    if (normalized) {
-      window.sessionStorage.setItem(SESSION_STORAGE_KEY, normalized);
-    } else {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors in restricted iframes
-  }
+  purgeLegacyStorageTokens();
 }
 
 export function clearClientSessionToken(): void {
-  setClientSessionToken(null);
+  inMemorySessionToken = null;
+  purgeLegacyStorageTokens();
 }
 
 function getRequestPath(input: RequestInfo | URL): string | null {
@@ -70,14 +61,15 @@ function isProtectedApiPath(urlPath: string): boolean {
     urlPath.startsWith('/api/notifications') ||
     urlPath.startsWith('/api/communication-preferences') ||
     urlPath.startsWith('/api/media') ||
-    urlPath.startsWith('/api/reseller')
+    urlPath.startsWith('/api/reseller') ||
+    urlPath.startsWith('/api/hub')
   );
 }
 
 /**
- * Explicit same-origin API fetch wrapper that avoids mutating Window.fetch (read-only getter
- * in sandboxed iframes) while attaching an ephemeral tab-scoped Bearer token fallback backed
- * by Turso sessions when third-party cookies are restricted.
+ * Explicit same-origin API fetch wrapper that relies primarily on HttpOnly cookies
+ * managed by the server and attaches an in-memory-only Bearer fallback during the active SPA runtime
+ * without persisting sensitive tokens into localStorage or sessionStorage.
  */
 export async function apiFetch(
   input: RequestInfo | URL,

@@ -68,7 +68,9 @@ export function AdminUsersCustomersView({
   const [detailData, setDetailData] = useState<any>(null);
   const [editRole, setEditRole] = useState('');
   const [editStatus, setEditStatus] = useState('');
+  const [changeReason, setChangeReason] = useState('');
   const [saving, setSaving] = useState(false);
+  const [revokingSessions, setRevokingSessions] = useState(false);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -122,6 +124,7 @@ export function AdminUsersCustomersView({
         if (u) {
           setEditRole(u.roleCode ?? 'customer_member');
           setEditStatus(u.accountStatus ?? 'active');
+          setChangeReason('');
         }
       }
     } finally {
@@ -131,6 +134,17 @@ export function AdminUsersCustomersView({
 
   const handleSaveUserUpdate = async () => {
     if (!selectedId) return;
+    const currentStatus = detailData?.user?.accountStatus ?? 'active';
+    if (editStatus !== currentStatus && changeReason.trim().length < 5) {
+      setFeedback({
+        type: 'error',
+        message: bi(
+          'Alasan perubahan wajib diisi minimal 5 karakter saat mengubah status akun.',
+          'Please provide a reason (at least 5 characters) when changing account status.'
+        ),
+      });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
@@ -141,6 +155,7 @@ export function AdminUsersCustomersView({
         body: JSON.stringify({
           roleCode: editRole,
           accountStatus: editStatus,
+          reason: changeReason.trim() || undefined,
         }),
       });
       const json = await res.json();
@@ -153,11 +168,47 @@ export function AdminUsersCustomersView({
             : bi('Gagal memperbarui data pengguna.', 'Failed to update user.')),
       });
       if (res.ok) {
+        setChangeReason('');
         await loadList();
         await openDetail(selectedId);
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRevokeSessions = async () => {
+    if (!selectedId) return;
+    setRevokingSessions(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/enterprise/users/${encodeURIComponent(selectedId)}/revoke-sessions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            reason:
+              changeReason.trim() ||
+              'Pemutusan sesi perangkat aktif oleh administrator keamanan.',
+          }),
+        }
+      );
+      const json = await res.json();
+      setFeedback({
+        type: res.ok ? 'success' : 'error',
+        message:
+          json.message ??
+          (res.ok
+            ? bi('Sesi aktif pengguna telah diputus.', 'Active sessions revoked.')
+            : bi('Gagal memutus sesi aktif.', 'Failed to revoke sessions.')),
+      });
+      if (res.ok) {
+        await openDetail(selectedId);
+      }
+    } finally {
+      setRevokingSessions(false);
     }
   };
 
@@ -445,12 +496,23 @@ export function AdminUsersCustomersView({
                 {(() => {
                   const u = detailData.user ?? detailData.customer;
                   const ordersList = detailData.recentOrders ?? detailData.orderHistory ?? [];
+                  const secSummary = detailData.securitySummary ?? null;
+                  const auditList = detailData.recentAuditLogs ?? [];
+                  const activeRolesList: string[] = Array.from(
+                    new Set([u.roleCode, ...(Array.isArray(u.secondaryRoles) ? u.secondaryRoles : [])].filter(Boolean))
+                  );
                   return (
                     <>
-                      <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 space-y-1.5 text-sm">
-                        <p className="font-mono text-xs font-bold text-[#28643B]">
-                          {u.memberId ?? bi('TANPA ID MEMBER', 'NO MEMBER ID')}
-                        </p>
+                      <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] p-4 space-y-2 text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-mono text-xs font-bold text-[#28643B]">
+                            {u.memberId ?? bi('TANPA ID MEMBER', 'NO MEMBER ID')}
+                          </p>
+                          <StatusBadge
+                            tone={u.accountStatus === 'active' ? 'success' : u.accountStatus === 'suspended' ? 'error' : 'warning'}
+                            label={formatAccountStatusLabel(u.accountStatus, language)}
+                          />
+                        </div>
                         <p className="font-display text-lg font-bold text-[#17211B]">
                           {u.fullName}
                         </p>
@@ -462,7 +524,65 @@ export function AdminUsersCustomersView({
                           {bi('Pereferensi:', 'Referrer:')}{' '}
                           {u.referredByMemberId ?? bi('Tidak ada', 'None')}
                         </p>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {activeRolesList.map((rc) => (
+                            <span
+                              key={rc}
+                              className="rounded-[6px] border border-[#B9DBA0] bg-[#EAF6E5] px-2 py-0.5 text-[11px] font-semibold text-[#174B3D]"
+                            >
+                              {formatRoleLabel(rc, rc, language)}
+                            </span>
+                          ))}
+                        </div>
                       </div>
+
+                      {secSummary ? (
+                        <div className="rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] p-4 space-y-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-bold uppercase tracking-wide text-[#5A695E]">
+                              {bi('Ringkasan Keamanan Akun', 'Account Security Summary')}
+                            </p>
+                            {canUpdateUsers ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={revokingSessions}
+                                onClick={handleRevokeSessions}
+                              >
+                                {revokingSessions
+                                  ? bi('Memutus...', 'Revoking...')
+                                  : bi('Putus Semua Sesi Aktif', 'Revoke Active Sessions')}
+                              </Button>
+                            ) : null}
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="rounded-[8px] bg-[#FAFFF4] p-2.5">
+                              <p className="text-[#5A695E]">{bi('Sesi Aktif', 'Active Sessions')}</p>
+                              <p className="mt-0.5 font-mono text-sm font-bold text-[#17211B]">
+                                {secSummary.activeSessionsCount}
+                              </p>
+                            </div>
+                            <div className="rounded-[8px] bg-[#FAFFF4] p-2.5">
+                              <p className="text-[#5A695E]">{bi('Login Gagal Terbaru', 'Recent Failed Logins')}</p>
+                              <p className="mt-0.5 font-mono text-sm font-bold text-[#17211B]">
+                                {secSummary.recentFailedLoginsCount}
+                              </p>
+                            </div>
+                            <div className="rounded-[8px] bg-[#FAFFF4] p-2.5">
+                              <p className="text-[#5A695E]">{bi('Verifikasi Email', 'Email Verified')}</p>
+                              <p className="mt-0.5 font-semibold text-[#17211B]">
+                                {secSummary.emailVerified ? bi('Terverifikasi', 'Verified') : bi('Belum Terverifikasi', 'Unverified')}
+                              </p>
+                            </div>
+                            <div className="rounded-[8px] bg-[#FAFFF4] p-2.5">
+                              <p className="text-[#5A695E]">{bi('Verifikasi WhatsApp', 'WA Verified')}</p>
+                              <p className="mt-0.5 font-semibold text-[#17211B]">
+                                {secSummary.phoneVerified ? bi('Terverifikasi', 'Verified') : bi('Belum Terverifikasi', 'Unverified')}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
 
                       {mode === 'users' && canUpdateUsers ? (
                         <div className="rounded-[12px] border border-[#B9DBA0] bg-[#DDF2C5]/50 p-4 space-y-4">
@@ -538,6 +658,29 @@ export function AdminUsersCustomersView({
                             </div>
                           </div>
 
+                          <div>
+                            <label
+                              htmlFor="admin-user-change-reason"
+                              className="block text-xs font-semibold text-[#17211B]"
+                            >
+                              {bi(
+                                'Alasan Perubahan (Wajib saat mengubah status / menonaktifkan peran)',
+                                'Change Reason (Required for status/role deactivation)'
+                              )}
+                            </label>
+                            <textarea
+                              id="admin-user-change-reason"
+                              rows={2}
+                              value={changeReason}
+                              onChange={(e) => setChangeReason(e.target.value)}
+                              placeholder={bi(
+                                'Tuliskan alasan audit secara jelas (min. 5 karakter)...',
+                                'State clear audit reason (min. 5 chars)...'
+                              )}
+                              className="mt-1 w-full rounded-[10px] border border-[#DCE8D0] bg-[#FFFFFF] px-3 py-2 text-xs text-[#17211B] focus:border-[#28643B] focus:outline-none"
+                            />
+                          </div>
+
                           <Button
                             variant="primary"
                             fullWidth
@@ -588,6 +731,33 @@ export function AdminUsersCustomersView({
                           </div>
                         )}
                       </div>
+
+                      {auditList.length > 0 ? (
+                        <div>
+                          <h4 className="text-xs font-bold uppercase tracking-wide text-[#5A695E]">
+                            {bi(`Riwayat Audit & Aktivitas (${auditList.length})`, `Audit & Activity Trail (${auditList.length})`)}
+                          </h4>
+                          <div className="mt-2 divide-y divide-[#DCE8D0] rounded-[12px] border border-[#DCE8D0]">
+                            {auditList.slice(0, 8).map((log: any) => (
+                              <div key={log.id} className="px-3 py-2 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono font-semibold text-[#17211B]">
+                                    {log.action}
+                                  </span>
+                                  <span className="text-[11px] text-[#5A695E]">
+                                    {log.createdAt?.slice(0, 16).replace('T', ' ')}
+                                  </span>
+                                </div>
+                                {log.detailsJson ? (
+                                  <p className="mt-0.5 text-[11px] text-[#5A695E] break-all">
+                                    {log.detailsJson}
+                                  </p>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
                     </>
                   );
                 })()}
