@@ -4,18 +4,22 @@ import {
   calculateProductHppFromBreakdown,
   evaluatePricingEligibility,
   simulateCentralPricing,
+  validatePhysicalProductKind,
   type CentralPricingPolicy,
+  type CostAllocationMethod,
   type HppCalculationResult,
   type HppCompletenessStatus,
+  type HppDetailStatus,
   type PricingEligibilityResult,
   type PricingSimulationResult,
   type ProcurementOrUmkmHppResult,
   type ProductSourceType,
+  type PromoBurdenBearer,
   type RoundingMode,
 } from './centralPricing';
 import { PRODUCT_STATUSES, validateSkuCode, type ProductStatus } from './operations';
 
-export type WizardStepNumber = 1 | 2 | 3 | 4 | 5 | 6;
+export type WizardStepNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export const PRODUCT_WIZARD_STEPS: Array<{
   step: WizardStepNumber;
@@ -27,37 +31,43 @@ export const PRODUCT_WIZARD_STEPS: Array<{
     step: 1,
     shortTitle: 'Identitas',
     title: 'Identitas Produk',
-    description: 'Nama produk, SKU unik, kategori, kemasan, dan status dasar.',
+    description: 'Nama produk, SKU unik, barcode, kategori, merek, satuan, ukuran, dan jenis produk fisik.',
   },
   {
     step: 2,
-    shortTitle: 'Foto & Info',
-    title: 'Foto dan Informasi',
-    description: 'Foto produk, komposisi alami, manfaat, dan instruksi penyimpanan.',
+    shortTitle: 'Foto & Deskripsi',
+    title: 'Foto & Deskripsi',
+    description: 'Foto utama, galeri, deskripsi, komposisi alami, manfaat, penggunaan, dan penyimpanan.',
   },
   {
     step: 3,
-    shortTitle: 'Biaya & HPP',
-    title: 'Biaya dan HPP',
-    description: 'Input biaya produksi per batch untuk menghitung HPP per unit secara otomatis.',
+    shortTitle: 'Sumber & Pemasok',
+    title: 'Sumber Produk & Pemasok',
+    description: 'Pilih sumber produksi sendiri, UMKM, pemasok, atau konsinyasi beserta data mitranya.',
   },
   {
     step: 4,
-    shortTitle: 'Harga',
-    title: 'Harga Jual dan Harga Pengadaan Hub',
-    description: 'Tetapkan harga retail, member, reseller, dan harga beli DGOINKS HUB.',
+    shortTitle: 'HPP & Modal',
+    title: 'HPP / Biaya Modal',
+    description: 'Input biaya modal per sumber; biaya belum diketahui ditandai Belum Terperinci tanpa rekayasa.',
   },
   {
     step: 5,
-    shortTitle: 'Persediaan',
-    title: 'Persediaan Awal',
-    description: 'Atur jumlah stok awal di gudang pusat dan ambang batas pengingat stok.',
+    shortTitle: 'Harga Jual & Hub',
+    title: 'Harga Jual & Harga Hub',
+    description: 'Tetapkan harga retail resmi, member, reseller, harga pengadaan Hub (80%/margin 20%), dan Affiliate 5%.',
   },
   {
     step: 6,
-    shortTitle: 'Terbitkan',
-    title: 'Pemeriksaan dan Penerbitan',
-    description: 'Tinjau seluruh kelengkapan produk sebelum disimpan atau diterbitkan.',
+    shortTitle: 'Persediaan Awal',
+    title: 'Persediaan Awal',
+    description: 'Atur stok awal layak jual, stok rusak/kedaluwarsa awal jika ada, dan ambang batas minimum.',
+  },
+  {
+    step: 7,
+    shortTitle: 'Simpan & Terbitkan',
+    title: 'Pemeriksaan & Simpan',
+    description: 'Tinjau seluruh kelengkapan data sebelum menyimpan sebagai draf, menyimpan, atau menerbitkan produk.',
   },
 ];
 
@@ -71,10 +81,14 @@ export interface ExistingProductIdentity {
 
 export interface ProductWizardFormState {
   editingProductId: string | null;
-  // Sumber Produk & Mitra Pemasok / UMKM
+  // Step 3: Sumber Produk, Mitra Pemasok / UMKM / Konsinyasi
   sourceType: ProductSourceType;
   supplierId: string;
   supplierOrUmkmName: string;
+  consignmentPartnerName: string;
+  consignmentCommissionBps: string;
+  consignmentSettlementDays: string;
+  consignmentPayoutAmount: string;
   purchaseUnitLabel: string;
   unitsPerPurchasePack: string;
   purchasePricePerUnit: string;
@@ -85,6 +99,7 @@ export interface ProductWizardFormState {
   repackagingCost: string;
   handlingCost: string;
   otherDirectCost: string;
+  costAllocationMethod: CostAllocationMethod;
   purchaseDate: string;
   proofUrl: string;
   agreementNotes: string;
@@ -96,6 +111,9 @@ export interface ProductWizardFormState {
   slug: string;
   barcode: string;
   categoryId: string;
+  brandId: string;
+  brandName: string;
+  productKind: string;
   unitLabel: string;
   weightVolumeLabel: string;
   status: ProductStatus;
@@ -105,7 +123,7 @@ export interface ProductWizardFormState {
   shelfLifeInfo: string;
   isFeatured: boolean;
 
-  // Step 2: Foto dan Informasi
+  // Step 2: Foto & Deskripsi
   imageUrl: string;
   galleryUrls: string[];
   naturalIngredients: string;
@@ -117,7 +135,7 @@ export interface ProductWizardFormState {
   originInfo: string;
   halalReference: string;
 
-  // Step 3: Biaya dan HPP (10-komponen produksi + non-HPP)
+  // Step 4: Biaya dan HPP (10-komponen produksi + non-HPP)
   hppMode: 'skip' | 'breakdown';
   rawMaterialMainCost: string;
   rawMaterialAuxCost: string;
@@ -136,7 +154,7 @@ export interface ProductWizardFormState {
   taxAndTransactionFeePerUnit: string;
   hppChangeReason: string;
 
-  // Step 4: Harga Jual & Harga Pengadaan Hub
+  // Step 5: Harga Jual & Harga Pengadaan Hub
   retailPrice: string;
   memberPrice: string;
   resellerPrice: string;
@@ -145,19 +163,30 @@ export interface ProductWizardFormState {
   affiliateEligible: boolean;
   commissionRateBps: string;
 
-  // Step 5: Persediaan Awal
+  // Step 6: Persediaan Awal
   warehouseId: string;
   initialStock: string;
+  initialDamagedStock: string;
+  initialExpiredStock: string;
   reorderThreshold: string;
   stockNote: string;
 }
 
-export function createEmptyProductWizardState(defaultCategoryId = '', defaultWarehouseId = 'wh-main-central'): ProductWizardFormState {
+export function createEmptyProductWizardState(
+  defaultCategoryId = '',
+  defaultWarehouseId = 'wh-main-central',
+  defaultBrandId = 'brand_dgoinks',
+  defaultBrandName = 'DGOINKS'
+): ProductWizardFormState {
   return {
     editingProductId: null,
     sourceType: 'SELF_PRODUCED',
     supplierId: '',
     supplierOrUmkmName: '',
+    consignmentPartnerName: '',
+    consignmentCommissionBps: '',
+    consignmentSettlementDays: '14',
+    consignmentPayoutAmount: '',
     purchaseUnitLabel: 'Botol',
     unitsPerPurchasePack: '1',
     purchasePricePerUnit: '',
@@ -167,6 +196,7 @@ export function createEmptyProductWizardState(defaultCategoryId = '', defaultWar
     repackagingCost: '',
     handlingCost: '',
     otherDirectCost: '',
+    costAllocationMethod: 'equal_unit',
     purchaseDate: '',
     proofUrl: '',
     agreementNotes: '',
@@ -177,6 +207,9 @@ export function createEmptyProductWizardState(defaultCategoryId = '', defaultWar
     slug: '',
     barcode: '',
     categoryId: defaultCategoryId,
+    brandId: defaultBrandId,
+    brandName: defaultBrandName,
+    productKind: 'physical',
     unitLabel: 'Botol',
     weightVolumeLabel: '250 ml',
     status: 'draft',
@@ -225,6 +258,8 @@ export function createEmptyProductWizardState(defaultCategoryId = '', defaultWar
 
     warehouseId: defaultWarehouseId,
     initialStock: '0',
+    initialDamagedStock: '0',
+    initialExpiredStock: '0',
     reorderThreshold: '10',
     stockNote: 'Stok awal produk dari formulir master produk',
   };
@@ -349,6 +384,7 @@ export interface WizardSourceHppPreview {
   unitHppAmount: number | null;
   totalEconomicCostPerUnit: number | null;
   hppCompletenessStatus: HppCompletenessStatus;
+  hppDetailStatus: HppDetailStatus;
   unknownCostFields: string[];
   selfProducedResult?: HppCalculationResult | null;
   procurementResult?: ProcurementOrUmkmHppResult | null;
@@ -359,14 +395,23 @@ export function computeWizardSourceHppPreview(
 ): WizardSourceHppPreview | null {
   if (state.hppMode === 'skip') return null;
 
-  if (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') {
+  if (
+    state.sourceType === 'SUPPLIER_PURCHASED' ||
+    state.sourceType === 'UMKM_LOCAL' ||
+    state.sourceType === 'CONSIGNMENT'
+  ) {
     const purchasePrice = Number(state.purchasePricePerUnit || 0);
-    if (!Number.isFinite(purchasePrice) || purchasePrice <= 0) {
+    const consignmentPayout = Number(state.consignmentPayoutAmount || 0);
+    const effectiveInputPrice =
+      state.sourceType === 'CONSIGNMENT' && consignmentPayout > 0
+        ? consignmentPayout
+        : purchasePrice;
+    if (!Number.isFinite(effectiveInputPrice) || effectiveInputPrice <= 0) {
       return null;
     }
     const res = calculateProcurementOrUmkmHpp({
       sourceType: state.sourceType,
-      purchasePricePerUnit: purchasePrice,
+      purchasePricePerUnit: effectiveInputPrice,
       purchaseUnitLabel: state.purchaseUnitLabel || state.unitLabel,
       unitsPerPurchasePack: Number(state.unitsPerPurchasePack || 1),
       purchaseQty: Number(state.purchaseQty || 1),
@@ -378,6 +423,11 @@ export function computeWizardSourceHppPreview(
       companyOpsCostPerUnit: Number(state.companyOpsCostPerUnit || 0),
       hubDistributionCostPerUnit: Number(state.hubDistributionCostPerUnit || 0),
       taxAndTransactionFeePerUnit: Number(state.taxAndTransactionFeePerUnit || 0),
+      costAllocationMethod: state.costAllocationMethod,
+      consignmentShareBps: state.consignmentCommissionBps.trim()
+        ? Math.round(Number(state.consignmentCommissionBps))
+        : null,
+      consignmentPayoutAmount: consignmentPayout > 0 ? consignmentPayout : null,
       requestedCompletenessStatus:
         state.hppCompletenessStatus === 'VERIFIED' ||
         state.hppCompletenessStatus === 'NEEDS_UPDATE'
@@ -391,6 +441,7 @@ export function computeWizardSourceHppPreview(
       unitHppAmount: res.valid ? res.unitHppAmount : null,
       totalEconomicCostPerUnit: res.valid ? res.totalEconomicCostPerUnit : null,
       hppCompletenessStatus: res.valid ? res.hppCompletenessStatus : 'BELUM_DIISI',
+      hppDetailStatus: res.valid ? res.hppDetailStatus : 'BELUM_TERPERINCI',
       unknownCostFields: res.unknownCostFields,
       procurementResult: res,
     };
@@ -430,17 +481,20 @@ export function computeWizardSourceHppPreview(
     taxAndTransactionFeePerUnit: Number(state.taxAndTransactionFeePerUnit || 0),
   });
 
+  const completeness: HppCompletenessStatus = selfRes.valid
+    ? state.hppCompletenessStatus === 'PROVISIONAL' || state.hppCompletenessStatus === 'NEEDS_UPDATE'
+      ? state.hppCompletenessStatus
+      : 'VERIFIED'
+    : 'BELUM_DIISI';
+
   return {
     sourceType: 'SELF_PRODUCED',
     valid: selfRes.valid,
     error: selfRes.error,
     unitHppAmount: selfRes.valid ? selfRes.unitHppAmount : null,
     totalEconomicCostPerUnit: selfRes.valid ? selfRes.totalEconomicCostPerUnit : null,
-    hppCompletenessStatus: selfRes.valid
-      ? state.hppCompletenessStatus === 'PROVISIONAL' || state.hppCompletenessStatus === 'NEEDS_UPDATE'
-        ? state.hppCompletenessStatus
-        : 'VERIFIED'
-      : 'BELUM_DIISI',
+    hppCompletenessStatus: completeness,
+    hppDetailStatus: completeness === 'VERIFIED' ? 'SUDAH_DIHITUNG' : 'BELUM_TERPERINCI',
     unknownCostFields: [],
     selfProducedResult: selfRes,
   };
@@ -485,7 +539,7 @@ export function evaluateWizardPricingEligibility(params: {
   existingHppCompletenessStatus?: HppCompletenessStatus | null;
   policy?: CentralPricingPolicy;
   promoDiscountPerUnit?: number;
-  promoBorneBy?: 'company' | 'hub';
+  promoBorneBy?: PromoBurdenBearer;
 }): PricingEligibilityResult {
   const sourcePreview = computeWizardSourceHppPreview(params.state);
   const effectiveHpp =
@@ -599,6 +653,7 @@ export interface StepValidationResult {
   valid: boolean;
   errors: string[];
   warnings: string[];
+  fieldErrors: Record<string, string>;
 }
 
 export function validateProductWizardStep(params: {
@@ -611,25 +666,38 @@ export function validateProductWizardStep(params: {
   const { step, state, existingProducts, existingHppUnitAmount = null, policy } = params;
   const errors: string[] = [];
   const warnings: string[] = [];
+  const fieldErrors: Record<string, string> = {};
+
+  const pushFieldError = (field: string, msg: string) => {
+    errors.push(msg);
+    if (!fieldErrors[field]) fieldErrors[field] = msg;
+  };
 
   if (step === 1) {
+    const kindCheck = validatePhysicalProductKind(state.productKind);
+    if (!kindCheck.valid) {
+      pushFieldError('productKind', kindCheck.error!);
+    }
     if (state.name.trim().length < 2) {
-      errors.push('Nama produk wajib diisi minimal 2 huruf.');
+      pushFieldError('name', 'Nama produk wajib diisi minimal 2 huruf.');
     }
     const cleanSlug = slugifyIndonesianProductName(state.slug.trim() || state.name);
     if (!cleanSlug) {
-      errors.push('Nama produk harus dapat membentuk slug URL yang valid.');
+      pushFieldError('slug', 'Nama produk harus dapat membentuk slug URL yang valid.');
     }
     if (state.sku.trim()) {
       const skuCheck = validateSkuCode(state.sku.trim());
       if (!skuCheck.valid) {
-        errors.push('Format kode SKU tidak valid. Gunakan huruf besar, angka, atau tanda hubung (contoh: DGO-MADU-001).');
+        pushFieldError(
+          'sku',
+          'Format kode SKU tidak valid. Gunakan huruf besar, angka, atau tanda hubung (contoh: DGO-MADU-001).'
+        );
       }
     } else {
       warnings.push('Kode SKU belum diisi. Gunakan tombol "Buat SKU Otomatis" agar pelacakan stok rapi.');
     }
     if (!PRODUCT_STATUSES.includes(state.status)) {
-      errors.push('Status produk tidak valid.');
+      pushFieldError('status', 'Status produk tidak valid.');
     }
     const dup = detectProductDuplicates({
       name: state.name,
@@ -640,10 +708,10 @@ export function validateProductWizardStep(params: {
       existingProducts,
     });
     if (dup.skuDuplicate) {
-      errors.push(dup.messages.find((m) => m.includes('Kode SKU')) ?? 'Kode SKU sudah digunakan.');
+      pushFieldError('sku', dup.messages.find((m) => m.includes('Kode SKU')) ?? 'Kode SKU sudah digunakan.');
     }
     if (dup.slugDuplicate) {
-      errors.push(dup.messages.find((m) => m.includes('slug')) ?? 'Slug produk sudah digunakan.');
+      pushFieldError('slug', dup.messages.find((m) => m.includes('slug')) ?? 'Slug produk sudah digunakan.');
     }
     if (dup.nameDuplicateWarning) {
       warnings.push(dup.messages.find((m) => m.includes('Nama produk')) ?? 'Nama produk mirip produk yang ada.');
@@ -651,16 +719,8 @@ export function validateProductWizardStep(params: {
     if (!state.categoryId) {
       warnings.push('Kategori produk belum dipilih.');
     }
-    if (
-      (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') &&
-      !state.supplierOrUmkmName.trim() &&
-      !state.supplierId.trim()
-    ) {
-      errors.push(
-        state.sourceType === 'UMKM_LOCAL'
-          ? 'Nama mitra UMKM / produsen lokal wajib diisi.'
-          : 'Nama pemasok produk wajib dipilih atau diisi.'
-      );
+    if (!state.brandId && !state.brandName.trim()) {
+      warnings.push('Merek produk belum dipilih.');
     }
   }
 
@@ -677,23 +737,60 @@ export function validateProductWizardStep(params: {
   }
 
   if (step === 3) {
+    if (
+      (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') &&
+      !state.supplierOrUmkmName.trim() &&
+      !state.supplierId.trim()
+    ) {
+      pushFieldError(
+        'supplierOrUmkmName',
+        state.sourceType === 'UMKM_LOCAL'
+          ? 'Nama mitra UMKM / produsen lokal wajib diisi.'
+          : 'Nama pemasok produk wajib dipilih atau diisi.'
+      );
+    }
+    if (
+      state.sourceType === 'CONSIGNMENT' &&
+      !state.consignmentPartnerName.trim() &&
+      !state.supplierOrUmkmName.trim() &&
+      !state.supplierId.trim()
+    ) {
+      pushFieldError('consignmentPartnerName', 'Nama mitra pemilik barang konsinyasi wajib diisi.');
+    }
+    if (state.sourceType === 'CONSIGNMENT' && state.consignmentCommissionBps.trim()) {
+      const bps = Number(state.consignmentCommissionBps);
+      if (!Number.isFinite(bps) || bps < 0 || bps > 9000) {
+        pushFieldError('consignmentCommissionBps', 'Komisi/bagihasil konsinyasi harus antara 0% sampai 90% (0-9000 bps).');
+      }
+    }
+  }
+
+  if (step === 4) {
     if (state.hppMode === 'breakdown') {
-      if (state.sourceType === 'SUPPLIER_PURCHASED' || state.sourceType === 'UMKM_LOCAL') {
-        const hasModal = Number(state.purchasePricePerUnit || 0) > 0;
+      if (
+        state.sourceType === 'SUPPLIER_PURCHASED' ||
+        state.sourceType === 'UMKM_LOCAL' ||
+        state.sourceType === 'CONSIGNMENT'
+      ) {
+        const hasModal =
+          Number(state.purchasePricePerUnit || 0) > 0 ||
+          Number(state.consignmentPayoutAmount || 0) > 0;
         if (hasModal) {
           const preview = computeWizardSourceHppPreview(state);
           if (preview && !preview.valid) {
-            errors.push(preview.error ?? 'Perhitungan HPP pembelian / UMKM belum valid.');
+            pushFieldError('purchasePricePerUnit', preview.error ?? 'Perhitungan HPP modal belum valid.');
           } else if (preview && preview.unknownCostFields.length > 0) {
             warnings.push(
-              `Status tercatat "HPP Sementara": komponen biaya tambahan (${preview.unknownCostFields.join(', ')}) belum diisi sehingga ditandai Belum tersedia.`
+              `Status tercatat "BELUM TERPERINCI": komponen biaya tambahan (${preview.unknownCostFields.join(', ')}) belum diisi sehingga ditandai Belum tersedia.`
             );
           }
         } else if (!existingHppUnitAmount || existingHppUnitAmount <= 0) {
           warnings.push(
             state.sourceType === 'UMKM_LOCAL'
               ? 'Harga modal beli UMKM belum diisi. Harga jual resmi baru bisa diterbitkan setelah modal beli diisi.'
-              : 'Harga pembelian dari pemasok belum diisi.'
+              : state.sourceType === 'CONSIGNMENT'
+                ? 'Nilai setoran konsinyasi per unit belum diisi.'
+                : 'Harga pembelian dari pemasok belum diisi.'
           );
         }
       } else {
@@ -713,7 +810,7 @@ export function validateProductWizardStep(params: {
         if (hasAnyInput) {
           const calc = computeWizardHppPreview(state);
           if (calc && !calc.valid) {
-            errors.push(calc.error ?? 'Perhitungan HPP belum valid.');
+            pushFieldError('rawMaterialMainCost', calc.error ?? 'Perhitungan HPP belum valid.');
           }
         } else if (!existingHppUnitAmount || existingHppUnitAmount <= 0) {
           warnings.push('HPP produksi belum diisi. Harga jual resmi baru bisa diterbitkan setelah HPP terisi.');
@@ -724,7 +821,7 @@ export function validateProductWizardStep(params: {
     }
   }
 
-  if (step === 4) {
+  if (step === 5) {
     const hppPreview = computeWizardSourceHppPreview(state);
     const effectiveHpp =
       hppPreview?.valid && hppPreview.unitHppAmount != null
@@ -736,20 +833,20 @@ export function validateProductWizardStep(params: {
     const resellerVal = state.resellerPrice.trim() ? Math.round(Number(state.resellerPrice)) : null;
 
     if (retailVal != null && (!Number.isFinite(retailVal) || retailVal <= 0)) {
-      errors.push('Harga Jual Resmi harus lebih besar dari Rp 0.');
+      pushFieldError('retailPrice', 'Harga Jual Resmi harus lebih besar dari Rp 0.');
     }
     if (hubVal != null && (!Number.isFinite(hubVal) || hubVal <= 0)) {
-      errors.push('Harga Pengadaan DGOINKS HUB harus lebih besar dari Rp 0.');
+      pushFieldError('hubPrice', 'Harga Pengadaan DGOINKS HUB harus lebih besar dari Rp 0.');
     }
     if (memberVal != null && (!Number.isFinite(memberVal) || memberVal <= 0)) {
-      errors.push('Harga Member harus lebih besar dari Rp 0.');
+      pushFieldError('memberPrice', 'Harga Member harus lebih besar dari Rp 0.');
     }
     if (resellerVal != null && (!Number.isFinite(resellerVal) || resellerVal <= 0)) {
-      errors.push('Harga Reseller harus lebih besar dari Rp 0.');
+      pushFieldError('resellerPrice', 'Harga Reseller harus lebih besar dari Rp 0.');
     }
 
     if ((retailVal != null || hubVal != null) && (!effectiveHpp || effectiveHpp <= 0)) {
-      warnings.push('HPP masih "BELUM DIISI". Anda hanya bisa menyimpan sebagai draf atau melengkapi Langkah 3 terlebih dahulu.');
+      warnings.push('HPP masih "BELUM DIISI". Anda hanya bisa menyimpan sebagai draf atau melengkapi Langkah 4 terlebih dahulu.');
     }
 
     if (effectiveHpp && effectiveHpp > 0 && (retailVal || hubVal)) {
@@ -770,7 +867,7 @@ export function validateProductWizardStep(params: {
 
       for (const w of sim.warnings) {
         if (w.severity === 'critical') {
-          errors.push(w.message);
+          pushFieldError('hubPrice', w.message);
         } else {
           warnings.push(w.message);
         }
@@ -782,33 +879,44 @@ export function validateProductWizardStep(params: {
     }
   }
 
-  if (step === 5) {
+  if (step === 6) {
     const qty = Number(state.initialStock || 0);
+    const damaged = Number(state.initialDamagedStock || 0);
+    const expired = Number(state.initialExpiredStock || 0);
     const reorder = Number(state.reorderThreshold || 10);
     if (!Number.isFinite(qty) || qty < 0) {
-      errors.push('Jumlah persediaan awal tidak boleh kurang dari 0.');
+      pushFieldError('initialStock', 'Jumlah persediaan awal tidak boleh kurang dari 0.');
+    }
+    if (!Number.isFinite(damaged) || damaged < 0) {
+      pushFieldError('initialDamagedStock', 'Jumlah stok rusak awal tidak boleh kurang dari 0.');
+    }
+    if (!Number.isFinite(expired) || expired < 0) {
+      pushFieldError('initialExpiredStock', 'Jumlah stok kedaluwarsa awal tidak boleh kurang dari 0.');
     }
     if (!Number.isFinite(reorder) || reorder < 0) {
-      errors.push('Ambang batas pengingat stok tidak boleh negatif.');
+      pushFieldError('reorderThreshold', 'Ambang batas pengingat stok tidak boleh negatif.');
     }
-    if (qty > 0 && !state.warehouseId) {
-      errors.push('Pilih gudang tujuan untuk menyimpan stok awal.');
+    if ((qty > 0 || damaged > 0 || expired > 0) && !state.warehouseId) {
+      pushFieldError('warehouseId', 'Pilih gudang tujuan untuk menyimpan stok awal.');
     }
   }
 
-  if (step === 6) {
+  if (step === 7) {
     const s1 = validateProductWizardStep({ step: 1, state, existingProducts, existingHppUnitAmount, policy });
     const s3 = validateProductWizardStep({ step: 3, state, existingProducts, existingHppUnitAmount, policy });
     const s4 = validateProductWizardStep({ step: 4, state, existingProducts, existingHppUnitAmount, policy });
     const s5 = validateProductWizardStep({ step: 5, state, existingProducts, existingHppUnitAmount, policy });
-    errors.push(...s1.errors, ...s3.errors, ...s4.errors, ...s5.errors);
-    warnings.push(...s1.warnings, ...s3.warnings, ...s4.warnings, ...s5.warnings);
+    const s6 = validateProductWizardStep({ step: 6, state, existingProducts, existingHppUnitAmount, policy });
+    errors.push(...s1.errors, ...s3.errors, ...s4.errors, ...s5.errors, ...s6.errors);
+    warnings.push(...s1.warnings, ...s3.warnings, ...s4.warnings, ...s5.warnings, ...s6.warnings);
+    Object.assign(fieldErrors, s1.fieldErrors, s3.fieldErrors, s4.fieldErrors, s5.fieldErrors, s6.fieldErrors);
   }
 
   return {
     valid: errors.length === 0,
     errors: [...new Set(errors)],
     warnings: [...new Set(warnings)],
+    fieldErrors,
   };
 }
 
@@ -838,19 +946,26 @@ export function buildProductCompletenessChecklist(params: {
   return [
     {
       key: 'identity',
-      label: 'Identitas, Sumber & SKU',
-      ready:
-        state.name.trim().length >= 2 &&
-        Boolean(state.sku.trim()) &&
-        (state.sourceType === 'SELF_PRODUCED' ||
-          Boolean(state.supplierOrUmkmName.trim() || state.supplierId.trim())),
+      label: 'Identitas, Merek & Produk Fisik',
+      ready: state.name.trim().length >= 2 && Boolean(state.sku.trim()) && validatePhysicalProductKind(state.productKind).valid,
       detail: state.sku.trim() ? `${state.name.trim()} (${state.sku.trim()})` : 'SKU belum diisi',
     },
     {
       key: 'media',
-      label: 'Foto & Informasi Produk',
+      label: 'Foto & Deskripsi Produk',
       ready: Boolean(state.imageUrl.trim()),
       detail: state.imageUrl.trim() ? 'Foto utama terpasang' : 'Foto utama belum diunggah',
+    },
+    {
+      key: 'source',
+      label: 'Sumber Produk & Pemasok',
+      ready:
+        state.sourceType === 'SELF_PRODUCED' ||
+        Boolean(state.supplierOrUmkmName.trim() || state.consignmentPartnerName.trim() || state.supplierId.trim()),
+      detail:
+        state.sourceType === 'SELF_PRODUCED'
+          ? 'Produksi Sendiri'
+          : state.consignmentPartnerName.trim() || state.supplierOrUmkmName.trim() || 'Mitra/Pemasok belum diisi',
     },
     {
       key: 'hpp',
@@ -858,7 +973,7 @@ export function buildProductCompletenessChecklist(params: {
       ready: Boolean(effectiveHpp && effectiveHpp > 0),
       detail:
         effectiveHpp && effectiveHpp > 0
-          ? `Rp ${Math.round(effectiveHpp).toLocaleString('id-ID')}/unit${hppPreview?.hppCompletenessStatus === 'PROVISIONAL' ? ' (Sementara)' : ''}`
+          ? `Rp ${Math.round(effectiveHpp).toLocaleString('id-ID')}/unit (${hppPreview?.hppDetailStatus === 'BELUM_TERPERINCI' ? 'BELUM TERPERINCI' : 'SUDAH DIHITUNG'})`
           : 'HPP BELUM DIISI',
     },
     {
@@ -873,7 +988,7 @@ export function buildProductCompletenessChecklist(params: {
     {
       key: 'inventory',
       label: 'Persediaan Awal',
-      ready: state.editingProductId != null || stockQty > 0,
+      ready: state.editingProductId != null || stockQty >= 0,
       detail:
         state.editingProductId != null
           ? stockQty > 0

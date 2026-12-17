@@ -6,6 +6,7 @@ import { LoadingState } from '../ui/StateViews';
 import { AdminPricingCatalogHppPanels } from './pricing/AdminPricingCatalogHppPanels';
 import { AdminPricingChannelPromoPanels } from './pricing/AdminPricingChannelPromoPanels';
 import { AdminPricingGovernancePanels } from './pricing/AdminPricingGovernancePanels';
+import { AdminPricingInventoryOpsPanels } from './pricing/AdminPricingInventoryOpsPanels';
 import { AdminPricingSourceFeasibilityPanels } from './pricing/AdminPricingSourceFeasibilityPanels';
 import { PRICING_SUBMENU_META, type PricingWorkspacePayload } from './pricing/AdminPricingTypes';
 
@@ -197,6 +198,25 @@ export function AdminPricingManagementView({
         >
           {feedback.message}
         </div>
+      ) : null}
+
+      {submenuId === 'pricing_overview' ||
+      submenuId === 'pricing_wizard' ||
+      submenuId === 'pricing_brands' ||
+      submenuId === 'pricing_central_stock' ||
+      submenuId === 'pricing_hub_stock' ||
+      submenuId === 'pricing_stock_ledger' ||
+      submenuId === 'pricing_stock_opname' ? (
+        <AdminPricingInventoryOpsPanels
+          mode={submenuId}
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          canCreate={canCreate}
+          canUpdate={canUpdate}
+          onRefresh={handleRefreshAll}
+          onSelectSubmenu={onSelectSubmenu}
+          onFeedback={handleFeedback}
+        />
       ) : null}
 
       {submenuId === 'pricing_sources' ||

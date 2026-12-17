@@ -42,10 +42,10 @@ export function Header({
 
   const primaryNav: { route: AppRoute; label: string }[] = [
     { route: 'home', label: t.nav.home },
-    { route: 'products', label: t.nav.products },
-    { route: 'track', label: t.nav.trackOrder },
-    { route: 'locations', label: t.nav.locations },
-    { route: 'contact', label: t.nav.contact },
+    { route: 'products', label: language === 'id' ? 'Semua Produk' : 'All Products' },
+    { route: 'categories', label: language === 'id' ? 'Kategori' : 'Categories' },
+    { route: 'locations', label: 'DGOINKS HUB' },
+    { route: 'about', label: language === 'id' ? 'Tentang Kami' : 'About' },
   ];
 
   const handleSelect = (route: AppRoute) => {
@@ -59,13 +59,13 @@ export function Header({
     <header
       className={`${
         hideOnMobile ? 'hidden lg:block ' : ''
-      }sticky top-0 z-40 border-b border-[#DCE8D0] bg-[#FAFFF4]/95 backdrop-blur-md`}
+      }sticky top-0 z-40 border-b border-[#E7EBE8] bg-[#FFFFFF]/95 backdrop-blur-md`}
     >
       <div
         aria-hidden="true"
-        className="h-[3px] w-full bg-gradient-to-r from-[#28643B] via-[#A8D92F] to-[#63C6E8]"
+        className="h-[3px] w-full bg-gradient-to-r from-[#174B3D] via-[#8FD85B] to-[#EAF6E5]"
       />
-      <div className="mx-auto flex h-[53px] lg:h-[61px] max-w-7xl items-center justify-between gap-3 sm:gap-5 px-3.5 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-[56px] lg:h-[64px] max-w-7xl items-center justify-between gap-3 sm:gap-6 px-3.5 sm:px-6 lg:px-8">
         {/* Zone 1: Brand Wordmark */}
         <a
           href="#home"
@@ -73,22 +73,22 @@ export function Header({
             e.preventDefault();
             handleSelect('home');
           }}
-          className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
+          className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#174B3D] shrink-0"
           aria-label={language === 'id' ? 'Beranda DGOINKS' : 'DGOINKS Home'}
         >
           <BrandMark />
         </a>
 
-        {/* Zone 2: Concise Single-Line Navigation */}
+        {/* Zone 2: Concise 5-Link Single-Line Navigation */}
         <nav
           aria-label={language === 'id' ? 'Navigasi utama' : 'Primary navigation'}
-          className="hidden lg:flex items-center gap-4 xl:gap-5"
+          className="hidden lg:flex items-center gap-5 xl:gap-6"
         >
           {primaryNav.map((item) => {
             const isActive =
               activeRoute === item.route ||
               (item.route === 'products' && activeRoute === 'ingredients') ||
-              (item.route === 'contact' && activeRoute === 'faq');
+              (item.route === 'about' && (activeRoute === 'commitment' || activeRoute === 'faq' || activeRoute === 'contact'));
             return (
               <a
                 key={item.route}
@@ -98,17 +98,17 @@ export function Header({
                   handleSelect(item.route);
                 }}
                 aria-current={activeRoute === item.route ? 'page' : undefined}
-                className={`relative py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B] rounded ${
+                className={`relative py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#174B3D] rounded ${
                   isActive
-                    ? 'text-[#28643B] font-semibold'
-                    : 'text-[#5A695E] hover:text-[#17211B]'
+                    ? 'text-[#174B3D] font-semibold'
+                    : 'text-[#68716B] hover:text-[#171A18]'
                 }`}
               >
                 {item.label}
                 {isActive ? (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-[15px] h-[3px] rounded-full bg-gradient-to-r from-[#75B843] via-[#A8D92F] to-[#63C6E8]"
+                    className="absolute inset-x-0 -bottom-[17px] h-[3px] rounded-full bg-[#174B3D]"
                   />
                 ) : null}
               </a>
@@ -116,22 +116,23 @@ export function Header({
           })}
         </nav>
 
-        {/* Zone 3: Install + Bag + Auth / Portal Action */}
+        {/* Zone 3: Bag + Primary Account Action */}
         <div className="hidden lg:flex items-center gap-2.5 shrink-0">
           <PWAInstallButton compact />
           <button
             type="button"
             onClick={onOpenCart}
+            data-testid="header-cart-button"
             aria-label={
               language === 'id'
-                ? `Buka tas belanja (${cartCount} item)`
+                ? `Buka keranjang belanja (${cartCount} item)`
                 : `Open shopping bag (${cartCount} items)`
             }
-            className="inline-flex h-9 items-center gap-1.5 rounded-[11px] border border-[#63C6E8]/55 bg-[#ECF9FE] px-3 text-xs font-semibold whitespace-nowrap shrink-0 text-[#0E5A75] hover:bg-[#DCF3FC] transition-colors cursor-pointer"
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#E7EBE8] bg-[#EAF6E5] px-3.5 text-xs font-semibold whitespace-nowrap shrink-0 text-[#174B3D] hover:bg-[#DCF0D4] transition-colors cursor-pointer"
           >
             <ShoppingBag className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="tabular-nums">
-              {t.nav.bag}
+              {language === 'id' ? 'Keranjang' : t.nav.bag}
               {cartCount > 0 ? ` (${cartCount})` : ''}
             </span>
           </button>
@@ -147,11 +148,11 @@ export function Header({
                     ? `Pusat Notifikasi (${unreadNotifCount} belum dibaca)`
                     : `Notification Center (${unreadNotifCount} unread)`
                 }
-                className="relative inline-flex h-9 w-9 items-center justify-center rounded-[11px] border border-[#DCE8D0] bg-[#FFFFFF] text-[#28643B] hover:bg-[#DDF2C5] transition-colors cursor-pointer"
+                className="relative inline-flex h-10 w-10 items-center justify-center rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] text-[#174B3D] hover:bg-[#EAF6E5] transition-colors cursor-pointer"
               >
                 <Bell className="h-4 w-4" aria-hidden="true" />
                 {unreadNotifCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#28643B] px-1 text-[10px] font-bold tabular-nums text-[#A8D92F]">
+                  <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#174B3D] px-1 text-[10px] font-bold tabular-nums text-[#8FD85B]">
                     {unreadNotifCount}
                   </span>
                 ) : null}
@@ -160,21 +161,21 @@ export function Header({
                 <button
                   type="button"
                   onClick={() => handleSelect('admin')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-[11px] border border-[#D8C49A] bg-[#FFF5DD] px-3 text-xs font-semibold whitespace-nowrap shrink-0 text-[#28643B] hover:bg-[#FCEEBE] transition-colors cursor-pointer"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#8FD85B]/60 bg-[#EAF6E5] px-3 text-xs font-semibold whitespace-nowrap shrink-0 text-[#174B3D] hover:bg-[#DCF0D4] transition-colors cursor-pointer"
                 >
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#4F9D45]" aria-hidden="true" />
-                  <span>{language === 'id' ? 'Konsol Admin' : 'Admin Console'}</span>
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#174B3D]" aria-hidden="true" />
+                  <span>{language === 'id' ? 'Admin' : 'Admin'}</span>
                 </button>
               ) : null}
               <button
                 type="button"
                 onClick={onLogout}
-                className="px-3 py-2 text-sm font-medium whitespace-nowrap shrink-0 rounded-[10px] text-[#5A695E] hover:text-[#17211B] hover:bg-[#DDF2C5]/40 transition-colors cursor-pointer"
+                className="px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 rounded-[10px] text-[#68716B] hover:text-[#171A18] hover:bg-[#F8FAF8] transition-colors cursor-pointer"
               >
                 {t.nav.signOut}
               </button>
               <Button
-                variant="primary"
+                variant="deep"
                 size="sm"
                 onClick={() => handleSelect('portal')}
                 aria-current={activeRoute === 'portal' ? 'page' : undefined}
@@ -183,37 +184,28 @@ export function Header({
               </Button>
             </>
           ) : (
-            <>
-              <a
-                href="#login"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleSelect('login');
-                }}
-                aria-current={activeRoute === 'login' ? 'page' : undefined}
-                className={`px-3 py-2 text-sm font-medium whitespace-nowrap shrink-0 rounded-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B] ${
-                  activeRoute === 'login'
-                    ? 'bg-[#DDF2C5] text-[#28643B]'
-                    : 'text-[#5A695E] hover:text-[#17211B] hover:bg-[#DDF2C5]/35'
-                }`}
-              >
-                {t.nav.login}
-              </a>
-            </>
+            <Button
+              variant="deep"
+              size="sm"
+              onClick={() => handleSelect('login')}
+              aria-current={activeRoute === 'login' ? 'page' : undefined}
+            >
+              {t.nav.login}
+            </Button>
           )}
         </div>
 
-        {/* Mobile Actions: Bag + Menu Toggle */}
+        {/* Mobile Actions: Bag + Notifications + Menu Toggle */}
         <div className="flex items-center gap-1.5 lg:hidden">
           <button
             type="button"
             onClick={onOpenCart}
             aria-label={
               language === 'id'
-                ? `Buka tas belanja (${cartCount} item)`
+                ? `Buka keranjang belanja (${cartCount} item)`
                 : `Open shopping bag (${cartCount} items)`
             }
-            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#63C6E8]/60 bg-[#ECF9FE] px-2.5 text-xs font-semibold text-[#0E5A75] hover:bg-[#DCF3FC] cursor-pointer"
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#E7EBE8] bg-[#EAF6E5] px-3 text-xs font-semibold text-[#174B3D] hover:bg-[#DCF0D4] cursor-pointer"
           >
             <ShoppingBag className="h-4 w-4" aria-hidden="true" />
             <span className="tabular-nums">{cartCount}</span>
@@ -227,11 +219,11 @@ export function Header({
                   ? `Pusat Notifikasi (${unreadNotifCount} belum dibaca)`
                   : `Notification Center (${unreadNotifCount} unread)`
               }
-              className="relative inline-flex h-10 w-10 items-center justify-center rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] text-[#28643B] hover:bg-[#DDF2C5] cursor-pointer"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] text-[#174B3D] hover:bg-[#EAF6E5] cursor-pointer"
             >
               <Bell className="h-4 w-4" aria-hidden="true" />
               {unreadNotifCount > 0 ? (
-                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#28643B] px-1 text-[10px] font-bold text-[#A8D92F]">
+                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#174B3D] px-1 text-[10px] font-bold text-[#8FD85B]">
                   {unreadNotifCount}
                 </span>
               ) : null}
@@ -251,7 +243,7 @@ export function Header({
                   ? 'Buka menu navigasi'
                   : 'Open navigation menu'
             }
-            className="inline-flex h-10 w-10 items-center justify-center rounded-[12px] border border-[#DCE8D0] bg-[#FFFFFF] text-[#17211B] hover:bg-[#DDF2C5]/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B] cursor-pointer"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF] text-[#171A18] hover:bg-[#EAF6E5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#174B3D] cursor-pointer"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>

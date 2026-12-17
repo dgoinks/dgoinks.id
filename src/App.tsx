@@ -5,11 +5,14 @@ import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { PWAStatusAndUpdateBanners } from './components/pwa/PWAControls';
+import { SeoHeadManager } from './components/seo/SeoHeadManager';
 import { AboutPage } from './pages/AboutPage';
 import { AccessDeniedPage } from './pages/AccessDeniedPage';
 import { AuthPage } from './pages/AuthPage';
+import { CategoriesPage } from './pages/CategoriesPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { ContactPage } from './pages/ContactPage';
+import { EnterpriseAdminPage } from './pages/EnterpriseAdminPage';
 import { FaqPage } from './pages/FaqPage';
 import { HomePage } from './pages/HomePage';
 import { IngredientsPage } from './pages/IngredientsPage';
@@ -18,17 +21,23 @@ import { MemberVerifyPage } from './pages/MemberVerifyPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { PortalPage } from './pages/PortalPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { PublicCmsPage } from './pages/PublicCmsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
-import { EnterpriseAdminPage } from './pages/EnterpriseAdminPage';
 import type { CartItem, WishlistItemRecord } from './shared/commerce';
 import type {
   AppRoute,
   AuthenticatedUser,
   FaqRecord,
+  HomepageBannerRecord,
   ProductCategoryRecord,
   ProductRecord,
   ProductVariantSummary,
+  PublicHubLocationRecord,
+  PublicPageRecord,
   PublicPartnerLocation,
+  PublicSeoConfig,
+  ServerCartSummary,
+  WebsiteSectionContent,
 } from './shared/ecosystem';
 import {
   LANGUAGE_STORAGE_KEY,
@@ -36,7 +45,6 @@ import {
   type LanguageCode,
 } from './shared/i18n';
 import type { DatabaseConnectionSnapshot } from './shared/dbDiagnostics';
-import { resolveEffectiveUnitPrice } from './shared/operations';
 import { resolvePostAuthAppRoute } from './shared/pwa';
 import {
   parseAppRouteLocation,
@@ -71,18 +79,64 @@ const INITIAL_DB_SNAPSHOT: DatabaseConnectionSnapshot = {
   recentErrorCount: 0,
 };
 
-const CART_STORAGE_KEY = 'dgoinks_cart_v1';
+const GUEST_CART_TOKEN_KEY = 'dgoinks_guest_cart_token';
 
-function loadStoredCart(): CartItem[] {
-  if (typeof window === 'undefined') return [];
+interface PublicHomeHydration {
+  banners: HomepageBannerRecord[];
+  sections: Record<string, WebsiteSectionContent>;
+  featuredProducts: ProductRecord[];
+  newestProducts: ProductRecord[];
+  hubs: PublicHubLocationRecord[];
+  seo: PublicSeoConfig;
+}
+
+function getGuestCartHeaders(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const token = window.sessionStorage.getItem(GUEST_CART_TOKEN_KEY);
+    return token ? { 'x-dgoinks-cart-token': token } : {};
   } catch {
-    return [];
+    return {};
   }
+}
+
+function saveGuestCartToken(token: unknown) {
+  if (typeof window === 'undefined' || typeof token !== 'string' || !token.trim()) return;
+  try {
+    window.sessionStorage.setItem(GUEST_CART_TOKEN_KEY, token.trim());
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function mapServerCartItemsToCartItems(
+  summary: ServerCartSummary | null | undefined,
+  catalogProducts: ProductRecord[]
+): CartItem[] {
+  if (!summary || !Array.isArray(summary.items)) return [];
+  const prodMap = new Map(catalogProducts.map((p) => [p.id, p]));
+  return summary.items
+    .filter((item) => item.inStock)
+    .map((item) => {
+      const prod = prodMap.get(item.productId);
+      const matchedVariant = item.variantId
+        ? prod?.variants?.find((v) => v.id === item.variantId)
+        : null;
+      return {
+        productId: item.productId,
+        variantId: item.variantId ?? null,
+        variantName: matchedVariant?.variantName ?? null,
+        sku: matchedVariant?.sku ?? item.sku ?? null,
+        slug: item.slug,
+        name: item.name,
+        unitLabel: matchedVariant?.weightVolumeLabel ?? item.unitLabel,
+        priceAmount: item.unitPriceAmount,
+        currency: item.currency || 'IDR',
+        imageUrl: item.imageUrl,
+        quantity: item.quantity,
+        maxAvailable: item.availableStock ?? 999,
+      };
+    });
 }
 
 function loadStoredLanguage(): LanguageCode {
@@ -96,7 +150,14 @@ function loadStoredLanguage(): LanguageCode {
 
 function readRouteState(): ParsedAppRouteState {
   if (typeof window === 'undefined') {
-    return { route: 'home', verifyToken: '', productQuery: '', resetToken: '' };
+    return {
+      route: 'home',
+      verifyToken: '',
+      productQuery: '',
+      resetToken: '',
+      categoryQuery: '',
+      searchQuery: '',
+    };
   }
   return parseAppRouteLocation({
     pathname: window.location.pathname,
@@ -109,14 +170,26 @@ export default function App() {
   const initialRouteState = readRouteState();
   const [activeRoute, setActiveRoute] = useState<AppRoute>(initialRouteState.route);
   const [verifyToken, setVerifyToken] = useState<string>(initialRouteState.verifyToken);
-  const [pendingProductQuery, setPendingProductQuery] = useState<string>(initialRouteState.productQuery);
-  const [pendingResetToken, setPendingResetToken] = useState<string>(initialRouteState.resetToken);
+  const [pendingProductQuery, setPendingProductQuery] = useState<string>(
+    initialRouteState.productQuery
+  );
+  const [pendingResetToken, setPendingResetToken] = useState<string>(
+    initialRouteState.resetToken
+  );
+  const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>(
+    initialRouteState.categoryQuery || 'all'
+  );
+  const [catalogSearchFilter, setCatalogSearchFilter] = useState<string>(
+    initialRouteState.searchQuery || ''
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [categories, setCategories] = useState<ProductCategoryRecord[]>([]);
   const [locations, setLocations] = useState<PublicPartnerLocation[]>([]);
   const [dbFaqs, setDbFaqs] = useState<FaqRecord[]>([]);
+  const [homeData, setHomeData] = useState<PublicHomeHydration | null>(null);
+  const [activePublicPage, setActivePublicPage] = useState<PublicPageRecord | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [dbConfigured, setDbConfigured] = useState(false);
@@ -128,7 +201,9 @@ export default function App() {
   const [hasAdminAccount, setHasAdminAccount] = useState(true);
 
   const [selectedProduct, setSelectedProduct] = useState<ProductRecord | null>(null);
-  const [cartItems, setCartItems] = useState<CartItem[]>(loadStoredCart);
+  const [serverCart, setServerCart] = useState<ServerCartSummary | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [cartError, setCartError] = useState<string | null>(null);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [postAuthRedirect, setPostAuthRedirect] = useState<AppRoute>('portal');
   const [language, setLanguage] = useState<LanguageCode>(loadStoredLanguage);
@@ -158,155 +233,176 @@ export default function App() {
     }
   }, [language]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
-    } catch {
-      // Ignore storage quota issues
-    }
-  }, [cartItems]);
-
-  // Keep cart synced with real Turso prices, variant info & stock whenever catalog or user tier reloads
-  useEffect(() => {
-    if (products.length === 0) return;
-    const byId = new Map(products.map((p) => [p.id, p]));
-    setCartItems((prev) =>
-      prev
-        .map((item): CartItem | null => {
-          const live = byId.get(item.productId);
-          if (!live || (live.availableStock ?? 0) <= 0) return null;
-          const liveVariant = item.variantId
-            ? live.variants?.find((v) => v.id === item.variantId && v.status === 'active') ?? null
-            : null;
-          const pricing = resolveEffectiveUnitPrice({
-            fallbackBasePrice: live.priceAmount,
-            fallbackCurrency: live.currency,
-            tierPrices: live.tierPrices ?? [],
-            variantId: liveVariant?.id ?? item.variantId ?? null,
-            buyerRoleCode: authUser?.roleCode ?? 'guest_customer',
-            isApprovedPartner: authUser?.partnerProfile?.verificationStatus === 'approved',
-            quantity: item.quantity,
-          });
-          if (pricing.priceAmount == null || pricing.priceAmount <= 0) return null;
-          return {
-            ...item,
-            name: live.name,
-            variantName: liveVariant?.variantName ?? item.variantName ?? null,
-            sku: liveVariant?.sku ?? live.sku ?? item.sku ?? null,
-            unitLabel: liveVariant?.weightVolumeLabel ?? live.unitLabel,
-            priceAmount: pricing.priceAmount,
-            currency: pricing.currency,
-            imageUrl: live.imageUrl,
-            maxAvailable: live.availableStock ?? item.maxAvailable,
-            quantity: Math.min(item.quantity, live.availableStock ?? item.quantity),
-          };
-        })
-        .filter((x): x is CartItem => x !== null)
-    );
-  }, [products, authUser]);
+  const cartItems = useMemo(
+    () => mapServerCartItemsToCartItems(serverCart, products),
+    [serverCart, products]
+  );
 
   const cartCount = useMemo(
     () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
     [cartItems]
   );
 
-  const handleAddToCart = useCallback(
-    (product: ProductRecord, qty = 1, variant?: ProductVariantSummary | null) => {
-      const targetVariantId = variant?.id ?? null;
-      const maxAvail = product.availableStock ?? 1;
-      const pricing = resolveEffectiveUnitPrice({
-        fallbackBasePrice: product.priceAmount,
-        fallbackCurrency: product.currency,
-        tierPrices: product.tierPrices ?? [],
-        variantId: targetVariantId,
-        buyerRoleCode: authUser?.roleCode ?? 'guest_customer',
-        isApprovedPartner: authUser?.partnerProfile?.verificationStatus === 'approved',
-        quantity: qty,
+  const loadServerCart = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/cart', {
+        credentials: 'same-origin',
+        headers: getGuestCartHeaders(),
       });
-      if (pricing.priceAmount == null || pricing.priceAmount <= 0 || (product.availableStock ?? 0) <= 0) {
-        return;
+      const data = await res.json();
+      if (data?.cartToken) {
+        saveGuestCartToken(data.cartToken);
       }
-      setCartItems((prev) => {
-        const existing = prev.find(
-          (i) => i.productId === product.id && (i.variantId ?? null) === targetVariantId
-        );
-        if (existing) {
-          const nextQty = Math.min(maxAvail, existing.quantity + qty);
-          const nextPricing = resolveEffectiveUnitPrice({
-            fallbackBasePrice: product.priceAmount,
-            fallbackCurrency: product.currency,
-            tierPrices: product.tierPrices ?? [],
-            variantId: targetVariantId,
-            buyerRoleCode: authUser?.roleCode ?? 'guest_customer',
-            isApprovedPartner: authUser?.partnerProfile?.verificationStatus === 'approved',
-            quantity: nextQty,
-          });
-          return prev.map((i) =>
-            i.productId === product.id && (i.variantId ?? null) === targetVariantId
-              ? {
-                  ...i,
-                  variantName: variant?.variantName ?? i.variantName ?? null,
-                  sku: variant?.sku ?? product.sku ?? i.sku ?? null,
-                  priceAmount: nextPricing.priceAmount ?? pricing.priceAmount!,
-                  maxAvailable: maxAvail,
-                  quantity: nextQty,
-                }
-              : i
-          );
-        }
-        return [
-          ...prev,
-          {
-            productId: product.id,
-            variantId: targetVariantId,
-            variantName: variant?.variantName ?? null,
-            sku: variant?.sku ?? product.sku ?? null,
-            slug: product.slug,
-            name: product.name,
-            unitLabel: variant?.weightVolumeLabel ?? product.unitLabel,
-            priceAmount: pricing.priceAmount!,
-            currency: pricing.currency,
-            imageUrl: product.imageUrl,
-            quantity: Math.min(maxAvail, Math.max(1, qty)),
-            maxAvailable: maxAvail,
-          },
-        ];
-      });
-      setCartDrawerOpen(true);
-    },
-    [authUser]
-  );
+      if (res.ok && data?.cart) {
+        setServerCart(data.cart as ServerCartSummary);
+      }
+    } catch {
+      // Non-fatal cart hydration fallback
+    }
+  }, []);
 
-  const handleUpdateCartQty = useCallback(
-    (productId: string, nextQty: number, variantId?: string | null) => {
-      const targetVar = variantId ?? null;
-      setCartItems((prev) =>
-        nextQty <= 0
-          ? prev.filter((i) => !(i.productId === productId && (i.variantId ?? null) === targetVar))
-          : prev.map((i) =>
-              i.productId === productId && (i.variantId ?? null) === targetVar
-                ? { ...i, quantity: Math.min(i.maxAvailable, nextQty) }
-                : i
-            )
-      );
+  useEffect(() => {
+    void loadServerCart();
+  }, [loadServerCart, authUser?.id]);
+
+  const handleAddToCart = useCallback(
+    async (product: ProductRecord, qty = 1, variant?: ProductVariantSummary | null) => {
+      setCartError(null);
+      setCartBusy(true);
+      try {
+        let affiliateCode: string | null = null;
+        try {
+          affiliateCode = window.localStorage.getItem('dgoinks_affiliate_ref');
+        } catch {
+          affiliateCode = null;
+        }
+        const res = await apiFetch('/api/cart/items', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getGuestCartHeaders(),
+          },
+          body: JSON.stringify({
+            productId: product.id,
+            variantId: variant?.id ?? null,
+            quantity: qty,
+            affiliateCode,
+          }),
+        });
+        const data = await res.json();
+        if (data?.cartToken) {
+          saveGuestCartToken(data.cartToken);
+        }
+        if (!res.ok) {
+          setCartError(data?.message ?? 'Tidak dapat menambahkan produk ke keranjang.');
+          setCartDrawerOpen(true);
+          return;
+        }
+        if (data?.cart) {
+          setServerCart(data.cart as ServerCartSummary);
+        }
+        setCartDrawerOpen(true);
+      } catch {
+        setCartError('Gangguan jaringan saat menyimpan keranjang belanja.');
+        setCartDrawerOpen(true);
+      } finally {
+        setCartBusy(false);
+      }
     },
     []
   );
 
-  const handleRemoveCartItem = useCallback((productId: string, variantId?: string | null) => {
-    const targetVar = variantId ?? null;
-    setCartItems((prev) =>
-      prev.filter((i) => !(i.productId === productId && (i.variantId ?? null) === targetVar))
-    );
-  }, []);
+  const handleUpdateCartQty = useCallback(
+    async (productId: string, nextQty: number, variantId?: string | null) => {
+      setCartError(null);
+      setCartBusy(true);
+      try {
+        const res = await apiFetch(`/api/cart/items/${encodeURIComponent(productId)}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getGuestCartHeaders(),
+          },
+          body: JSON.stringify({
+            variantId: variantId ?? null,
+            quantity: nextQty,
+          }),
+        });
+        const data = await res.json();
+        if (data?.cartToken) {
+          saveGuestCartToken(data.cartToken);
+        }
+        if (!res.ok) {
+          setCartError(data?.message ?? 'Gagal memperbarui jumlah produk di keranjang.');
+          return;
+        }
+        if (data?.cart) {
+          setServerCart(data.cart as ServerCartSummary);
+        }
+      } catch {
+        setCartError('Gangguan jaringan saat memperbarui keranjang.');
+      } finally {
+        setCartBusy(false);
+      }
+    },
+    []
+  );
 
-  const handleClearCart = useCallback(() => {
-    setCartItems([]);
+  const handleRemoveCartItem = useCallback(
+    async (productId: string, variantId?: string | null) => {
+      setCartError(null);
+      setCartBusy(true);
+      try {
+        const qs = variantId ? `?variantId=${encodeURIComponent(variantId)}` : '';
+        const res = await apiFetch(`/api/cart/items/${encodeURIComponent(productId)}${qs}`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: getGuestCartHeaders(),
+        });
+        const data = await res.json();
+        if (data?.cartToken) {
+          saveGuestCartToken(data.cartToken);
+        }
+        if (res.ok && data?.cart) {
+          setServerCart(data.cart as ServerCartSummary);
+        }
+      } catch {
+        setCartError('Gagal menghapus item dari keranjang.');
+      } finally {
+        setCartBusy(false);
+      }
+    },
+    []
+  );
+
+  const handleClearCart = useCallback(async () => {
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const res = await apiFetch('/api/cart', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: getGuestCartHeaders(),
+      });
+      const data = await res.json();
+      if (res.ok && data?.cart) {
+        setServerCart(data.cart as ServerCartSummary);
+      } else {
+        setServerCart(null);
+      }
+    } catch {
+      setServerCart(null);
+    } finally {
+      setCartBusy(false);
+    }
   }, []);
 
   const navigateTo = useCallback((route: AppRoute) => {
     setActiveRoute(route);
     setMobileMenuOpen(false);
+    setActivePublicPage(null);
     if (route !== 'products') {
       setSelectedProduct(null);
     }
@@ -325,6 +421,26 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, []);
+
+  const handleSearchFromHome = useCallback(
+    (query: string) => {
+      setCatalogSearchFilter(query);
+      setCatalogCategoryFilter('all');
+      setSelectedProduct(null);
+      navigateTo('products');
+    },
+    [navigateTo]
+  );
+
+  const handleSelectCategory = useCallback(
+    (categorySlug: string) => {
+      setCatalogCategoryFilter(categorySlug || 'all');
+      setCatalogSearchFilter('');
+      setSelectedProduct(null);
+      navigateTo('products');
+    },
+    [navigateTo]
+  );
 
   const navigateToVerify = useCallback((token: string) => {
     setVerifyToken(token);
@@ -386,7 +502,6 @@ export default function App() {
               })
               .then((data) => {
                 if (!data || !data.ok) {
-                  // Invalid or inactive affiliate code: never store stale/inactive code
                   if (window.localStorage.getItem('dgoinks_affiliate_ref') === refCode) {
                     window.localStorage.removeItem('dgoinks_affiliate_ref');
                     window.localStorage.removeItem('dgoinks_affiliate_click_id');
@@ -407,7 +522,6 @@ export default function App() {
                 }
               })
               .catch(() => {
-                // Only preserve offline/transient fallback if no existing valid ref
                 if (!window.localStorage.getItem('dgoinks_affiliate_ref')) {
                   window.localStorage.setItem('dgoinks_affiliate_ref', refCode);
                 }
@@ -428,6 +542,8 @@ export default function App() {
       setVerifyToken(parsed.verifyToken);
       setPendingProductQuery(parsed.productQuery);
       setPendingResetToken(parsed.resetToken);
+      if (parsed.categoryQuery) setCatalogCategoryFilter(parsed.categoryQuery);
+      if (parsed.searchQuery) setCatalogSearchFilter(parsed.searchQuery);
       setMobileMenuOpen(false);
       captureAffiliateRef();
     };
@@ -485,12 +601,13 @@ export default function App() {
           // Non-fatal auth hydration error handled below
         });
 
-      const [healthRes, catRes, prodRes, locRes, faqRes] = await Promise.all([
+      const [healthRes, catRes, prodRes, locRes, faqRes, homeRes] = await Promise.all([
         fetch('/api/health'),
         fetch('/api/categories'),
         fetch('/api/products'),
         fetch('/api/locations'),
         fetch('/api/faqs'),
+        apiFetch('/api/public/home', { credentials: 'same-origin' }),
         authPromise,
       ]);
 
@@ -500,6 +617,7 @@ export default function App() {
       const prodData = await prodRes.json();
       const locData = await locRes.json();
       const faqData = await faqRes.json();
+      const publicHomeJson = await homeRes.json().catch(() => null);
 
       setSystemStatus({
         tursoConfigured: Boolean(tursoStatus.configured),
@@ -524,6 +642,29 @@ export default function App() {
       setProducts(nextProducts);
       setLocations(nextLocations);
       setDbFaqs(nextFaqs);
+
+      if (publicHomeJson) {
+        setHomeData({
+          banners: Array.isArray(publicHomeJson.banners) ? publicHomeJson.banners : [],
+          sections:
+            publicHomeJson.sections && typeof publicHomeJson.sections === 'object'
+              ? publicHomeJson.sections
+              : {},
+          featuredProducts: Array.isArray(publicHomeJson.featuredProducts)
+            ? publicHomeJson.featuredProducts
+            : [],
+          newestProducts: Array.isArray(publicHomeJson.newestProducts)
+            ? publicHomeJson.newestProducts
+            : [],
+          hubs: Array.isArray(publicHomeJson.hubs) ? publicHomeJson.hubs : [],
+          seo: publicHomeJson.seo ?? {
+            googleSiteVerification: null,
+            ga4MeasurementId: null,
+            defaultMetaTitle: null,
+            defaultMetaDescription: null,
+          },
+        });
+      }
 
       if (nextProducts.length > 0 || nextCategories.length > 0) {
         const syncedIso = saveSafePublicCatalogSnapshot({
@@ -614,8 +755,8 @@ export default function App() {
             runtime: 'node',
             checkedAt,
             message: `Diagnostic endpoint returned HTTP ${res.status}.`,
-            userGuidanceId: `Endpoint API /api/diagnostics/turso merespons HTTP ${res.status}. Pastikan rute serverless API aktif dan konfigurasi server lengkap.`,
-            userGuidanceEn: `Diagnostic API returned HTTP ${res.status}. Verify serverless API routes and server configuration.`,
+            userGuidanceId: `Endpoint API /api/diagnostics/turso merespons HTTP ${res.status}.`,
+            userGuidanceEn: `Diagnostic API returned HTTP ${res.status}.`,
             recentErrorCount: 1,
           };
           setDbDiagnostics(fallbackSnap);
@@ -662,9 +803,8 @@ export default function App() {
           checkedAt,
           message: 'Unable to reach DGOINKS backend diagnostic endpoint.',
           userGuidanceId:
-            'Browser gagal menjangkau API server DGOINKS. Periksa koneksi jaringan Anda atau status deployment backend.',
-          userGuidanceEn:
-            'Browser could not reach the DGOINKS backend API. Check your network connection or backend deployment status.',
+            'Browser gagal menjangkau API server DGOINKS. Periksa koneksi jaringan Anda.',
+          userGuidanceEn: 'Browser could not reach the DGOINKS backend API.',
           recentErrorCount: 1,
         };
         setDbDiagnostics(netFailSnap);
@@ -844,7 +984,7 @@ export default function App() {
           }
         : null;
 
-      handleAddToCart(fallbackProduct, 1, matchedVariant);
+      await handleAddToCart(fallbackProduct, 1, matchedVariant);
       await handleRemoveWishlistItem(item.productId, item.variantId);
     },
     [products, handleAddToCart, handleRemoveWishlistItem]
@@ -892,9 +1032,17 @@ export default function App() {
     navigateTo('portal');
   }, [navigateTo]);
 
+  const selectedCategoryObj = useMemo(() => {
+    if (!catalogCategoryFilter || catalogCategoryFilter === 'all') return null;
+    return (
+      categories.find((c) => c.slug.toLowerCase() === catalogCategoryFilter.toLowerCase()) ?? null
+    );
+  }, [categories, catalogCategoryFilter]);
+
   if (activeRoute === 'admin') {
     return (
       <LanguageContext.Provider value={{ language, setLanguage: handleChangeLanguage }}>
+        <SeoHeadManager route="admin" seoConfig={homeData?.seo} language={language} />
         <div className="min-h-screen flex flex-col">
           <PWAStatusAndUpdateBanners
             lastSyncedAt={catalogSyncedAt}
@@ -920,267 +1068,367 @@ export default function App() {
 
   return (
     <LanguageContext.Provider value={{ language, setLanguage: handleChangeLanguage }}>
+      <SeoHeadManager
+        route={activeRoute}
+        product={selectedProduct}
+        category={selectedCategoryObj}
+        publicPage={activePublicPage}
+        seoConfig={homeData?.seo}
+        language={language}
+      />
       <div
-        className={`min-h-screen flex flex-col bg-[#FAFFF4] text-[#17211B] ${
+        className={`min-h-screen flex flex-col bg-[#F8FAF8] text-[#171A18] ${
           isPortalVirtualOffice ? '' : 'pb-[58px] lg:pb-0'
         }`}
       >
-      <PWAStatusAndUpdateBanners
-        lastSyncedAt={catalogSyncedAt}
-        onRetryConnection={loadPlatformData}
-        transactionBusy={activeRoute === 'checkout'}
-      />
-      <Header
-        activeRoute={activeRoute}
-        authUser={authUser}
-        cartCount={cartCount}
-        unreadNotifCount={unreadNotifCount}
-        language={language}
-        onChangeLanguage={handleChangeLanguage}
-        onNavigate={(nextRoute) => {
-          if (nextRoute === 'portal') {
-            setPortalInitialTab(undefined);
-          }
-          navigateTo(nextRoute);
-        }}
-        onOpenNotifications={handleOpenNotifications}
-        onOpenCart={() => setCartDrawerOpen(true)}
-        onLogout={handleLogout}
-        mobileMenuOpen={mobileMenuOpen}
-        onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
-        hideOnMobile={isPortalVirtualOffice}
-      />
-
-      <main className="flex-1">
-        {activeRoute === 'home' ? (
-          <HomePage
-            language={language}
-            onChangeLanguage={handleChangeLanguage}
-            onNavigate={navigateTo}
-            onSelectProduct={handleOpenProductDetail}
-            onAddToCart={(product) => handleAddToCart(product, 1, null)}
-            isWishlisted={isWishlisted}
-            onToggleWishlist={(product) => handleToggleWishlist(product, null)}
-            products={products}
-            productsLoading={catalogLoading}
-            locations={locations}
-            dbFaqs={dbFaqs}
-            dbConfigured={dbConfigured}
-            tursoConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
-          />
-        ) : null}
-
-        {activeRoute === 'about' ? <AboutPage onNavigate={navigateTo} /> : null}
-
-        {activeRoute === 'products' ? (
-          <ProductsPage
-            products={products}
-            categories={categories}
-            loading={catalogLoading}
-            error={catalogError}
-            dbConfigured={catalogLoading ? true : dbConfigured}
-            dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
-            dbTableReady={dbTableReady}
-            dbMessage={dbMessage}
-            authUser={authUser}
-            selectedProduct={selectedProduct}
-            onSelectProduct={setSelectedProduct}
-            onAddToCart={handleAddToCart}
-            isWishlisted={isWishlisted}
-            onToggleWishlist={handleToggleWishlist}
-            onRetry={loadPlatformData}
-            onNavigate={navigateTo}
-          />
-        ) : null}
-
-        {activeRoute === 'ingredients' ? (
-          <IngredientsPage
-            products={products}
-            onSelectProduct={handleOpenProductDetail}
-            onNavigate={navigateTo}
-          />
-        ) : null}
-
-        {activeRoute === 'locations' ? (
-          <LocationsPage
-            locations={locations}
-            loading={catalogLoading}
-            error={catalogError}
-            dbConfigured={dbConfigured}
-            onRetry={loadPlatformData}
-            onNavigate={navigateTo}
-          />
-        ) : null}
-
-        {activeRoute === 'partnership' && !authUser ? (
-          <AuthPage
-            mode="login"
-            hasAdminAccount={hasAdminAccount}
-            dbConfigured={catalogLoading ? true : dbConfigured}
-            dbDiagnostics={dbDiagnostics}
-            dbChecking={dbChecking}
-            onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
-            onNavigate={(nextRoute) => {
-              if (nextRoute === 'admin') {
-                setPostAuthRedirect('portal');
-                navigateTo('admin');
-              } else if (nextRoute === 'portal') {
-                setPostAuthRedirect('portal');
-                setPortalInitialTab('kemitraan_saya');
-                navigateTo('portal');
-              } else {
-                if (nextRoute === 'login' || nextRoute === 'register') {
-                  setPostAuthRedirect('partnership');
-                }
-                navigateTo(nextRoute);
-              }
-            }}
-            onAuthenticated={(user) => {
-              setAuthUser(user);
-              setPortalInitialTab('kemitraan_saya');
-              if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
-                setHasAdminAccount(true);
-              }
-            }}
-          />
-        ) : null}
-
-        {activeRoute === 'contact' ? (
-          <ContactPage
-            dbConfigured={catalogLoading ? true : dbConfigured}
-            dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
-            dbMessage={dbMessage}
-            onNavigate={navigateTo}
-          />
-        ) : null}
-
-        {activeRoute === 'faq' ? <FaqPage dbFaqs={dbFaqs} onNavigate={navigateTo} /> : null}
-
-        {activeRoute === 'login' || activeRoute === 'register' || activeRoute === 'forgot-password' ? (
-          <AuthPage
-            mode={activeRoute}
-            initialResetToken={pendingResetToken}
-            hasAdminAccount={hasAdminAccount}
-            dbConfigured={catalogLoading ? true : dbConfigured}
-            dbDiagnostics={dbDiagnostics}
-            dbChecking={dbChecking}
-            onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
-            onNavigate={(nextRoute) => {
-              if ((nextRoute === 'portal' || nextRoute === 'admin') && postAuthRedirect === 'partnership') {
-                setPortalInitialTab('kemitraan_saya');
-                setPostAuthRedirect('portal');
-                navigateTo('portal');
-              } else if (nextRoute === 'portal' || nextRoute === 'admin') {
-                const target: AppRoute = postAuthRedirect === 'checkout' ? 'checkout' : nextRoute;
-                setPortalInitialTab(undefined);
-                setPostAuthRedirect('portal');
-                navigateTo(target);
-              } else {
-                navigateTo(nextRoute);
-              }
-            }}
-            onAuthenticated={(user) => {
-              setAuthUser(user);
-              if (postAuthRedirect === 'partnership') {
-                setPortalInitialTab('kemitraan_saya');
-              } else {
-                setPortalInitialTab(undefined);
-              }
-              if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
-                setHasAdminAccount(true);
-              }
-            }}
-          />
-        ) : null}
-
-        {activeRoute === 'portal' ? (
-          <PortalPage
-            user={authUser}
-            initialTab={portalInitialTab}
-            unreadNotifCount={unreadNotifCount}
-            onUnreadNotifCountChange={setUnreadNotifCount}
-            products={products}
-            categories={categories}
-            wishlistItems={wishlistItems}
-            wishlistLoading={wishlistLoading}
-            cartCount={cartCount}
-            isWishlisted={isWishlisted}
-            onToggleWishlist={handleToggleWishlist}
-            onAddToCart={handleAddToCart}
-            onOpenCart={() => setCartDrawerOpen(true)}
-            onMoveWishlistToCart={handleMoveWishlistToCart}
-            onRemoveWishlistItem={handleRemoveWishlistItem}
-            onOpenProduct={handleOpenProductById}
-            onNavigate={navigateTo}
-            onVerifyNavigate={navigateToVerify}
-            onUserUpdated={setAuthUser}
-            onPublicDataChanged={loadPlatformData}
-            onLogout={handleLogout}
-          />
-        ) : null}
-
-        {activeRoute === 'verify' ? (
-          <MemberVerifyPage
-            verificationToken={verifyToken}
-            onNavigate={navigateTo}
-          />
-        ) : null}
-
-        {activeRoute === 'checkout' ? (
-          <CheckoutPage
-            items={cartItems}
-            authUser={authUser}
-            onNavigate={navigateTo}
-            onRequireAuth={(route) => {
-              setPostAuthRedirect('checkout');
-              navigateTo(route);
-            }}
-            onClearCart={handleClearCart}
-            onOrderCompleted={loadPlatformData}
-          />
-        ) : null}
-
-        {activeRoute === 'track' ? (
-          <TrackOrderPage authUser={authUser} onNavigate={navigateTo} />
-        ) : null}
-
-        {activeRoute === 'forbidden' ? (
-          <AccessDeniedPage authUser={authUser} onNavigate={navigateTo} />
-        ) : null}
-
-        {activeRoute === 'not-found' ? (
-          <NotFoundPage authUser={authUser} onNavigate={navigateTo} />
-        ) : null}
-      </main>
-
-      {activeRoute !== 'home' && activeRoute !== 'portal' ? (
-        <Footer language={language} onNavigate={navigateTo} />
-      ) : null}
-
-      {!isPortalVirtualOffice ? (
-        <MobileBottomNav
+        <PWAStatusAndUpdateBanners
+          lastSyncedAt={catalogSyncedAt}
+          onRetryConnection={loadPlatformData}
+          transactionBusy={activeRoute === 'checkout'}
+        />
+        <Header
           activeRoute={activeRoute}
           authUser={authUser}
           cartCount={cartCount}
+          unreadNotifCount={unreadNotifCount}
           language={language}
-          onNavigate={navigateTo}
+          onChangeLanguage={handleChangeLanguage}
+          onNavigate={(nextRoute) => {
+            if (nextRoute === 'portal') {
+              setPortalInitialTab(undefined);
+            }
+            if (nextRoute === 'products') {
+              setCatalogCategoryFilter('all');
+              setCatalogSearchFilter('');
+            }
+            navigateTo(nextRoute);
+          }}
+          onOpenNotifications={handleOpenNotifications}
           onOpenCart={() => setCartDrawerOpen(true)}
+          onLogout={handleLogout}
+          mobileMenuOpen={mobileMenuOpen}
+          onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+          hideOnMobile={isPortalVirtualOffice}
         />
-      ) : null}
 
-      <CartDrawer
-        open={cartDrawerOpen}
-        items={cartItems}
-        onClose={() => setCartDrawerOpen(false)}
-        onUpdateQty={handleUpdateCartQty}
-        onRemoveItem={handleRemoveCartItem}
-        onClearCart={handleClearCart}
-        onCheckout={() => {
-          setCartDrawerOpen(false);
-          navigateTo('checkout');
-        }}
-        onNavigate={navigateTo}
-      />
+        <main className="flex-1">
+          {activeRoute === 'home' ? (
+            <HomePage
+              onNavigate={navigateTo}
+              onSearchProducts={handleSearchFromHome}
+              onSelectCategory={handleSelectCategory}
+              onSelectProduct={handleOpenProductDetail}
+              onAddToCart={(product) => handleAddToCart(product, 1, null)}
+              isWishlisted={isWishlisted}
+              onToggleWishlist={(product) => handleToggleWishlist(product, null)}
+              banners={homeData?.banners}
+              sections={homeData?.sections}
+              categories={categories}
+              featuredProducts={homeData?.featuredProducts}
+              newestProducts={homeData?.newestProducts}
+              products={products}
+              productsLoading={catalogLoading}
+              publicHubs={homeData?.hubs}
+              locations={locations}
+              dbFaqs={dbFaqs}
+              dbConfigured={dbConfigured}
+              tursoConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
+            />
+          ) : null}
+
+          {activeRoute === 'about' ? (
+            <AboutPage onNavigate={navigateTo} onPageLoaded={setActivePublicPage} />
+          ) : null}
+
+          {activeRoute === 'commitment' ? (
+            <PublicCmsPage
+              slug="commitment"
+              onNavigate={navigateTo}
+              onPageLoaded={setActivePublicPage}
+            />
+          ) : null}
+
+          {activeRoute === 'privacy' ? (
+            <PublicCmsPage
+              slug="privacy"
+              onNavigate={navigateTo}
+              onPageLoaded={setActivePublicPage}
+            />
+          ) : null}
+
+          {activeRoute === 'terms' ? (
+            <PublicCmsPage
+              slug="terms"
+              onNavigate={navigateTo}
+              onPageLoaded={setActivePublicPage}
+            />
+          ) : null}
+
+          {activeRoute === 'shipping-policy' ? (
+            <PublicCmsPage
+              slug="shipping-policy"
+              onNavigate={navigateTo}
+              onPageLoaded={setActivePublicPage}
+            />
+          ) : null}
+
+          {activeRoute === 'return-policy' ? (
+            <PublicCmsPage
+              slug="return-policy"
+              onNavigate={navigateTo}
+              onPageLoaded={setActivePublicPage}
+            />
+          ) : null}
+
+          {activeRoute === 'categories' ? (
+            <CategoriesPage
+              categories={categories}
+              products={products}
+              loading={catalogLoading}
+              onSelectCategory={handleSelectCategory}
+              onNavigate={navigateTo}
+            />
+          ) : null}
+
+          {activeRoute === 'products' ? (
+            <ProductsPage
+              products={products}
+              categories={categories}
+              loading={catalogLoading}
+              error={catalogError}
+              dbConfigured={catalogLoading ? true : dbConfigured}
+              dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
+              dbTableReady={dbTableReady}
+              dbMessage={dbMessage}
+              authUser={authUser}
+              selectedProduct={selectedProduct}
+              initialCategorySlug={catalogCategoryFilter}
+              initialSearchQuery={catalogSearchFilter}
+              onSelectProduct={setSelectedProduct}
+              onAddToCart={handleAddToCart}
+              isWishlisted={isWishlisted}
+              onToggleWishlist={handleToggleWishlist}
+              onRetry={loadPlatformData}
+              onNavigate={navigateTo}
+            />
+          ) : null}
+
+          {activeRoute === 'ingredients' ? (
+            <IngredientsPage
+              products={products}
+              onSelectProduct={handleOpenProductDetail}
+              onNavigate={navigateTo}
+            />
+          ) : null}
+
+          {activeRoute === 'locations' ? (
+            <LocationsPage
+              locations={locations}
+              publicHubs={homeData?.hubs}
+              loading={catalogLoading}
+              error={catalogError}
+              dbConfigured={dbConfigured}
+              onRetry={loadPlatformData}
+              onNavigate={navigateTo}
+            />
+          ) : null}
+
+          {activeRoute === 'partnership' && !authUser ? (
+            <AuthPage
+              mode="login"
+              hasAdminAccount={hasAdminAccount}
+              dbConfigured={catalogLoading ? true : dbConfigured}
+              dbDiagnostics={dbDiagnostics}
+              dbChecking={dbChecking}
+              onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
+              onNavigate={(nextRoute) => {
+                if (nextRoute === 'admin') {
+                  setPostAuthRedirect('portal');
+                  navigateTo('admin');
+                } else if (nextRoute === 'portal') {
+                  setPostAuthRedirect('portal');
+                  setPortalInitialTab('kemitraan_saya');
+                  navigateTo('portal');
+                } else {
+                  if (nextRoute === 'login' || nextRoute === 'register') {
+                    setPostAuthRedirect('partnership');
+                  }
+                  navigateTo(nextRoute);
+                }
+              }}
+              onAuthenticated={(user) => {
+                setAuthUser(user);
+                setPortalInitialTab('kemitraan_saya');
+                if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
+                  setHasAdminAccount(true);
+                }
+              }}
+            />
+          ) : null}
+
+          {activeRoute === 'contact' ? (
+            <ContactPage
+              dbConfigured={catalogLoading ? true : dbConfigured}
+              dbConnected={catalogLoading ? true : Boolean(systemStatus?.tursoConnected)}
+              dbMessage={dbMessage}
+              contactInfo={homeData?.sections?.contact_info}
+              onNavigate={navigateTo}
+            />
+          ) : null}
+
+          {activeRoute === 'faq' ? <FaqPage dbFaqs={dbFaqs} onNavigate={navigateTo} /> : null}
+
+          {activeRoute === 'login' ||
+          activeRoute === 'register' ||
+          activeRoute === 'forgot-password' ? (
+            <AuthPage
+              mode={activeRoute}
+              initialResetToken={pendingResetToken}
+              hasAdminAccount={hasAdminAccount}
+              dbConfigured={catalogLoading ? true : dbConfigured}
+              dbDiagnostics={dbDiagnostics}
+              dbChecking={dbChecking}
+              onRefreshDatabaseStatus={() => refreshDatabaseStatus('probe')}
+              onNavigate={(nextRoute) => {
+                if (
+                  (nextRoute === 'portal' || nextRoute === 'admin') &&
+                  postAuthRedirect === 'partnership'
+                ) {
+                  setPortalInitialTab('kemitraan_saya');
+                  setPostAuthRedirect('portal');
+                  navigateTo('portal');
+                } else if (nextRoute === 'portal' || nextRoute === 'admin') {
+                  const target: AppRoute = postAuthRedirect === 'checkout' ? 'checkout' : nextRoute;
+                  setPortalInitialTab(undefined);
+                  setPostAuthRedirect('portal');
+                  navigateTo(target);
+                } else {
+                  navigateTo(nextRoute);
+                }
+              }}
+              onAuthenticated={(user) => {
+                setAuthUser(user);
+                if (postAuthRedirect === 'partnership') {
+                  setPortalInitialTab('kemitraan_saya');
+                } else {
+                  setPortalInitialTab(undefined);
+                }
+                if (user.roleCode === 'super_admin' || user.roleCode === 'admin') {
+                  setHasAdminAccount(true);
+                }
+              }}
+            />
+          ) : null}
+
+          {activeRoute === 'portal' ? (
+            <PortalPage
+              user={authUser}
+              initialTab={portalInitialTab}
+              unreadNotifCount={unreadNotifCount}
+              onUnreadNotifCountChange={setUnreadNotifCount}
+              products={products}
+              categories={categories}
+              wishlistItems={wishlistItems}
+              wishlistLoading={wishlistLoading}
+              cartCount={cartCount}
+              isWishlisted={isWishlisted}
+              onToggleWishlist={handleToggleWishlist}
+              onAddToCart={handleAddToCart}
+              onOpenCart={() => setCartDrawerOpen(true)}
+              onMoveWishlistToCart={handleMoveWishlistToCart}
+              onRemoveWishlistItem={handleRemoveWishlistItem}
+              onOpenProduct={handleOpenProductById}
+              onNavigate={navigateTo}
+              onVerifyNavigate={navigateToVerify}
+              onUserUpdated={setAuthUser}
+              onPublicDataChanged={loadPlatformData}
+              onLogout={handleLogout}
+            />
+          ) : null}
+
+          {activeRoute === 'verify' ? (
+            <MemberVerifyPage verificationToken={verifyToken} onNavigate={navigateTo} />
+          ) : null}
+
+          {activeRoute === 'checkout' ? (
+            <CheckoutPage
+              items={cartItems}
+              authUser={authUser}
+              onNavigate={navigateTo}
+              onRequireAuth={(route) => {
+                setPostAuthRedirect('checkout');
+                navigateTo(route);
+              }}
+              onClearCart={() => {
+                void handleClearCart();
+              }}
+              onOrderCompleted={loadPlatformData}
+            />
+          ) : null}
+
+          {activeRoute === 'track' ? (
+            <TrackOrderPage authUser={authUser} onNavigate={navigateTo} />
+          ) : null}
+
+          {activeRoute === 'forbidden' ? (
+            <AccessDeniedPage authUser={authUser} onNavigate={navigateTo} />
+          ) : null}
+
+          {activeRoute === 'not-found' ? (
+            <NotFoundPage authUser={authUser} onNavigate={navigateTo} />
+          ) : null}
+        </main>
+
+        {activeRoute !== 'home' && activeRoute !== 'portal' ? (
+          <Footer
+            language={language}
+            contactInfo={homeData?.sections?.contact_info}
+            onNavigate={navigateTo}
+          />
+        ) : null}
+
+        {!isPortalVirtualOffice ? (
+          <MobileBottomNav
+            activeRoute={activeRoute}
+            authUser={authUser}
+            cartCount={cartCount}
+            language={language}
+            onNavigate={(nextRoute) => {
+              if (nextRoute === 'products') {
+                setCatalogCategoryFilter('all');
+                setCatalogSearchFilter('');
+              }
+              navigateTo(nextRoute);
+            }}
+            onOpenCart={() => setCartDrawerOpen(true)}
+          />
+        ) : null}
+
+        <CartDrawer
+          open={cartDrawerOpen}
+          items={cartItems}
+          warnings={serverCart?.warnings ?? []}
+          busy={cartBusy}
+          errorMessage={cartError}
+          onClose={() => {
+            setCartDrawerOpen(false);
+            setCartError(null);
+          }}
+          onUpdateQty={(pid, qty, vid) => {
+            void handleUpdateCartQty(pid, qty, vid);
+          }}
+          onRemoveItem={(pid, vid) => {
+            void handleRemoveCartItem(pid, vid);
+          }}
+          onClearCart={() => {
+            void handleClearCart();
+          }}
+          onCheckout={() => {
+            setCartDrawerOpen(false);
+            navigateTo('checkout');
+          }}
+          onNavigate={navigateTo}
+        />
       </div>
     </LanguageContext.Provider>
   );

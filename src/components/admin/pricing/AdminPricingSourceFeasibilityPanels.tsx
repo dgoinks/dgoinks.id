@@ -183,11 +183,19 @@ export function AdminPricingSourceFeasibilityPanels({
         icon: Handshake,
         ctaLabel: '+ Produk UMKM',
       },
+      {
+        id: 'CONSIGNMENT',
+        title: 'Produk Konsinyasi / Titip Jual',
+        subtitle: 'Pembagian hasil mitra pemilik barang dan pelunasan saat produk terjual.',
+        count: data.marginSummary.consignmentProductsCount ?? 0,
+        icon: Package,
+        ctaLabel: '+ Produk Konsinyasi',
+      },
     ];
 
     return (
       <div className="space-y-4 text-xs">
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           {sourceCards.map((sc) => {
             const Icon = sc.icon;
             const active = sourceFilter === sc.id;
@@ -243,7 +251,7 @@ export function AdminPricingSourceFeasibilityPanels({
               Daftar Produk Menurut Sumber ({filteredProducts.length} produk)
             </p>
             <div className="flex flex-wrap gap-1.5">
-              {(['ALL', 'SELF_PRODUCED', 'SUPPLIER_PURCHASED', 'UMKM_LOCAL'] as const).map((key) => (
+              {(['ALL', 'SELF_PRODUCED', 'SUPPLIER_PURCHASED', 'UMKM_LOCAL', 'CONSIGNMENT'] as const).map((key) => (
                 <button
                   key={key}
                   type="button"
@@ -709,6 +717,7 @@ export function AdminPricingSourceFeasibilityPanels({
                 <option value="SELF_PRODUCED">Produksi Sendiri</option>
                 <option value="SUPPLIER_PURCHASED">Pembelian Pemasok</option>
                 <option value="UMKM_LOCAL">Produk UMKM</option>
+                <option value="CONSIGNMENT">Konsinyasi / Titip Jual</option>
               </select>
             </div>
             <div>

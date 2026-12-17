@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   Edit3,
   Package,
@@ -22,6 +23,7 @@ interface ProductDetailSheetProps {
   canEdit: boolean;
   onClose: () => void;
   onEdit: (product: PricingProductRow) => void;
+  onArchive?: (product: PricingProductRow) => void;
 }
 
 const STATUS_LABELS: Record<string, { text: string; cls: string }> = {
@@ -36,6 +38,7 @@ export function ProductDetailSheet({
   canEdit,
   onClose,
   onEdit,
+  onArchive,
 }: ProductDetailSheetProps) {
   const [imgError, setImgError] = useState(false);
 
@@ -124,9 +127,14 @@ export function ProductDetailSheet({
               <p className="text-[#68716B]">
                 {[
                   product.categoryName || 'Tanpa Kategori',
+                  product.brandName ? `Merek: ${product.brandName}` : null,
                   product.unitLabel,
                   product.weightVolumeLabel,
-                  product.supplierOrUmkmName ? `Mitra: ${product.supplierOrUmkmName}` : null,
+                  product.consignmentPartnerName
+                    ? `Konsinyasi: ${product.consignmentPartnerName}`
+                    : product.supplierOrUmkmName
+                      ? `Mitra: ${product.supplierOrUmkmName}`
+                      : null,
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -361,7 +369,7 @@ export function ProductDetailSheet({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2.5 border-t border-[#E7EBE8] bg-[#F8FAF8] px-4 py-3.5 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E7EBE8] bg-[#F8FAF8] px-4 py-3.5 sm:px-6">
           <button
             type="button"
             onClick={onClose}
@@ -369,19 +377,34 @@ export function ProductDetailSheet({
           >
             Tutup
           </button>
-          {canEdit ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onEdit(product);
-              }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-[12px] bg-[#174B3D] px-5 text-xs font-bold text-[#FFFFFF] hover:bg-[#123B30] cursor-pointer"
-            >
-              <Edit3 className="h-4 w-4" aria-hidden="true" />
-              <span>Edit Produk &amp; Harga</span>
-            </button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && onArchive && product.status !== 'archived' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onArchive(product);
+                }}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[12px] border border-[#F4CCD1] bg-[#FCEEEF] px-4 text-xs font-bold text-[#9F303F] hover:bg-[#F9DCDF] cursor-pointer"
+              >
+                <Archive className="h-4 w-4" aria-hidden="true" />
+                <span>Arsipkan</span>
+              </button>
+            ) : null}
+            {canEdit ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onEdit(product);
+                }}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-[12px] bg-[#174B3D] px-5 text-xs font-bold text-[#FFFFFF] hover:bg-[#123B30] cursor-pointer"
+              >
+                <Edit3 className="h-4 w-4" aria-hidden="true" />
+                <span>Edit Produk &amp; Harga</span>
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

@@ -9,11 +9,11 @@ interface StatusBadgeProps {
 
 const TONE_MAP: Record<BadgeTone, { classes: string; Icon: typeof CheckCircle2 }> = {
   success: {
-    classes: 'text-[#28643B] bg-[#DDF2C5] border-[#75B843]/40',
+    classes: 'text-[#174B3D] bg-[#EAF6E5] border-[#8FD85B]/55',
     Icon: CheckCircle2,
   },
   warning: {
-    classes: 'text-[#664A12] bg-[#FFF5DD] border-[#D8C49A]',
+    classes: 'text-[#664A12] bg-[#FFF8E6] border-[#D8C49A]',
     Icon: Clock,
   },
   error: {
@@ -21,11 +21,11 @@ const TONE_MAP: Record<BadgeTone, { classes: string; Icon: typeof CheckCircle2 }
     Icon: AlertCircle,
   },
   info: {
-    classes: 'text-[#0E5A75] bg-[#E8F8FE] border-[#63C6E8]/60',
+    classes: 'text-[#174B3D] bg-[#F8FAF8] border-[#174B3D]/25',
     Icon: Info,
   },
   neutral: {
-    classes: 'text-[#5A695E] bg-[#FAFFF4] border-[#DCE8D0]',
+    classes: 'text-[#68716B] bg-[#F8FAF8] border-[#E7EBE8]',
     Icon: Info,
   },
 };
@@ -34,7 +34,7 @@ export function StatusBadge({ tone, label }: StatusBadgeProps) {
   const { classes, Icon } = TONE_MAP[tone];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${classes}`}
+      className={`inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${classes}`}
     >
       <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span>{label}</span>

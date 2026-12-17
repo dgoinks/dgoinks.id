@@ -233,9 +233,19 @@ export async function getFastTursoHealthReport(): Promise<FastTursoHealthReport>
   }
 
   try {
-    await client.execute('SELECT 1');
-    const tablesRes = await client.execute(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+    const withTimeout = <T>(promise: Promise<T>, label: string): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error(`${label} timed out after 4000ms`)), 4000)
+        ),
+      ]);
+    await withTimeout(client.execute('SELECT 1'), 'Turso health ping');
+    const tablesRes = await withTimeout(
+      client.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+      ),
+      'Turso table inspection'
     );
     const latencyMs = Math.max(1, Date.now() - startedAt);
     const existingNames = new Set(

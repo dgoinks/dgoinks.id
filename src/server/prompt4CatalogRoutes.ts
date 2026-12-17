@@ -24,6 +24,7 @@ import {
   validateSkuCode,
   type PriceTierType,
 } from '../shared/operations';
+import { validatePhysicalProductKind } from '../shared/centralPricing';
 import { normalizeSlug } from './auth';
 import { uploadMediaAsset } from './cloudinaryService';
 import { recordActivityEvent } from './notificationEngine';
@@ -370,6 +371,11 @@ export function registerPrompt4CatalogRoutes(app: Express) {
       }
     }
 
+    const kindCheck = validatePhysicalProductKind(req.body?.productKind);
+    if (!kindCheck.valid) {
+      return res.status(400).json({ ok: false, message: kindCheck.error });
+    }
+
     const statusRaw = String(req.body?.status ?? 'active').trim();
     if (!PRODUCT_STATUSES.includes(statusRaw as (typeof PRODUCT_STATUSES)[number])) {
       return res.status(400).json({ ok: false, message: 'Invalid product status.' });
@@ -536,6 +542,13 @@ export function registerPrompt4CatalogRoutes(app: Express) {
       const nowIso = new Date().toISOString();
       const updates: Record<string, unknown> = { updatedAt: nowIso };
 
+      if (req.body?.productKind !== undefined) {
+        const kindCheck = validatePhysicalProductKind(req.body.productKind);
+        if (!kindCheck.valid) {
+          return res.status(400).json({ ok: false, message: kindCheck.error });
+        }
+        updates.productKind = 'physical';
+      }
       if (typeof req.body?.name === 'string') {
         if (req.body.name.trim().length < 2) {
           return res.status(400).json({ ok: false, message: 'Product name must be at least 2 characters.' });

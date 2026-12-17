@@ -12,21 +12,21 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-[#A8D92F] text-[#17211B] hover:bg-[#97C822] active:bg-[#75B843] font-semibold border border-[#75B843]/45 shadow-[0_2px_8px_rgba(40,100,59,0.08)]',
+    'bg-[#8FD85B] text-[#171A18] hover:bg-[#82CC4E] active:bg-[#73BC42] font-semibold border border-[#74B944]/50 shadow-[0_2px_8px_rgba(23,75,61,0.08)]',
   deep:
-    'bg-[#28643B] text-[#FAFFF4] hover:bg-[#1E502E] active:bg-[#173F24] font-semibold border border-[#28643B] shadow-[0_2px_8px_rgba(40,100,59,0.16)]',
+    'bg-[#174B3D] text-[#FFFFFF] hover:bg-[#113A2F] active:bg-[#0D2E25] font-semibold border border-[#174B3D] shadow-[0_2px_8px_rgba(23,75,61,0.16)]',
   secondary:
-    'bg-[#DDF2C5] text-[#28643B] hover:bg-[#CEEAAD] active:bg-[#BFE09A] font-semibold border border-[#75B843]/35',
+    'bg-[#EAF6E5] text-[#174B3D] hover:bg-[#DCF0D4] active:bg-[#CBE7C0] font-semibold border border-[#8FD85B]/45',
   sky:
-    'bg-[#63C6E8] text-[#0C3545] hover:bg-[#4FB7DC] active:bg-[#3FA5CA] font-semibold border border-[#45AED3]/50',
+    'bg-[#EAF6E5] text-[#174B3D] hover:bg-[#DCF0D4] active:bg-[#CBE7C0] font-semibold border border-[#174B3D]/20',
   outline:
-    'bg-[#FAFFF4] text-[#17211B] hover:bg-[#DDF2C5]/45 active:bg-[#DDF2C5]/70 font-medium border border-[#DCE8D0]',
+    'bg-[#FFFFFF] text-[#171A18] hover:bg-[#F8FAF8] active:bg-[#EAF6E5] font-medium border border-[#E7EBE8]',
   ghost:
-    'bg-transparent text-[#5A695E] hover:text-[#28643B] hover:bg-[#DDF2C5]/40 font-medium border border-transparent',
+    'bg-transparent text-[#68716B] hover:text-[#174B3D] hover:bg-[#EAF6E5]/60 font-medium border border-transparent',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: 'min-h-[38px] px-3.5 py-1.5 text-sm rounded-[12px]',
+  sm: 'min-h-[40px] px-3.5 py-1.5 text-sm rounded-[12px]',
   md: 'min-h-[44px] px-5 py-2.5 text-sm rounded-[14px]',
   lg: 'min-h-[48px] px-6 py-3 text-base rounded-[14px]',
 };
@@ -43,7 +43,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B] focus-visible:ring-offset-2 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${
+      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#174B3D] focus-visible:ring-offset-2 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${
         fullWidth ? 'w-full' : ''
       } ${className}`}
       {...props}

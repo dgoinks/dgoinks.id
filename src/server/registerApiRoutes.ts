@@ -14,6 +14,8 @@ import {
 import {
   contactInquiries,
   faqs,
+  hubProfiles,
+  inventoryBalances,
   inventoryStocks,
   partnerProfiles,
   productCategories,
@@ -21,10 +23,12 @@ import {
   productPrices,
   products,
   productVariants,
+  warehouses,
 } from '../db/schema';
 import {
   filterCatalogProducts,
   filterPublicLocations,
+  paginateItems,
   parseGalleryImages,
   sortCatalogProducts,
   toPublicLocationRecord,
@@ -58,6 +62,10 @@ import { registerCentralPricingRoutes } from './centralPricingRoutes';
 import { registerPwaPushRoutes } from './pwaPushRoutes';
 import { registerAffiliateCenterRoutes } from './affiliateCenterRoutes';
 import { loadActivePricingContext, resolveProductTierWithContext } from './centralPricingHelpers';
+import {
+  loadActiveCatalogProductsForPublic,
+  registerPublicWebsiteRoutes,
+} from './publicWebsiteRoutes';
 
 function isMissingTableError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -200,7 +208,7 @@ export function registerApiRoutes(
     }
   });
 
-  // 4. Product Catalog (server-side Turso query with search, category, sort & real stock)
+  // 4. Product Catalog (server-side Turso query with search, category, price range, sort, pagination & real stock)
   app.get('/api/products', async (req: Request, res: Response) => {
     const config = getTursoConfigStatus();
     const db = getDb();
@@ -209,6 +217,10 @@ export function registerApiRoutes(
         configured: false,
         tableReady: false,
         items: [],
+        total: 0,
+        page: 1,
+        limit: 12,
+        totalPages: 1,
         message: config.message,
       });
     }
@@ -218,201 +230,51 @@ export function registerApiRoutes(
     const sortBy = (
       typeof req.query.sort === 'string' ? req.query.sort : 'featured'
     ) as ProductSortOption;
+    const minPriceRaw = req.query.minPrice != null ? Number(req.query.minPrice) : null;
+    const maxPriceRaw = req.query.maxPrice != null ? Number(req.query.maxPrice) : null;
+    const minPrice = minPriceRaw != null && Number.isFinite(minPriceRaw) ? minPriceRaw : null;
+    const maxPrice = maxPriceRaw != null && Number.isFinite(maxPriceRaw) ? maxPriceRaw : null;
+    const featuredOnly = req.query.featured === '1' || req.query.featured === 'true';
+    const inStockOnly = req.query.inStock === '1' || req.query.inStock === 'true';
+    const pageParam = req.query.page != null ? Number(req.query.page) : null;
+    const limitParam = req.query.limit != null ? Number(req.query.limit) : null;
 
     try {
-      const rows = await db
-        .select({
-          id: products.id,
-          categoryId: products.categoryId,
-          categoryName: productCategories.name,
-          categorySlug: productCategories.slug,
-          slug: products.slug,
-          sku: products.sku,
-          name: products.name,
-          shortDescription: products.shortDescription,
-          description: products.description,
-          naturalIngredients: products.naturalIngredients,
-          nutritionInfo: products.nutritionInfo,
-          verifiedBenefits: products.verifiedBenefits,
-          intendedUse: products.intendedUse,
-          packagingInfo: products.packagingInfo,
-          storageInstructions: products.storageInstructions,
-          originInfo: products.originInfo,
-          halalReference: products.halalReference,
-          unitLabel: products.unitLabel,
-          priceAmount: products.priceAmount,
-          currency: products.currency,
-          imageUrl: products.imageUrl,
-          galleryImagesJson: products.galleryImagesJson,
-          status: products.status,
-          isFeatured: products.isFeatured,
-          affiliateEligible: products.affiliateEligible,
-          commissionRateBps: products.commissionRateBps,
-          commissionCalculationBasis: products.commissionCalculationBasis,
-          commissionEligibilityStatus: products.commissionEligibilityStatus,
-        })
-        .from(products)
-        .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
-        .where(eq(products.status, 'active'))
-        .orderBy(desc(products.isFeatured), asc(products.name));
-
       const sessionUser = await resolveSessionUser(req).catch(() => null);
-      const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === 'approved';
+      const mapped = await loadActiveCatalogProductsForPublic(db, sessionUser);
 
-      const productIds = rows.map((r) => r.id);
-      const nowIso = new Date().toISOString();
-      const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
-        db
-          .select({
-            productId: inventoryStocks.productId,
-            totalAvailable: sql<number>`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`,
-          })
-          .from(inventoryStocks)
-          .groupBy(inventoryStocks.productId),
-        db
-          .select()
-          .from(productVariants)
-          .where(eq(productVariants.status, 'active'))
-          .orderBy(asc(productVariants.sortOrder), asc(productVariants.variantName)),
-        db
-          .select()
-          .from(productImages)
-          .orderBy(desc(productImages.isPrimary), asc(productImages.sortOrder)),
-        db.select().from(productPrices).where(eq(productPrices.isActive, true)),
-        loadActivePricingContext(db, productIds, nowIso),
-      ]);
-
-      const stockByProductId = new Map<string, number>();
-      for (const s of stockRows) {
-        stockByProductId.set(s.productId, Number(s.totalAvailable ?? 0));
-      }
-
-      const varsByProd = new Map<string, typeof varRows>();
-      for (const v of varRows) {
-        const list = varsByProd.get(v.productId) ?? [];
-        list.push(v);
-        varsByProd.set(v.productId, list);
-      }
-
-      const imgsByProd = new Map<string, string[]>();
-      for (const im of imgRows) {
-        const list = imgsByProd.get(im.productId) ?? [];
-        if (!list.includes(im.imageUrl)) list.push(im.imageUrl);
-        imgsByProd.set(im.productId, list);
-      }
-
-      const pricesByProd = new Map<string, typeof priceRows>();
-      for (const pr of priceRows) {
-        const list = pricesByProd.get(pr.productId) ?? [];
-        list.push(pr);
-        pricesByProd.set(pr.productId, list);
-      }
-
-      const mapped: ProductRecord[] = rows.map((row) => {
-        const pPrices = pricesByProd.get(row.id) ?? [];
-        const buyerTier =
-          sessionUser && sessionUser.roleCode !== 'guest_customer'
-            ? isApprovedPartner && sessionUser.roleCode === 'reseller'
-              ? 'reseller'
-              : 'member'
-            : 'retail';
-        const scheduledRetail = resolveProductTierWithContext({
-          candidates: pricingCtx.candidates,
-          policy: pricingCtx.policy,
-          productId: row.id,
-          priceType: 'retail',
-          fallbackBasePrice: row.priceAmount,
-          atIso: nowIso,
-        });
-        const scheduledTierPrice =
-          resolveProductTierWithContext({
-            candidates: pricingCtx.candidates,
-            policy: pricingCtx.policy,
-            productId: row.id,
-            priceType: buyerTier,
-            fallbackBasePrice: scheduledRetail,
-            atIso: nowIso,
-          }) ?? scheduledRetail;
-
-        const managedGallery = imgsByProd.get(row.id) ?? [];
-        const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
-        for (const u of managedGallery) {
-          if (!mergedGallery.includes(u)) mergedGallery.push(u);
-        }
-
-        // Strict confidentiality: Public/Guest/Member/Reseller/Affiliate NEVER see Hub procurement price or HPP
-        const canSeeHubPrice =
-          sessionUser?.roleCode === 'admin' ||
-          sessionUser?.roleCode === 'super_admin' ||
-          (isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === 'dgoinks_hub');
-        const visibleTiers = pPrices
-          .filter((pr) => {
-            if (pr.priceType === 'retail') return true;
-            if (!sessionUser) return false;
-            if (pr.priceType === 'member') return true;
-            if (pr.priceType === 'hub') return canSeeHubPrice;
-            return isApprovedPartner || sessionUser.roleCode === 'admin' || sessionUser.roleCode === 'super_admin';
-          })
-          .map((pr) => {
-            if (pr.variantId === null && pr.minQty <= 1) {
-              const effectiveAmt = resolveProductTierWithContext({
-                candidates: pricingCtx.candidates,
-                policy: pricingCtx.policy,
-                productId: row.id,
-                priceType: pr.priceType,
-                fallbackBasePrice: pr.amount,
-                atIso: nowIso,
-              });
-              if (effectiveAmt != null && effectiveAmt > 0) {
-                return { ...pr, amount: effectiveAmt };
-              }
-            }
-            return pr;
-          });
-
-        return {
-          id: row.id,
-          categoryId: row.categoryId,
-          categoryName: row.categoryName,
-          categorySlug: row.categorySlug,
-          slug: row.slug,
-          sku: row.sku,
-          name: row.name,
-          shortDescription: row.shortDescription,
-          description: row.description,
-          naturalIngredients: row.naturalIngredients,
-          nutritionInfo: row.nutritionInfo,
-          verifiedBenefits: row.verifiedBenefits,
-          intendedUse: row.intendedUse,
-          packagingInfo: row.packagingInfo,
-          storageInstructions: row.storageInstructions,
-          originInfo: row.originInfo,
-          halalReference: row.halalReference,
-          unitLabel: row.unitLabel,
-          priceAmount: scheduledTierPrice,
-          currency: row.currency,
-          imageUrl: managedGallery[0] ?? row.imageUrl,
-          galleryImages: mergedGallery,
-          availableStock: stockByProductId.has(row.id) ? stockByProductId.get(row.id)! : null,
-          variants: varsByProd.get(row.id) ?? [],
-          tierPrices: visibleTiers,
-          status: row.status,
-          isFeatured: Boolean(row.isFeatured),
-          affiliateEligible: Boolean(row.affiliateEligible),
-          commissionRateBps: row.commissionRateBps ?? null,
-          commissionCalculationBasis: row.commissionCalculationBasis ?? 'net_eligible_product_sales',
-          commissionEligibilityStatus: row.commissionEligibilityStatus ?? 'not_configured',
-        };
-      });
-
-      const filtered = sortCatalogProducts(
-        filterCatalogProducts(mapped, query, categorySlug),
+      const sorted = sortCatalogProducts(
+        filterCatalogProducts(mapped, query, categorySlug, {
+          minPrice,
+          maxPrice,
+          featuredOnly,
+          inStockOnly,
+        }),
         sortBy
       );
+
+      if (pageParam != null && Number.isFinite(pageParam)) {
+        const paged = paginateItems(sorted, pageParam, limitParam ?? 12);
+        return res.json({
+          configured: true,
+          tableReady: true,
+          ...paged,
+        });
+      }
+
+      const items =
+        limitParam != null && Number.isFinite(limitParam) && limitParam > 0
+          ? sorted.slice(0, Math.floor(limitParam))
+          : sorted;
+
       return res.json({
         configured: true,
         tableReady: true,
-        items: filtered,
+        items,
+        total: sorted.length,
+        page: 1,
+        limit: items.length || 12,
+        totalPages: 1,
       });
     } catch (err) {
       if (isMissingTableError(err)) {
@@ -420,6 +282,10 @@ export function registerApiRoutes(
           configured: true,
           tableReady: false,
           items: [],
+          total: 0,
+          page: 1,
+          limit: 12,
+          totalPages: 1,
           message:
             'Turso is connected, but the "products" table has not been migrated yet. Run Drizzle migrations after inspecting existing tables.',
         });
@@ -433,7 +299,7 @@ export function registerApiRoutes(
     }
   });
 
-  // 5. Product Detail by slug
+  // 5. Product Detail by slug (strictly active products only, with related products & HUB stock info)
   app.get('/api/products/:slug', async (req: Request, res: Response) => {
     const config = getTursoConfigStatus();
     const db = getDb();
@@ -445,169 +311,87 @@ export function registerApiRoutes(
     }
 
     try {
-      const slug = String(req.params.slug ?? '');
-      const rows = await db
-        .select({
-          id: products.id,
-          categoryId: products.categoryId,
-          categoryName: productCategories.name,
-          categorySlug: productCategories.slug,
-          slug: products.slug,
-          sku: products.sku,
-          name: products.name,
-          shortDescription: products.shortDescription,
-          description: products.description,
-          naturalIngredients: products.naturalIngredients,
-          nutritionInfo: products.nutritionInfo,
-          verifiedBenefits: products.verifiedBenefits,
-          intendedUse: products.intendedUse,
-          packagingInfo: products.packagingInfo,
-          storageInstructions: products.storageInstructions,
-          originInfo: products.originInfo,
-          halalReference: products.halalReference,
-          unitLabel: products.unitLabel,
-          priceAmount: products.priceAmount,
-          currency: products.currency,
-          imageUrl: products.imageUrl,
-          galleryImagesJson: products.galleryImagesJson,
-          status: products.status,
-          isFeatured: products.isFeatured,
-          affiliateEligible: products.affiliateEligible,
-          commissionRateBps: products.commissionRateBps,
-          commissionCalculationBasis: products.commissionCalculationBasis,
-          commissionEligibilityStatus: products.commissionEligibilityStatus,
-        })
-        .from(products)
-        .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
-        .where(eq(products.slug, slug))
-        .limit(1);
+      const slug = String(req.params.slug ?? '').trim();
+      const sessionUser = await resolveSessionUser(req).catch(() => null);
+      const activeCatalog = await loadActiveCatalogProductsForPublic(db, sessionUser);
+      const item = activeCatalog.find((p) => p.slug === slug);
 
-      if (rows.length === 0) {
+      if (!item) {
         return res.status(404).json({ message: 'Product record not found.' });
       }
 
-      const row = rows[0];
-      const sessionUser = await resolveSessionUser(req).catch(() => null);
-      const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === 'approved';
+      const sameCategory = activeCatalog.filter(
+        (p) => p.id !== item.id && item.categoryId && p.categoryId === item.categoryId
+      );
+      const fallbackOthers = activeCatalog.filter(
+        (p) => p.id !== item.id && (!item.categoryId || p.categoryId !== item.categoryId)
+      );
+      const relatedProducts = [...sameCategory, ...fallbackOthers].slice(0, 4);
 
-      const nowIso = new Date().toISOString();
-      const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
+      const [approvedHubs, hubProfileRows, whRows, balRows, legStockRows] = await Promise.all([
         db
           .select({
-            totalAvailable: sql<number>`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`,
+            id: partnerProfiles.id,
+            businessName: partnerProfiles.businessName,
+            cityProvince: partnerProfiles.cityProvince,
+            publicAddress: partnerProfiles.publicAddress,
+          })
+          .from(partnerProfiles)
+          .where(
+            and(
+              eq(partnerProfiles.partnerTier, 'dgoinks_hub'),
+              eq(partnerProfiles.verificationStatus, 'approved'),
+              eq(partnerProfiles.isPublicListed, true)
+            )
+          ),
+        db.select().from(hubProfiles),
+        db.select().from(warehouses).where(eq(warehouses.status, 'active')),
+        db
+          .select({
+            warehouseId: inventoryBalances.warehouseId,
+            qty: sql<number>`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`,
+          })
+          .from(inventoryBalances)
+          .where(eq(inventoryBalances.productId, item.id))
+          .groupBy(inventoryBalances.warehouseId),
+        db
+          .select({
+            partnerProfileId: inventoryStocks.partnerProfileId,
+            qty: sql<number>`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`,
           })
           .from(inventoryStocks)
-          .where(eq(inventoryStocks.productId, row.id)),
-        db
-          .select()
-          .from(productVariants)
-          .where(and(eq(productVariants.productId, row.id), eq(productVariants.status, 'active')))
-          .orderBy(asc(productVariants.sortOrder), asc(productVariants.variantName)),
-        db
-          .select()
-          .from(productImages)
-          .where(eq(productImages.productId, row.id))
-          .orderBy(desc(productImages.isPrimary), asc(productImages.sortOrder)),
-        db
-          .select()
-          .from(productPrices)
-          .where(and(eq(productPrices.productId, row.id), eq(productPrices.isActive, true))),
-        loadActivePricingContext(db, [row.id], nowIso),
+          .where(eq(inventoryStocks.productId, item.id))
+          .groupBy(inventoryStocks.partnerProfileId),
       ]);
 
-      const buyerTier =
-        sessionUser && sessionUser.roleCode !== 'guest_customer'
-          ? isApprovedPartner && sessionUser.roleCode === 'reseller'
-            ? 'reseller'
-            : 'member'
-          : 'retail';
-      const scheduledRetail = resolveProductTierWithContext({
-        candidates: pricingCtx.candidates,
-        policy: pricingCtx.policy,
-        productId: row.id,
-        priceType: 'retail',
-        fallbackBasePrice: row.priceAmount,
-        atIso: nowIso,
+      const hpByPartner = new Map(hubProfileRows.map((h) => [h.partnerProfileId, h]));
+      const whByPartner = new Map(
+        whRows.filter((w) => Boolean(w.partnerProfileId)).map((w) => [w.partnerProfileId!, w.id])
+      );
+      const balByWh = new Map(balRows.map((b) => [b.warehouseId, Number(b.qty ?? 0)]));
+      const legByPartner = new Map(
+        legStockRows.filter((s) => Boolean(s.partnerProfileId)).map((s) => [s.partnerProfileId!, Number(s.qty ?? 0)])
+      );
+
+      const hubAvailability = approvedHubs.map((hub) => {
+        const hp = hpByPartner.get(hub.id);
+        const whId = whByPartner.get(hub.id);
+        const qty = Math.max(whId ? balByWh.get(whId) ?? 0 : 0, legByPartner.get(hub.id) ?? 0);
+        return {
+          id: hub.id,
+          businessName: hub.businessName,
+          cityProvince: hub.cityProvince,
+          supportsPickup: hp ? Boolean(hp.pickupEnabled) : true,
+          supportsLocalDelivery: hp ? Boolean(hp.deliveryEnabled) : true,
+          availableQuantity: qty,
+        };
       });
-      const scheduledTierPrice =
-        resolveProductTierWithContext({
-          candidates: pricingCtx.candidates,
-          policy: pricingCtx.policy,
-          productId: row.id,
-          priceType: buyerTier,
-          fallbackBasePrice: scheduledRetail,
-          atIso: nowIso,
-        }) ?? scheduledRetail;
 
-      const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
-      for (const im of imgRows) {
-        if (!mergedGallery.includes(im.imageUrl)) mergedGallery.push(im.imageUrl);
-      }
-
-      const canSeeHubPrice =
-        sessionUser?.roleCode === 'admin' ||
-        sessionUser?.roleCode === 'super_admin' ||
-        (isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === 'dgoinks_hub');
-      const visibleTiers = priceRows
-        .filter((pr) => {
-          if (pr.priceType === 'retail') return true;
-          if (!sessionUser) return false;
-          if (pr.priceType === 'member') return true;
-          if (pr.priceType === 'hub') return canSeeHubPrice;
-          return isApprovedPartner || sessionUser.roleCode === 'admin' || sessionUser.roleCode === 'super_admin';
-        })
-        .map((pr) => {
-          if (pr.variantId === null && pr.minQty <= 1) {
-            const effectiveAmt = resolveProductTierWithContext({
-              candidates: pricingCtx.candidates,
-              policy: pricingCtx.policy,
-              productId: row.id,
-              priceType: pr.priceType,
-              fallbackBasePrice: pr.amount,
-              atIso: nowIso,
-            });
-            if (effectiveAmt != null && effectiveAmt > 0) {
-              return { ...pr, amount: effectiveAmt };
-            }
-          }
-          return pr;
-        });
-
-      const item: ProductRecord = {
-        id: row.id,
-        categoryId: row.categoryId,
-        categoryName: row.categoryName,
-        categorySlug: row.categorySlug,
-        slug: row.slug,
-        sku: row.sku,
-        name: row.name,
-        shortDescription: row.shortDescription,
-        description: row.description,
-        naturalIngredients: row.naturalIngredients,
-        nutritionInfo: row.nutritionInfo,
-        verifiedBenefits: row.verifiedBenefits,
-        intendedUse: row.intendedUse,
-        packagingInfo: row.packagingInfo,
-        storageInstructions: row.storageInstructions,
-        originInfo: row.originInfo,
-        halalReference: row.halalReference,
-        unitLabel: row.unitLabel,
-        priceAmount: scheduledTierPrice,
-        currency: row.currency,
-        imageUrl: imgRows[0]?.imageUrl ?? row.imageUrl,
-        galleryImages: mergedGallery,
-        availableStock: stockRows.length > 0 ? Number(stockRows[0].totalAvailable ?? 0) : null,
-        variants: varRows,
-        tierPrices: visibleTiers,
-        status: row.status,
-        isFeatured: Boolean(row.isFeatured),
-        affiliateEligible: Boolean(row.affiliateEligible),
-        commissionRateBps: row.commissionRateBps ?? null,
-        commissionCalculationBasis: row.commissionCalculationBasis ?? 'net_eligible_product_sales',
-        commissionEligibilityStatus: row.commissionEligibilityStatus ?? 'not_configured',
-      };
-
-      return res.json({ item });
+      return res.json({
+        item,
+        relatedProducts,
+        hubAvailability,
+      });
     } catch (err) {
       return res.status(500).json({
         message: err instanceof Error ? err.message : 'Unable to load product detail.',
@@ -849,4 +633,7 @@ export function registerApiRoutes(
 
   // 24. Super Admin 18-Menu Affiliate Oversight Center & 8-Stage Traceability
   registerAffiliateCenterRoutes(app);
+
+  // 25. Prompt 03 Public Website CMS, Persistent Server Cart, Hubs & Technical SEO
+  registerPublicWebsiteRoutes(app);
 }

@@ -6,12 +6,14 @@ import {
   inventoryBalances,
   inventoryMovements,
   inventoryStocks,
+  orderItems,
   pricingBundleItems,
   pricingBundles,
   pricingChangeLogs,
   pricingChangeProposals,
   pricingPromotionUsages,
   pricingPromotions,
+  productBrands,
   productCategories,
   productHppProfiles,
   productImages,
@@ -29,18 +31,25 @@ import {
   calculateProcurementOrUmkmHpp,
   calculateProductHppFromBreakdown,
   canTransitionPriceProposal,
+  COST_ALLOCATION_METHODS,
   DEFAULT_CENTRAL_PRICING_POLICY,
   evaluatePricingEligibility,
   evaluatePromotionForOrderLines,
   HPP_COMPLETENESS_STATUSES,
   PRODUCT_SOURCE_TYPES,
+  PROMO_BURDEN_BEARERS,
+  resolvePromoCostSplit,
   ROUNDING_MODES,
   simulateCentralPricing,
+  simulateMultiScenarioPricing,
+  validatePhysicalProductKind,
   validatePromotionMarginGuard,
   type CentralPricingPolicy,
+  type CostAllocationMethod,
   type HppCompletenessStatus,
   type PriceProposalStatus,
   type ProductSourceType,
+  type PromoBurdenBearer,
   type RoundingMode,
 } from '../shared/centralPricing';
 import {
@@ -366,6 +375,7 @@ export function registerCentralPricingRoutes(app: Express) {
 
       const [
         cats,
+        brandRows,
         prods,
         vars,
         basePrices,
@@ -384,6 +394,7 @@ export function registerCentralPricingRoutes(app: Express) {
         supplierRows,
       ] = await Promise.all([
         db.select().from(productCategories).orderBy(asc(productCategories.sortOrder), asc(productCategories.name)),
+        db.select().from(productBrands).orderBy(desc(productBrands.isOwnBrand), asc(productBrands.name)),
         db.select().from(products).orderBy(desc(products.createdAt), asc(products.name)),
         db.select().from(productVariants).orderBy(asc(productVariants.sortOrder)),
         db.select().from(productPrices),
@@ -403,6 +414,7 @@ export function registerCentralPricingRoutes(app: Express) {
       ]);
 
       const catMap = new Map(cats.map((c) => [c.id, c]));
+      const brandMap = new Map(brandRows.map((b) => [b.id, b]));
       const userMap = new Map(userRows.map((u) => [u.id, u]));
       const whMap = new Map(whRows.map((w) => [w.id, w]));
       const supplierMap = new Map(supplierRows.map((s) => [s.id, s]));
@@ -520,16 +532,21 @@ export function registerCentralPricingRoutes(app: Express) {
         const totalAvailBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityAvailable ?? 0), 0);
         const totalReservedBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityReserved ?? 0), 0);
         const totalIncomingBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityIncoming ?? 0), 0);
+        const totalDamagedBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityDamaged ?? 0), 0);
+        const totalExpiredBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityExpired ?? 0), 0);
         const fallbackAvail = stockFallbackRows
           .filter((s) => s.productId === p.id)
           .reduce((sum, s) => sum + Number(s.quantityAvailable ?? 0), 0);
 
         return {
           ...p,
+          brandName: p.brandId ? brandMap.get(p.brandId)?.name ?? p.brandName ?? null : p.brandName ?? null,
           sourceType,
           supplierId: p.supplierId ?? activeHpp?.supplierId ?? null,
           supplierOrUmkmName,
           hppCompletenessStatus,
+          hppDetailStatus: activeHpp?.hppDetailStatus ?? (unknownCostFields.length > 0 ? 'BELUM_TERPERINCI' : hppUnitAmount ? 'SUDAH_DIHITUNG' : 'BELUM_TERPERINCI'),
+          costAllocationMethod: activeHpp?.costAllocationMethod ?? 'equal_unit',
           pricingEligibilityStatus: eligibility.status,
           unknownCostFields,
           imageUrl: primaryImage,
@@ -550,12 +567,17 @@ export function registerCentralPricingRoutes(app: Express) {
           availableStock: prodBalances.length > 0 ? totalAvailBal : fallbackAvail,
           reservedStock: totalReservedBal,
           incomingStock: totalIncomingBal,
+          damagedStock: totalDamagedBal,
+          expiredStock: totalExpiredBal,
           stockByWarehouse: prodBalances.map((b) => ({
             warehouseId: b.warehouseId,
             warehouseName: whMap.get(b.warehouseId)?.name ?? b.warehouseId,
             warehouseType: whMap.get(b.warehouseId)?.warehouseType ?? 'main',
             quantityAvailable: Number(b.quantityAvailable ?? 0),
             quantityReserved: Number(b.quantityReserved ?? 0),
+            quantityIncoming: Number(b.quantityIncoming ?? 0),
+            quantityDamaged: Number(b.quantityDamaged ?? 0),
+            quantityExpired: Number(b.quantityExpired ?? 0),
             reorderThreshold: Number(b.reorderThreshold ?? 10),
           })),
           simulation,
@@ -573,6 +595,7 @@ export function registerCentralPricingRoutes(app: Express) {
         selfProducedCount: enrichedProducts.filter((p) => p.sourceType === 'SELF_PRODUCED').length,
         supplierProductsCount: enrichedProducts.filter((p) => p.sourceType === 'SUPPLIER_PURCHASED').length,
         umkmProductsCount: enrichedProducts.filter((p) => p.sourceType === 'UMKM_LOCAL').length,
+        consignmentProductsCount: enrichedProducts.filter((p) => p.sourceType === 'CONSIGNMENT').length,
         layakCount: enrichedProducts.filter((p) => p.eligibility.status === 'LAYAK').length,
         perluTinjauanCount: enrichedProducts.filter((p) => p.eligibility.status === 'PERLU_TINJAUAN').length,
         tidakLayakCount: enrichedProducts.filter((p) => p.eligibility.status === 'TIDAK_LAYAK').length,
@@ -598,6 +621,7 @@ export function registerCentralPricingRoutes(app: Express) {
         ok: true,
         policy,
         categories: cats,
+        brands: brandRows,
         suppliers: supplierRows.map((s) => ({ ...s, city: s.cityProvince })),
         warehouses: whRows.filter((w) => w.status === 'active'),
         products: enrichedProducts,
@@ -665,6 +689,10 @@ export function registerCentralPricingRoutes(app: Express) {
           return res.status(409).json({ ok: false, message: `SKU "${cleanSku}" sudah digunakan.` });
         }
       }
+      const kindCheck = validatePhysicalProductKind(req.body?.productKind);
+      if (!kindCheck.valid) {
+        return res.status(400).json({ ok: false, message: kindCheck.error });
+      }
       const statusRaw = String(req.body?.status ?? 'draft').trim();
       if (!PRODUCT_STATUSES.includes(statusRaw as any)) {
         return res.status(400).json({ ok: false, message: 'Status produk tidak valid.' });
@@ -673,9 +701,18 @@ export function registerCentralPricingRoutes(app: Express) {
       const nowIso = new Date().toISOString();
 
       try {
+        const brandId = String(req.body?.brandId ?? '').trim() || null;
+        let brandName = String(req.body?.brandName ?? '').trim() || null;
+        if (brandId && !brandName) {
+          const bRows = await db.select({ name: productBrands.name }).from(productBrands).where(eq(productBrands.id, brandId)).limit(1);
+          brandName = bRows[0]?.name ?? null;
+        }
         await db.insert(products).values({
           id,
           categoryId: String(req.body?.categoryId ?? '').trim() || null,
+          brandId,
+          brandName,
+          productKind: 'physical',
           slug,
           sku: cleanSku,
           barcode: String(req.body?.barcode ?? '').trim() || null,
@@ -702,6 +739,7 @@ export function registerCentralPricingRoutes(app: Express) {
           name,
           sku: cleanSku,
           barcode: req.body?.barcode ?? null,
+          productKind: 'physical',
         });
         return res.status(201).json({
           ok: true,
@@ -801,6 +839,25 @@ export function registerCentralPricingRoutes(app: Express) {
           updates.commissionEligibilityStatus = affCheck.eligibilityStatus;
         }
 
+        if (req.body?.productKind !== undefined) {
+          const kindCheck = validatePhysicalProductKind(req.body.productKind);
+          if (!kindCheck.valid) {
+            return res.status(400).json({ ok: false, message: kindCheck.error });
+          }
+          updates.productKind = 'physical';
+        }
+        if (req.body?.brandId !== undefined) {
+          const bId = String(req.body.brandId ?? '').trim() || null;
+          updates.brandId = bId;
+          if (bId) {
+            const bRows = await db.select({ name: productBrands.name }).from(productBrands).where(eq(productBrands.id, bId)).limit(1);
+            updates.brandName = bRows[0]?.name ?? (req.body?.brandName ? String(req.body.brandName).trim() : null);
+          } else {
+            updates.brandName = req.body?.brandName ? String(req.body.brandName).trim() : null;
+          }
+        } else if (req.body?.brandName !== undefined) {
+          updates.brandName = String(req.body.brandName ?? '').trim() || null;
+        }
         await db.update(products).set(updates).where(eq(products.id, productId));
         await writeAuditLog(db, actor.id, 'central_master_product_updated', 'products', productId, updates);
         return res.json({ ok: true, message: 'Data Master Produk berhasil diperbarui.' });
@@ -808,6 +865,77 @@ export function registerCentralPricingRoutes(app: Express) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Gagal memperbarui Master Produk.',
+        });
+      }
+    }
+  );
+
+  // Archive product instead of hard deleting historical records
+  app.post(
+    '/api/admin/pricing/products/:id/archive',
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const productId = String(req.params.id ?? '').trim();
+      try {
+        const existing = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Produk tidak ditemukan.' });
+        }
+        const nowIso = new Date().toISOString();
+        await db
+          .update(products)
+          .set({ status: 'archived', archivedAt: nowIso, updatedAt: nowIso })
+          .where(eq(products.id, productId));
+        await writeAuditLog(db, actor.id, 'central_product_archived', 'products', productId, {
+          name: existing[0].name,
+          reason: String(req.body?.reason ?? 'Diarsipkan melalui manajemen produk'),
+        });
+        return res.json({
+          ok: true,
+          message: `Produk "${existing[0].name}" diarsipkan. Seluruh riwayat transaksi, HPP, dan stok tetap tersimpan aman.`,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mengarsipkan produk.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/pricing/products/:id',
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    requireSuperAdminOnly,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const productId = String(req.params.id ?? '').trim();
+      try {
+        const [orderRefs, moveRefs, hppRefs] = await Promise.all([
+          db.select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.productId, productId)).limit(1),
+          db.select({ id: inventoryMovements.id }).from(inventoryMovements).where(eq(inventoryMovements.productId, productId)).limit(1),
+          db.select({ id: productHppProfiles.id }).from(productHppProfiles).where(eq(productHppProfiles.productId, productId)).limit(1),
+        ]);
+        if (orderRefs.length > 0 || moveRefs.length > 0 || hppRefs.length > 0) {
+          return res.status(409).json({
+            ok: false,
+            message:
+              'Produk memiliki riwayat transaksi, mutasi stok, atau HPP historis sehingga tidak dapat dihapus permanen. Gunakan Arsipkan Produk.',
+          });
+        }
+        await db.update(products).set({ status: 'archived', archivedAt: new Date().toISOString() }).where(eq(products.id, productId));
+        return res.json({
+          ok: true,
+          message: 'Produk dipindahkan ke arsip demi integritas audit sistem.',
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memproses pengarsipan produk.',
         });
       }
     }
@@ -864,8 +992,13 @@ export function registerCentralPricingRoutes(app: Express) {
       const isSuperAdmin = rolesSet.has('super_admin');
       const policy = await getCentralPricingPolicy(db);
 
+      const kindCheck = validatePhysicalProductKind(req.body?.productKind);
+      if (!kindCheck.valid) {
+        return res.status(400).json({ ok: false, message: kindCheck.error });
+      }
+
       const editingProductId = String(req.body?.editingProductId ?? '').trim() || null;
-      const modeRaw = String(req.body?.mode ?? 'draft').trim(); // 'draft' | 'submit_approval' | 'publish'
+      const modeRaw = String(req.body?.mode ?? 'draft').trim(); // 'draft' | 'save' | 'submit_approval' | 'publish'
       const mode = modeRaw === 'publish' || modeRaw === 'submit_approval' ? modeRaw : 'draft';
 
       if (mode === 'publish' && !isSuperAdmin) {
@@ -936,6 +1069,23 @@ export function registerCentralPricingRoutes(app: Express) {
         }
         const existingProd = existingRows[0] ?? null;
 
+        const brandIdRaw =
+          req.body?.brandId !== undefined
+            ? String(req.body.brandId ?? '').trim() || null
+            : existingProd?.brandId ?? null;
+        let brandName =
+          req.body?.brandName !== undefined
+            ? String(req.body.brandName ?? '').trim() || null
+            : existingProd?.brandName ?? null;
+        if (brandIdRaw && !brandName) {
+          const bRows = await db
+            .select({ name: productBrands.name })
+            .from(productBrands)
+            .where(eq(productBrands.id, brandIdRaw))
+            .limit(1);
+          if (bRows[0]?.name) brandName = bRows[0].name;
+        }
+
         const sourceTypeRaw = String(req.body?.sourceType ?? existingProd?.sourceType ?? 'SELF_PRODUCED').trim();
         const sourceType: ProductSourceType = PRODUCT_SOURCE_TYPES.includes(sourceTypeRaw as any)
           ? (sourceTypeRaw as ProductSourceType)
@@ -956,6 +1106,18 @@ export function registerCentralPricingRoutes(app: Express) {
             .limit(1);
           if (sRows[0]?.name) supplierOrUmkmName = sRows[0].name;
         }
+        const consignmentPartnerName =
+          req.body?.consignmentPartnerName !== undefined
+            ? String(req.body.consignmentPartnerName ?? '').trim() || null
+            : existingProd?.consignmentPartnerName ?? null;
+        const consignmentCommissionBps =
+          req.body?.consignmentCommissionBps !== undefined && String(req.body.consignmentCommissionBps).trim() !== ''
+            ? Math.max(0, Math.min(9000, Math.round(Number(req.body.consignmentCommissionBps))))
+            : existingProd?.consignmentCommissionBps ?? null;
+        const consignmentSettlementDays =
+          req.body?.consignmentSettlementDays !== undefined && String(req.body.consignmentSettlementDays).trim() !== ''
+            ? Math.max(1, Math.round(Number(req.body.consignmentSettlementDays)))
+            : existingProd?.consignmentSettlementDays ?? null;
 
         // Parse source-aware HPP section if provided
         const hasHppInput = Boolean(req.body?.hpp && typeof req.body.hpp === 'object' && req.body.hpp.enabled);
@@ -982,8 +1144,12 @@ export function registerCentralPricingRoutes(app: Express) {
           const hSourceType: ProductSourceType = PRODUCT_SOURCE_TYPES.includes(hSourceRaw as any)
             ? (hSourceRaw as ProductSourceType)
             : sourceType;
+          const allocRaw = String(h.costAllocationMethod ?? 'equal_unit').trim();
+          const costAllocationMethod: CostAllocationMethod = COST_ALLOCATION_METHODS.includes(allocRaw as any)
+            ? (allocRaw as CostAllocationMethod)
+            : 'equal_unit';
 
-          if (hSourceType === 'SUPPLIER_PURCHASED' || hSourceType === 'UMKM_LOCAL') {
+          if (hSourceType === 'SUPPLIER_PURCHASED' || hSourceType === 'UMKM_LOCAL' || hSourceType === 'CONSIGNMENT') {
             const procCalc = calculateProcurementOrUmkmHpp({
               sourceType: hSourceType,
               purchasePricePerUnit: Number(h.purchasePricePerUnit ?? 0),
@@ -1014,8 +1180,15 @@ export function registerCentralPricingRoutes(app: Express) {
             hppPayloadObject = {
               sourceType: hSourceType,
               hppCompletenessStatus: procCalc.hppCompletenessStatus,
+              hppDetailStatus: procCalc.hppDetailStatus,
+              costAllocationMethod,
               supplierId: supplierIdRaw,
               supplierOrUmkmName,
+              consignmentPartnerName,
+              consignmentCommissionBps,
+              consignmentSettlementDays,
+              consignmentShareBps: consignmentCommissionBps,
+              consignmentPayoutAmount: parsedUnitHpp,
               purchaseUnitLabel: procCalc.purchaseUnitLabel,
               unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
               purchasePricePerUnit: Math.round(Number(h.purchasePricePerUnit ?? 0)),
@@ -1079,6 +1252,8 @@ export function registerCentralPricingRoutes(app: Express) {
             hppPayloadObject = {
               sourceType: 'SELF_PRODUCED',
               hppCompletenessStatus: parsedCompleteness,
+              hppDetailStatus: 'SUDAH_DIHITUNG',
+              costAllocationMethod,
               unknownCostFields: [],
               ...selfCalc.breakdown,
               batchOutputUnits: selfCalc.batchOutputUnits,
@@ -1197,6 +1372,7 @@ export function registerCentralPricingRoutes(app: Express) {
         const retailForAffCheck = retailAmount ?? existingProd?.priceAmount ?? null;
         let affiliateEligible = false;
         let commissionEligibilityStatus = existingProd?.commissionEligibilityStatus ?? 'not_configured';
+        let affiliateIneligibleReason: string | null = existingProd?.affiliateIneligibleReason ?? null;
         if (affiliateEligibleRequested && hppForAffCheck && retailForAffCheck) {
           const affCheck = validateProductAffiliateEligibility({
             priceAmount: retailForAffCheck,
@@ -1208,13 +1384,16 @@ export function registerCentralPricingRoutes(app: Express) {
           if (affCheck.valid) {
             affiliateEligible = true;
             commissionEligibilityStatus = affCheck.eligibilityStatus;
+            affiliateIneligibleReason = null;
           } else {
             affiliateEligible = false;
             commissionEligibilityStatus = affCheck.eligibilityStatus;
+            affiliateIneligibleReason = affCheck.error ?? 'Margin tidak mencukupi untuk Affiliate.';
           }
         } else if (!affiliateEligibleRequested) {
           affiliateEligible = false;
           commissionEligibilityStatus = 'not_configured';
+          affiliateIneligibleReason = null;
         }
 
         // Step 1: Upsert core product row
@@ -1223,9 +1402,15 @@ export function registerCentralPricingRoutes(app: Express) {
             .update(products)
             .set({
               categoryId: String(req.body?.categoryId ?? '').trim() || null,
+              brandId: brandIdRaw,
+              brandName,
+              productKind: 'physical',
               sourceType,
               supplierId: supplierIdRaw,
               supplierOrUmkmName,
+              consignmentPartnerName,
+              consignmentCommissionBps,
+              consignmentSettlementDays,
               hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : existingProd.hppCompletenessStatus,
               pricingEligibilityStatus: eligibility.status,
               slug,
@@ -1253,6 +1438,7 @@ export function registerCentralPricingRoutes(app: Express) {
               affiliateEligible,
               commissionRateBps,
               commissionEligibilityStatus,
+              affiliateIneligibleReason,
               archivedAt: finalStatus === 'archived' ? nowIso : null,
               updatedAt: nowIso,
             })
@@ -1261,9 +1447,15 @@ export function registerCentralPricingRoutes(app: Express) {
           await db.insert(products).values({
             id: productId,
             categoryId: String(req.body?.categoryId ?? '').trim() || null,
+            brandId: brandIdRaw,
+            brandName,
+            productKind: 'physical',
             sourceType,
             supplierId: supplierIdRaw,
             supplierOrUmkmName,
+            consignmentPartnerName,
+            consignmentCommissionBps,
+            consignmentSettlementDays,
             hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : 'BELUM_DIISI',
             pricingEligibilityStatus: eligibility.status,
             slug,
@@ -1293,6 +1485,7 @@ export function registerCentralPricingRoutes(app: Express) {
             affiliateEligible,
             commissionRateBps,
             commissionEligibilityStatus,
+            affiliateIneligibleReason,
             createdAt: nowIso,
             updatedAt: nowIso,
           });
@@ -1411,12 +1604,14 @@ export function registerCentralPricingRoutes(app: Express) {
           }
         }
 
-        // Step 5: Handle initial or additional warehouse inventory
+        // Step 5: Handle initial or additional warehouse inventory (including damaged/expired tracking)
         const invObj = req.body?.inventory && typeof req.body.inventory === 'object' ? req.body.inventory : {};
         const qtyDelta = Math.max(0, Math.floor(Number(invObj.initialStock ?? 0)));
+        const damagedDelta = Math.max(0, Math.floor(Number(invObj.initialDamagedStock ?? 0)));
+        const expiredDelta = Math.max(0, Math.floor(Number(invObj.initialExpiredStock ?? 0)));
         const reorderThreshold = Math.max(0, Math.floor(Number(invObj.reorderThreshold ?? 10)));
         const warehouseId = String(invObj.warehouseId ?? 'wh-main-central').trim() || 'wh-main-central';
-        if (qtyDelta > 0) {
+        if (qtyDelta > 0 || damagedDelta > 0 || expiredDelta > 0) {
           const whRows = await db.select().from(warehouses).where(eq(warehouses.id, warehouseId)).limit(1);
           const whName = whRows[0]?.name ?? 'Gudang Pusat';
           const existingBal = await db
@@ -1433,12 +1628,16 @@ export function registerCentralPricingRoutes(app: Express) {
 
           const beforeQty = Number(existingBal[0]?.quantityAvailable ?? 0);
           const afterQty = beforeQty + qtyDelta;
+          const afterDamaged = Number(existingBal[0]?.quantityDamaged ?? 0) + damagedDelta;
+          const afterExpired = Number(existingBal[0]?.quantityExpired ?? 0) + expiredDelta;
 
           if (existingBal.length > 0) {
             await db
               .update(inventoryBalances)
               .set({
                 quantityAvailable: afterQty,
+                quantityDamaged: afterDamaged,
+                quantityExpired: afterExpired,
                 reorderThreshold,
                 updatedAt: nowIso,
               })
@@ -1454,52 +1653,75 @@ export function registerCentralPricingRoutes(app: Express) {
               quantityReserved: 0,
               quantityIncoming: 0,
               quantityOutgoing: 0,
+              quantityDamaged: afterDamaged,
+              quantityExpired: afterExpired,
               reorderThreshold,
             });
           }
 
-          const existingStockSummary = await db
-            .select()
-            .from(inventoryStocks)
-            .where(eq(inventoryStocks.productId, productId))
-            .limit(1);
-          if (existingStockSummary.length > 0) {
-            await db
-              .update(inventoryStocks)
-              .set({
-                quantityAvailable: Number(existingStockSummary[0].quantityAvailable ?? 0) + qtyDelta,
-                updatedAt: nowIso,
-              })
-              .where(eq(inventoryStocks.id, existingStockSummary[0].id));
-          } else {
-            await db.insert(inventoryStocks).values({
+          if (qtyDelta > 0) {
+            const existingStockSummary = await db
+              .select()
+              .from(inventoryStocks)
+              .where(eq(inventoryStocks.productId, productId))
+              .limit(1);
+            if (existingStockSummary.length > 0) {
+              await db
+                .update(inventoryStocks)
+                .set({
+                  quantityAvailable: Number(existingStockSummary[0].quantityAvailable ?? 0) + qtyDelta,
+                  updatedAt: nowIso,
+                })
+                .where(eq(inventoryStocks.id, existingStockSummary[0].id));
+            } else {
+              await db.insert(inventoryStocks).values({
+                id: crypto.randomUUID(),
+                productId,
+                partnerProfileId: null,
+                locationLabel: whName,
+                quantityAvailable: qtyDelta,
+                quantityReserved: 0,
+              });
+            }
+
+            await db.insert(inventoryMovements).values({
               id: crypto.randomUUID(),
               productId,
-              partnerProfileId: null,
-              locationLabel: whName,
-              quantityAvailable: qtyDelta,
-              quantityReserved: 0,
+              variantId: null,
+              warehouseId,
+              movementType: 'adjustment_increase',
+              quantityDelta: qtyDelta,
+              quantityBefore: beforeQty,
+              quantityAfter: afterQty,
+              referenceType: 'manual_adjustment',
+              referenceId: productId,
+              stockOwnerType: 'company',
+              reason:
+                String(invObj.stockNote ?? '').trim() ||
+                (editingProductId ? 'Penambahan stok dari edit produk' : 'Stok awal produk baru'),
+              actorUserId: actor.id,
+              createdAt: nowIso,
             });
           }
 
-          await db.insert(inventoryMovements).values({
-            id: crypto.randomUUID(),
-            productId,
-            variantId: null,
-            warehouseId,
-            movementType: 'adjustment_increase',
-            quantityDelta: qtyDelta,
-            quantityBefore: beforeQty,
-            quantityAfter: afterQty,
-            referenceType: 'manual_adjustment',
-            referenceId: productId,
-            stockOwnerType: 'company',
-            reason:
-              String(invObj.stockNote ?? '').trim() ||
-              (editingProductId ? 'Penambahan stok dari edit produk' : 'Stok awal produk baru'),
-            actorUserId: actor.id,
-            createdAt: nowIso,
-          });
+          if (damagedDelta > 0 || expiredDelta > 0) {
+            await db.insert(inventoryMovements).values({
+              id: crypto.randomUUID(),
+              productId,
+              variantId: null,
+              warehouseId,
+              movementType: 'damage_expiry',
+              quantityDelta: -(damagedDelta + expiredDelta),
+              quantityBefore: afterQty,
+              quantityAfter: afterQty,
+              referenceType: 'manual_adjustment',
+              referenceId: productId,
+              stockOwnerType: 'company',
+              reason: `Pencatatan stok rusak (${damagedDelta}) & kedaluwarsa (${expiredDelta}) saat input produk`,
+              actorUserId: actor.id,
+              createdAt: nowIso,
+            });
+          }
         }
 
         await writeAuditLog(
@@ -1821,7 +2043,12 @@ export function registerCentralPricingRoutes(app: Express) {
         let payloadObj: Record<string, unknown> = {};
         let hppCompletenessStatus: HppCompletenessStatus = 'VERIFIED';
 
-        if (sourceType === 'SUPPLIER_PURCHASED' || sourceType === 'UMKM_LOCAL') {
+        const allocRaw = String(req.body?.costAllocationMethod ?? 'equal_unit').trim();
+        const costAllocationMethod: CostAllocationMethod = COST_ALLOCATION_METHODS.includes(allocRaw as any)
+          ? (allocRaw as CostAllocationMethod)
+          : 'equal_unit';
+
+        if (sourceType === 'SUPPLIER_PURCHASED' || sourceType === 'UMKM_LOCAL' || sourceType === 'CONSIGNMENT') {
           const supplierId = req.body?.supplierId !== undefined ? String(req.body.supplierId ?? '').trim() || null : prod.supplierId;
           let supplierOrUmkmName =
             req.body?.supplierOrUmkmName !== undefined
@@ -1831,6 +2058,18 @@ export function registerCentralPricingRoutes(app: Express) {
             const sr = await db.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
             if (sr[0]?.name) supplierOrUmkmName = sr[0].name;
           }
+          const consignmentPartnerName =
+            req.body?.consignmentPartnerName !== undefined
+              ? String(req.body.consignmentPartnerName ?? '').trim() || null
+              : prod.consignmentPartnerName;
+          const consignmentCommissionBps =
+            req.body?.consignmentCommissionBps !== undefined && String(req.body.consignmentCommissionBps).trim() !== ''
+              ? Math.max(0, Math.min(9000, Math.round(Number(req.body.consignmentCommissionBps))))
+              : prod.consignmentCommissionBps;
+          const consignmentSettlementDays =
+            req.body?.consignmentSettlementDays !== undefined && String(req.body.consignmentSettlementDays).trim() !== ''
+              ? Math.max(1, Math.round(Number(req.body.consignmentSettlementDays)))
+              : prod.consignmentSettlementDays;
 
           const procCalc = calculateProcurementOrUmkmHpp({
             sourceType,
@@ -1859,8 +2098,15 @@ export function registerCentralPricingRoutes(app: Express) {
           payloadObj = {
             sourceType,
             hppCompletenessStatus,
+            hppDetailStatus: procCalc.hppDetailStatus,
+            costAllocationMethod,
             supplierId,
             supplierOrUmkmName,
+            consignmentPartnerName,
+            consignmentCommissionBps,
+            consignmentSettlementDays,
+            consignmentShareBps: consignmentCommissionBps,
+            consignmentPayoutAmount: unitHppAmount,
             purchaseUnitLabel: procCalc.purchaseUnitLabel,
             unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
             purchasePricePerUnit: Math.round(Number(req.body?.purchasePricePerUnit ?? 0)),
@@ -1923,6 +2169,8 @@ export function registerCentralPricingRoutes(app: Express) {
           payloadObj = {
             sourceType: 'SELF_PRODUCED',
             hppCompletenessStatus,
+            hppDetailStatus: 'SUDAH_DIHITUNG',
+            costAllocationMethod,
             unknownCostFields: [],
             ...hppCalc.breakdown,
             batchOutputUnits: hppCalc.batchOutputUnits,
@@ -1997,11 +2245,113 @@ export function registerCentralPricingRoutes(app: Express) {
   );
 
   // ---------------------------------------------------------------------------
+  // 4A. Brands CRUD (Single `product_brands` Registry)
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/pricing/brands', canViewPricing, async (_req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    try {
+      const rows = await db
+        .select()
+        .from(productBrands)
+        .orderBy(desc(productBrands.isOwnBrand), asc(productBrands.name));
+      return res.json({ ok: true, brands: rows });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal memuat daftar merek.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/admin/pricing/brands',
+    requireSameOriginForCookieMutation,
+    canCreatePricing,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const name = String(req.body?.name ?? '').trim();
+      if (name.length < 2) {
+        return res.status(400).json({ ok: false, message: 'Nama merek minimal 2 karakter.' });
+      }
+      const slug = normalizeSlug(String(req.body?.slug ?? name));
+      const code =
+        String(req.body?.code ?? '').trim().toUpperCase() ||
+        generateOperationalCode('BRD', crypto.randomBytes(2).toString('hex'));
+      try {
+        const id = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+        await db.insert(productBrands).values({
+          id,
+          code,
+          slug,
+          name,
+          description: req.body?.description ? String(req.body.description).trim() : null,
+          logoUrl: req.body?.logoUrl ? String(req.body.logoUrl).trim() : null,
+          isOwnBrand: Boolean(req.body?.isOwnBrand),
+          status: req.body?.status === 'inactive' ? 'inactive' : 'active',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await writeAuditLog(db, actor.id, 'central_brand_created', 'product_brands', id, { name, code });
+        return res.status(201).json({ ok: true, id, code, message: `Merek "${name}" berhasil ditambahkan.` });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menambahkan merek.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/admin/pricing/brands/:id',
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const id = String(req.params.id ?? '').trim();
+      try {
+        const existing = await db.select().from(productBrands).where(eq(productBrands.id, id)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Merek tidak ditemukan.' });
+        }
+        const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+        if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
+          updates.name = req.body.name.trim();
+        }
+        if (req.body?.description !== undefined) {
+          updates.description = String(req.body.description ?? '').trim() || null;
+        }
+        if (typeof req.body?.isOwnBrand === 'boolean') {
+          updates.isOwnBrand = req.body.isOwnBrand;
+        }
+        if (typeof req.body?.status === 'string') {
+          updates.status = req.body.status === 'inactive' ? 'inactive' : 'active';
+        }
+        await db.update(productBrands).set(updates).where(eq(productBrands.id, id));
+        await writeAuditLog(db, actor.id, 'central_brand_updated', 'product_brands', id, updates);
+        return res.json({ ok: true, message: 'Data merek berhasil diperbarui.' });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui merek.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
   // 5. Interactive Price, Margin & 7-Point Feasibility Simulator
   // ---------------------------------------------------------------------------
   app.post('/api/admin/pricing/calculator/simulate', canViewPricing, async (req: AuthedRequest, res: Response) => {
     const db = getDb()!;
     const policy = await getCentralPricingPolicy(db);
+    const promoBorneByRaw = String(req.body?.promoBorneBy ?? 'company').trim();
+    const promoBorneBy: PromoBurdenBearer = PROMO_BURDEN_BEARERS.includes(promoBorneByRaw as any)
+      ? (promoBorneByRaw as PromoBurdenBearer)
+      : 'company';
     const result = simulateCentralPricing({
       hppUnitAmount: req.body?.hppUnitAmount != null ? Number(req.body.hppUnitAmount) : null,
       retailPriceAmount:
@@ -2011,7 +2361,9 @@ export function registerCentralPricingRoutes(app: Express) {
       hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
       taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
       promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
-      promoBorneBy: req.body?.promoBorneBy === 'hub' ? 'hub' : 'company',
+      promoBorneBy,
+      companyPromoSharePct: req.body?.companyPromoSharePct != null ? Number(req.body.companyPromoSharePct) : undefined,
+      hubPromoSharePct: req.body?.hubPromoSharePct != null ? Number(req.body.hubPromoSharePct) : undefined,
       hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
       affiliateCommissionBps: Number(
         req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
@@ -2023,9 +2375,33 @@ export function registerCentralPricingRoutes(app: Express) {
     return res.json({ ok: true, simulation: result });
   });
 
+  app.post('/api/admin/pricing/calculator/multi-scenario', canViewPricing, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const policy = await getCentralPricingPolicy(db);
+    const scenarios = simulateMultiScenarioPricing({
+      hppUnitAmount: Number(req.body?.hppUnitAmount ?? 0),
+      retailPriceAmount: Number(req.body?.retailPriceAmount ?? 0),
+      hubPriceAmount: req.body?.hubPriceAmount != null ? Number(req.body.hubPriceAmount) : null,
+      companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+      hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+      taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+      promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
+      hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
+      affiliateCommissionBps: Number(
+        req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
+      ),
+      minCentralContributionAmount: policy.minCentralContributionAmount,
+    });
+    return res.json({ ok: true, scenarios });
+  });
+
   app.post('/api/admin/pricing/feasibility/evaluate', canViewPricing, async (req: AuthedRequest, res: Response) => {
     const db = getDb()!;
     const policy = await getCentralPricingPolicy(db);
+    const promoBorneByRaw = String(req.body?.promoBorneBy ?? 'company').trim();
+    const promoBorneBy: PromoBurdenBearer = PROMO_BURDEN_BEARERS.includes(promoBorneByRaw as any)
+      ? (promoBorneByRaw as PromoBurdenBearer)
+      : 'company';
     const eligibility = evaluatePricingEligibility({
       hppUnitAmount: req.body?.hppUnitAmount != null ? Number(req.body.hppUnitAmount) : null,
       hppCompletenessStatus: req.body?.hppCompletenessStatus ?? null,
@@ -2038,7 +2414,9 @@ export function registerCentralPricingRoutes(app: Express) {
       hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
       taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
       promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
-      promoBorneBy: req.body?.promoBorneBy === 'hub' ? 'hub' : 'company',
+      promoBorneBy,
+      companyPromoSharePct: req.body?.companyPromoSharePct != null ? Number(req.body.companyPromoSharePct) : undefined,
+      hubPromoSharePct: req.body?.hubPromoSharePct != null ? Number(req.body.hubPromoSharePct) : undefined,
       hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
       affiliateCommissionBps: Number(
         req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
@@ -2506,7 +2884,35 @@ export function registerCentralPricingRoutes(app: Express) {
         req.body?.perUserLimit != null && String(req.body.perUserLimit).trim() !== ''
           ? Math.max(1, Math.floor(Number(req.body.perUserLimit)))
           : null;
-      const burdenBearer = req.body?.burdenBearer === 'hub' ? 'hub' : 'company';
+      const bearerRaw = String(req.body?.burdenBearer ?? 'company').trim();
+      const burdenBearer: PromoBurdenBearer = PROMO_BURDEN_BEARERS.includes(bearerRaw as any)
+        ? (bearerRaw as PromoBurdenBearer)
+        : 'company';
+      const rawCompShare =
+        req.body?.companySharePct != null && String(req.body.companySharePct).trim() !== ''
+          ? Math.round(Number(req.body.companySharePct))
+          : undefined;
+      const rawHubShare =
+        req.body?.hubSharePct != null && String(req.body.hubSharePct).trim() !== ''
+          ? Math.round(Number(req.body.hubSharePct))
+          : undefined;
+      if (burdenBearer === 'shared') {
+        const compPctCheck = rawCompShare ?? (rawHubShare != null ? 100 - rawHubShare : 50);
+        const hubPctCheck = rawHubShare ?? (rawCompShare != null ? 100 - rawCompShare : 50);
+        if (
+          !Number.isFinite(compPctCheck) ||
+          !Number.isFinite(hubPctCheck) ||
+          compPctCheck < 0 ||
+          hubPctCheck < 0 ||
+          compPctCheck + hubPctCheck !== 100
+        ) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Total porsi PT AINK dan DGOINKS HUB untuk skema promo bersama harus berjumlah 100%.',
+          });
+        }
+      }
+      const splitCheck = resolvePromoCostSplit(discountValue, burdenBearer, rawCompShare, rawHubShare);
       const allowOverride = Boolean(req.body?.allowBelowMinMarginOverride);
       const overrideReason = req.body?.overrideReason ? String(req.body.overrideReason).trim() : null;
       const requestedStatus = String(req.body?.status ?? 'active').trim();
@@ -2572,6 +2978,8 @@ export function registerCentralPricingRoutes(app: Express) {
           maxDiscountAmount,
           sampleItems,
           burdenBearer,
+          companySharePct: splitCheck.companySharePct,
+          hubSharePct: splitCheck.hubSharePct,
           policy,
           allowOverride,
           overrideReason,
@@ -2613,6 +3021,8 @@ export function registerCentralPricingRoutes(app: Express) {
           usedQuota: 0,
           perUserLimit,
           burdenBearer,
+          companySharePct: splitCheck.companySharePct,
+          hubSharePct: splitCheck.hubSharePct,
           affiliateCommissionRule: policy.promoAffiliateCalculationRule,
           status: finalStatus,
           allowBelowMinMarginOverride: allowOverride && isSuperAdmin,
@@ -2628,7 +3038,15 @@ export function registerCentralPricingRoutes(app: Express) {
           id: crypto.randomUUID(),
           changeCategory: 'promotion',
           newAmount: discountValue,
-          newJson: JSON.stringify({ code: codeRaw, name, promoType, discountValue, burdenBearer }),
+          newJson: JSON.stringify({
+            code: codeRaw,
+            name,
+            promoType,
+            discountValue,
+            burdenBearer,
+            companySharePct: splitCheck.companySharePct,
+            hubSharePct: splitCheck.hubSharePct,
+          }),
           changeReason: overrideReason || `Pembuatan kampanye promosi ${name}`,
           actorUserId: actor.id,
           actorEmail: actor.email,
@@ -2639,6 +3057,9 @@ export function registerCentralPricingRoutes(app: Express) {
           ok: true,
           id: promoId,
           status: finalStatus,
+          burdenBearer,
+          companySharePct: splitCheck.companySharePct,
+          hubSharePct: splitCheck.hubSharePct,
           simulatedWorstContribution: guard.simulatedWorstContribution,
           message:
             finalStatus === 'active'

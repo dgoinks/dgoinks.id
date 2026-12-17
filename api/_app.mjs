@@ -128,12 +128,24 @@ function validateContactInquiry(input) {
     errors
   };
 }
-function filterCatalogProducts(products2, query, categorySlug) {
+function filterCatalogProducts(products3, query, categorySlug, options) {
   const normalizedQuery = query.trim().toLowerCase();
   const normalizedCategory = categorySlug.trim().toLowerCase();
-  return products2.filter((product) => {
+  const minPrice = options?.minPrice != null && Number.isFinite(options.minPrice) && options.minPrice > 0 ? options.minPrice : null;
+  const maxPrice = options?.maxPrice != null && Number.isFinite(options.maxPrice) && options.maxPrice > 0 ? options.maxPrice : null;
+  return products3.filter((product) => {
     const matchesCategory = !normalizedCategory || normalizedCategory === "all" || (product.categorySlug ?? "").toLowerCase() === normalizedCategory;
     if (!matchesCategory) return false;
+    if (options?.featuredOnly && !product.isFeatured) return false;
+    if (options?.inStockOnly && product.availableStock != null && product.availableStock <= 0) {
+      return false;
+    }
+    if (minPrice != null) {
+      if (product.priceAmount == null || product.priceAmount < minPrice) return false;
+    }
+    if (maxPrice != null) {
+      if (product.priceAmount == null || product.priceAmount > maxPrice) return false;
+    }
     if (!normalizedQuery) return true;
     const searchable = [
       product.name,
@@ -141,14 +153,36 @@ function filterCatalogProducts(products2, query, categorySlug) {
       product.description ?? "",
       product.naturalIngredients ?? "",
       product.categoryName ?? "",
-      product.sku ?? ""
+      product.sku ?? "",
+      product.weightVolumeLabel ?? ""
     ].join(" ").toLowerCase();
     return searchable.includes(normalizedQuery);
   });
 }
-function sortCatalogProducts(products2, sortBy) {
-  const copy = [...products2];
+function paginateItems(items, pageInput, limitInput) {
+  const total = items.length;
+  const limit = Math.max(1, Math.min(100, Math.floor(limitInput || 12)));
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.max(1, Math.min(totalPages, Math.floor(pageInput || 1)));
+  const start = (page - 1) * limit;
+  return {
+    items: items.slice(start, start + limit),
+    total,
+    page,
+    limit,
+    totalPages
+  };
+}
+function sortCatalogProducts(products3, sortBy) {
+  const copy = [...products3];
   switch (sortBy) {
+    case "newest":
+      return copy.sort((a, b) => {
+        const aTime = a.createdAt ? Date.parse(a.createdAt) : 0;
+        const bTime = b.createdAt ? Date.parse(b.createdAt) : 0;
+        if (bTime !== aTime) return bTime - aTime;
+        return a.name.localeCompare(b.name);
+      });
     case "name_asc":
       return copy.sort((a, b) => a.name.localeCompare(b.name));
     case "price_asc":
@@ -1268,6 +1302,7 @@ var init_enterpriseAdmin = __esm({
       "activity_logs",
       "notifications",
       "communications",
+      "website_content",
       "settings"
     ];
     ENTERPRISE_ACTIONS = [
@@ -1499,6 +1534,13 @@ var init_enterpriseAdmin = __esm({
         actions: ["view", "create", "update", "manage"]
       },
       {
+        key: "website_content",
+        label: "Website & Public Catalog CMS",
+        group: "SYSTEM MANAGEMENT",
+        description: "Manage public homepage banners, informational/legal pages, catalog categories, featured flags, FAQs, contact info, and SEO tags.",
+        actions: ["view", "create", "update", "delete", "manage"]
+      },
+      {
         key: "settings",
         label: "System Settings",
         group: "SYSTEM MANAGEMENT",
@@ -1715,7 +1757,8 @@ var init_enterpriseAdmin = __esm({
           { moduleKey: "audit_logs", actionKey: "view" },
           { moduleKey: "activity_logs", actionKey: "view" },
           { moduleKey: "notifications", actionKey: "view" },
-          { moduleKey: "communications", actionKey: "view" }
+          { moduleKey: "communications", actionKey: "view" },
+          { moduleKey: "website_content", actionKey: "view" }
         ]
       },
       {
@@ -2050,6 +2093,8 @@ __export(schema_exports, {
   affiliateProfiles: () => affiliateProfiles,
   auditLogs: () => auditLogs,
   authConnectionDiagnostics: () => authConnectionDiagnostics,
+  cartItems: () => cartItems,
+  carts: () => carts,
   commissionPolicies: () => commissionPolicies,
   commissionPolicyVersions: () => commissionPolicyVersions,
   commissionRecords: () => commissionRecords,
@@ -2065,6 +2110,7 @@ __export(schema_exports, {
   fulfillments: () => fulfillments,
   goodsReceiptItems: () => goodsReceiptItems,
   goodsReceipts: () => goodsReceipts,
+  homepageBanners: () => homepageBanners,
   hubGoodsReceiptItems: () => hubGoodsReceiptItems,
   hubGoodsReceipts: () => hubGoodsReceipts,
   hubOperationalCosts: () => hubOperationalCosts,
@@ -2115,6 +2161,7 @@ __export(schema_exports, {
   pricingChangeProposals: () => pricingChangeProposals,
   pricingPromotionUsages: () => pricingPromotionUsages,
   pricingPromotions: () => pricingPromotions,
+  productBrands: () => productBrands,
   productCategories: () => productCategories,
   productHppProfiles: () => productHppProfiles,
   productImages: () => productImages,
@@ -2122,6 +2169,7 @@ __export(schema_exports, {
   productPrices: () => productPrices,
   productVariants: () => productVariants,
   products: () => products,
+  publicPages: () => publicPages,
   purchaseOrderItems: () => purchaseOrderItems,
   purchaseOrders: () => purchaseOrders,
   reconciliationFindingHistory: () => reconciliationFindingHistory,
@@ -2144,6 +2192,8 @@ __export(schema_exports, {
   settlementItems: () => settlementItems,
   settlementStatusHistory: () => settlementStatusHistory,
   siteContents: () => siteContents,
+  stockOpnameItems: () => stockOpnameItems,
+  stockOpnames: () => stockOpnames,
   stockReservations: () => stockReservations,
   stockTransferItems: () => stockTransferItems,
   stockTransfers: () => stockTransfers,
@@ -2170,7 +2220,7 @@ import {
   text,
   uniqueIndex
 } from "drizzle-orm/sqlite-core";
-var roles, users, memberSequences, memberVerificationTokens, passwordResetTokens, permissions, userRoles, userSessions, customerProfiles, partnerProfiles, partnerApplications, partnerApprovalHistory, productCategories, products, productVariants, productImages, productPrices, suppliers, warehouses, warehouseUsers, inventoryBalances, inventoryMovements, stockTransfers, stockTransferItems, purchaseOrders, purchaseOrderItems, goodsReceipts, goodsReceiptItems, inventoryStocks, addresses, orders, orderItems, orderStatusHistory, stockReservations, fulfillments, returns, returnItems, payments, contactInquiries, siteContents, faqs, auditLogs, organizationScopes, rolePermissions, administrativeNotifications, notificationRecipients, systemSettings, commissionPolicies, commissionPolicyVersions, referralRelationships, commissionRecords, commissionStatusHistory, partnerWallets, walletLedger, walletAdjustments, settlementBatches, settlementItems, settlementStatusHistory, financialReconciliation, financialAuditLogs, financeModuleSettings, wishlistItems, reconciliationFindings, reconciliationFindingHistory, notifications, notificationPreferences, notificationTemplates, notificationQueue, notificationDeliveryLogs, communicationConsents, communicationIntegrations, activityLogs, webhookEvents, mediaAssets, resellerPricingRules, resellerCustomers, resellerStockOrders, resellerStockOrderItems, authConnectionDiagnostics, resellerPackages, resellerPackageItems, resellerPackageOrders, resellerPackagePayments, resellerPackageStockReservations, hubProfiles, hubPaymentProfileHistory, hubStockExtensions, hubStockOpnames, hubStockCorrections, hubProcurementOrders, hubProcurementItems, hubGoodsReceipts, hubGoodsReceiptItems, hubPickupRecords, hubPosTransactions, hubPosItems, hubOperationalCosts, hubTrainingEvents, hubTrainingRegistrations, userProfiles, organizations, organizationMembers, partnerTierMemberships, partnerApplicationDocuments, partnerAgreements, partnerPayments, affiliateProfiles, affiliateLinks, affiliateClickEvents, affiliatePayoutRequests, supplierProductProposals, productHppProfiles, productPriceSchedules, pricingPromotions, pricingPromotionUsages, pricingBundles, pricingBundleItems, pricingChangeProposals, pricingChangeLogs, webPushSubscriptions, accountVerifications;
+var roles, users, memberSequences, memberVerificationTokens, passwordResetTokens, permissions, userRoles, userSessions, customerProfiles, partnerProfiles, partnerApplications, partnerApprovalHistory, productCategories, productBrands, products, productVariants, productImages, productPrices, suppliers, warehouses, warehouseUsers, inventoryBalances, inventoryMovements, stockTransfers, stockTransferItems, purchaseOrders, purchaseOrderItems, goodsReceipts, goodsReceiptItems, inventoryStocks, addresses, orders, orderItems, orderStatusHistory, stockReservations, fulfillments, returns, returnItems, payments, contactInquiries, siteContents, faqs, auditLogs, organizationScopes, rolePermissions, administrativeNotifications, notificationRecipients, systemSettings, commissionPolicies, commissionPolicyVersions, referralRelationships, commissionRecords, commissionStatusHistory, partnerWallets, walletLedger, walletAdjustments, settlementBatches, settlementItems, settlementStatusHistory, financialReconciliation, financialAuditLogs, financeModuleSettings, wishlistItems, reconciliationFindings, reconciliationFindingHistory, notifications, notificationPreferences, notificationTemplates, notificationQueue, notificationDeliveryLogs, communicationConsents, communicationIntegrations, activityLogs, webhookEvents, mediaAssets, resellerPricingRules, resellerCustomers, resellerStockOrders, resellerStockOrderItems, authConnectionDiagnostics, resellerPackages, resellerPackageItems, resellerPackageOrders, resellerPackagePayments, resellerPackageStockReservations, hubProfiles, hubPaymentProfileHistory, hubStockExtensions, hubStockOpnames, hubStockCorrections, hubProcurementOrders, hubProcurementItems, hubGoodsReceipts, hubGoodsReceiptItems, hubPickupRecords, hubPosTransactions, hubPosItems, hubOperationalCosts, hubTrainingEvents, hubTrainingRegistrations, userProfiles, organizations, organizationMembers, partnerTierMemberships, partnerApplicationDocuments, partnerAgreements, partnerPayments, affiliateProfiles, affiliateLinks, affiliateClickEvents, affiliatePayoutRequests, supplierProductProposals, productHppProfiles, productPriceSchedules, pricingPromotions, pricingPromotionUsages, pricingBundles, pricingBundleItems, pricingChangeProposals, pricingChangeLogs, webPushSubscriptions, accountVerifications, homepageBanners, publicPages, carts, cartItems, stockOpnames, stockOpnameItems;
 var init_schema = __esm({
   "src/db/schema.ts"() {
     roles = sqliteTable("roles", {
@@ -2357,9 +2407,26 @@ var init_schema = __esm({
       isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
       createdAt: text("created_at").notNull().default(sql`(datetime('now'))`)
     });
+    productBrands = sqliteTable("product_brands", {
+      id: text("id").primaryKey(),
+      code: text("code").notNull().unique(),
+      slug: text("slug").notNull().unique(),
+      name: text("name").notNull(),
+      description: text("description"),
+      logoUrl: text("logo_url"),
+      isOwnBrand: integer("is_own_brand", { mode: "boolean" }).notNull().default(false),
+      status: text("status").notNull().default("active"),
+      // active | inactive
+      createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+      updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+    });
     products = sqliteTable("products", {
       id: text("id").primaryKey(),
       categoryId: text("category_id").references(() => productCategories.id),
+      brandId: text("brand_id").references(() => productBrands.id, { onDelete: "set null" }),
+      brandName: text("brand_name"),
+      productKind: text("product_kind").notNull().default("physical"),
+      // physical only (digital prohibited)
       slug: text("slug").notNull().unique(),
       sku: text("sku").unique(),
       barcode: text("barcode"),
@@ -2391,11 +2458,16 @@ var init_schema = __esm({
       commissionCalculationBasis: text("commission_calculation_basis").notNull().default("net_eligible_product_sales"),
       commissionEligibilityStatus: text("commission_eligibility_status").notNull().default("not_configured"),
       // not_configured | eligible | ineligible
+      affiliateIneligibleReason: text("affiliate_ineligible_reason"),
       verifiedHppAmount: integer("verified_hpp_amount"),
       sourceType: text("source_type").notNull().default("SELF_PRODUCED"),
-      // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+      // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL | CONSIGNMENT
       supplierId: text("supplier_id").references(() => suppliers.id, { onDelete: "set null" }),
       supplierOrUmkmName: text("supplier_or_umkm_name"),
+      consignmentPartnerName: text("consignment_partner_name"),
+      consignmentCommissionBps: integer("consignment_commission_bps"),
+      consignmentSettlementDays: integer("consignment_settlement_days"),
+      consignmentTermsJson: text("consignment_terms_json"),
       hppCompletenessStatus: text("hpp_completeness_status").notNull().default("BELUM_DIISI"),
       // BELUM_DIISI | PROVISIONAL | VERIFIED | NEEDS_UPDATE
       pricingEligibilityStatus: text("pricing_eligibility_status").notNull().default("TIDAK_LAYAK"),
@@ -2530,6 +2602,8 @@ var init_schema = __esm({
         quantityReserved: integer("quantity_reserved").notNull().default(0),
         quantityIncoming: integer("quantity_incoming").notNull().default(0),
         quantityOutgoing: integer("quantity_outgoing").notNull().default(0),
+        quantityDamaged: integer("quantity_damaged").notNull().default(0),
+        quantityExpired: integer("quantity_expired").notNull().default(0),
         reorderThreshold: integer("reorder_threshold").notNull().default(10),
         updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
       },
@@ -4649,9 +4723,15 @@ var init_schema = __esm({
         hubDistributionCostPerUnit: integer("hub_distribution_cost_per_unit").notNull().default(0),
         taxAndTransactionFeePerUnit: integer("tax_and_transaction_fee_per_unit").notNull().default(0),
         sourceType: text("source_type").notNull().default("SELF_PRODUCED"),
-        // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+        // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL | CONSIGNMENT
         hppCompletenessStatus: text("hpp_completeness_status").notNull().default("VERIFIED"),
-        // PROVISIONAL | VERIFIED | NEEDS_UPDATE
+        // BELUM_DIISI | PROVISIONAL | VERIFIED | NEEDS_UPDATE
+        hppDetailStatus: text("hpp_detail_status").notNull().default("SUDAH_DIHITUNG"),
+        // BELUM_TERPERINCI | SUDAH_DIHITUNG
+        costAllocationMethod: text("cost_allocation_method").notNull().default("equal_unit"),
+        // equal_unit | weighted_value | manual_unit
+        consignmentShareBps: integer("consignment_share_bps"),
+        consignmentPayoutAmount: integer("consignment_payout_amount"),
         supplierId: text("supplier_id").references(() => suppliers.id, { onDelete: "set null" }),
         supplierOrUmkmName: text("supplier_or_umkm_name"),
         purchaseUnitLabel: text("purchase_unit_label"),
@@ -4739,7 +4819,9 @@ var init_schema = __esm({
         usedQuota: integer("used_quota").notNull().default(0),
         perUserLimit: integer("per_user_limit"),
         burdenBearer: text("burden_bearer").notNull().default("company"),
-        // company | hub
+        // company | hub | shared
+        companySharePct: integer("company_share_pct").notNull().default(100),
+        hubSharePct: integer("hub_share_pct").notNull().default(0),
         affiliateCommissionRule: text("affiliate_commission_rule").notNull().default("after_promo_net"),
         status: text("status").notNull().default("draft"),
         // draft | pending_approval | active | paused | ended | rejected
@@ -4915,6 +4997,131 @@ var init_schema = __esm({
         index("account_verifs_user_channel_idx").on(table.userId, table.channel, table.status)
       ]
     );
+    homepageBanners = sqliteTable(
+      "homepage_banners",
+      {
+        id: text("id").primaryKey(),
+        title: text("title").notNull(),
+        subtitle: text("subtitle"),
+        eyebrow: text("eyebrow"),
+        ctaLabel: text("cta_label"),
+        ctaHref: text("cta_href"),
+        imageUrl: text("image_url"),
+        placement: text("placement").notNull().default("hero"),
+        // hero | promo_strip
+        sortOrder: integer("sort_order").notNull().default(0),
+        isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+        startsAt: text("starts_at"),
+        endsAt: text("ends_at"),
+        updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+        createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+        updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+      },
+      (table) => [
+        index("homepage_banners_active_sort_idx").on(table.isActive, table.sortOrder)
+      ]
+    );
+    publicPages = sqliteTable("public_pages", {
+      id: text("id").primaryKey(),
+      slug: text("slug").notNull().unique(),
+      // about | commitment | privacy | terms | shipping-policy | return-policy
+      title: text("title").notNull(),
+      subtitle: text("subtitle"),
+      metaTitle: text("meta_title"),
+      metaDescription: text("meta_description"),
+      summary: text("summary"),
+      contentBody: text("content_body").notNull(),
+      heroImageUrl: text("hero_image_url"),
+      isPublished: integer("is_published", { mode: "boolean" }).notNull().default(true),
+      updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+      createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+      updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+    });
+    carts = sqliteTable(
+      "carts",
+      {
+        id: text("id").primaryKey(),
+        userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+        guestTokenHash: text("guest_token_hash").unique(),
+        status: text("status").notNull().default("active"),
+        // active | converted | abandoned
+        affiliateCode: text("affiliate_code"),
+        currency: text("currency").notNull().default("IDR"),
+        expiresAt: text("expires_at"),
+        createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+        updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+      },
+      (table) => [
+        index("carts_user_status_idx").on(table.userId, table.status)
+      ]
+    );
+    cartItems = sqliteTable(
+      "cart_items",
+      {
+        id: text("id").primaryKey(),
+        cartId: text("cart_id").notNull().references(() => carts.id, { onDelete: "cascade" }),
+        productId: text("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+        variantId: text("variant_id").references(() => productVariants.id, { onDelete: "set null" }),
+        variantKey: text("variant_key").notNull().default("__BASE__"),
+        quantity: integer("quantity").notNull().default(1),
+        unitPriceSnapshot: integer("unit_price_snapshot").notNull().default(0),
+        priceTierSnapshot: text("price_tier_snapshot").notNull().default("retail"),
+        currency: text("currency").notNull().default("IDR"),
+        addedAt: text("added_at").notNull().default(sql`(datetime('now'))`),
+        updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+      },
+      (table) => [
+        uniqueIndex("cart_items_cart_prod_var_uidx").on(table.cartId, table.productId, table.variantKey),
+        index("cart_items_cart_idx").on(table.cartId)
+      ]
+    );
+    stockOpnames = sqliteTable(
+      "stock_opnames",
+      {
+        id: text("id").primaryKey(),
+        opnameNumber: text("opname_number").notNull().unique(),
+        locationScope: text("location_scope").notNull().default("central"),
+        // central | hub
+        warehouseId: text("warehouse_id").notNull().references(() => warehouses.id, { onDelete: "cascade" }),
+        hubPartnerId: text("hub_partner_id").references(() => partnerProfiles.id, { onDelete: "set null" }),
+        status: text("status").notNull().default("draft"),
+        // draft | submitted | approved | rejected
+        notes: text("notes"),
+        countedByUserId: text("counted_by_user_id").references(() => users.id, { onDelete: "set null" }),
+        reviewedByUserId: text("reviewed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+        reviewNotes: text("review_notes"),
+        countedAt: text("counted_at").notNull().default(sql`(datetime('now'))`),
+        submittedAt: text("submitted_at"),
+        reviewedAt: text("reviewed_at"),
+        createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+        updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+      },
+      (table) => [
+        index("stock_opnames_wh_status_idx").on(table.warehouseId, table.status),
+        index("stock_opnames_scope_idx").on(table.locationScope, table.createdAt)
+      ]
+    );
+    stockOpnameItems = sqliteTable(
+      "stock_opname_items",
+      {
+        id: text("id").primaryKey(),
+        opnameId: text("opname_id").notNull().references(() => stockOpnames.id, { onDelete: "cascade" }),
+        productId: text("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+        variantId: text("variant_id").references(() => productVariants.id, { onDelete: "set null" }),
+        variantKey: text("variant_key").notNull().default("__BASE__"),
+        systemQty: integer("system_qty").notNull().default(0),
+        physicalQty: integer("physical_qty").notNull().default(0),
+        varianceQty: integer("variance_qty").notNull().default(0),
+        damagedQty: integer("damaged_qty").notNull().default(0),
+        expiredQty: integer("expired_qty").notNull().default(0),
+        reason: text("reason"),
+        updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`)
+      },
+      (table) => [
+        index("stock_opname_items_opname_idx").on(table.opnameId),
+        uniqueIndex("stock_opname_item_uidx").on(table.opnameId, table.productId, table.variantKey)
+      ]
+    );
   }
 });
 
@@ -5031,9 +5238,18 @@ async function getFastTursoHealthReport() {
     };
   }
   try {
-    await client.execute("SELECT 1");
-    const tablesRes = await client.execute(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+    const withTimeout = (promise, label) => Promise.race([
+      promise,
+      new Promise(
+        (_resolve, reject) => setTimeout(() => reject(new Error(`${label} timed out after 4000ms`)), 4e3)
+      )
+    ]);
+    await withTimeout(client.execute("SELECT 1"), "Turso health ping");
+    const tablesRes = await withTimeout(
+      client.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
+      ),
+      "Turso table inspection"
     );
     const latencyMs = Math.max(1, Date.now() - startedAt);
     const existingNames = new Set(
@@ -6553,6 +6769,24 @@ var init_dgoinksHubPackage = __esm({
 });
 
 // src/shared/centralPricing.ts
+function validatePhysicalProductKind(productKind) {
+  const cleaned = String(productKind ?? "physical").trim().toLowerCase();
+  if (!cleaned || cleaned === "physical" || cleaned === "fisik") {
+    return { valid: true, normalized: "physical" };
+  }
+  if (DISALLOWED_PRODUCT_KINDS.has(cleaned)) {
+    return {
+      valid: false,
+      normalized: "physical",
+      error: "DGOINKS hanya menjual produk fisik nyata. Produk digital/virtual ditolak."
+    };
+  }
+  return {
+    valid: false,
+    normalized: "physical",
+    error: `Jenis produk "${productKind}" tidak valid. Hanya produk fisik ("physical") yang diperbolehkan.`
+  };
+}
 function cleanNonNegativeInt(raw) {
   const n = Math.round(Number(raw ?? 0));
   if (!Number.isFinite(n) || n < 0) return -1;
@@ -6671,8 +6905,9 @@ function calculateProcurementOrUmkmHpp(input) {
   const purchaseUnitLabel = (input.purchaseUnitLabel ?? "Unit").trim() || "Unit";
   const unitsPerPurchasePack = Math.floor(Number(input.unitsPerPurchasePack ?? 1));
   const purchaseQty = Math.floor(Number(input.purchaseQty ?? 1));
-  const purchasePricePerUnit = Math.round(Number(input.purchasePricePerUnit ?? 0));
+  const effectivePurchasePrice = input.sourceType === "CONSIGNMENT" && input.consignmentPayoutAmount != null && input.consignmentPayoutAmount > 0 ? Math.round(Number(input.consignmentPayoutAmount)) : Math.round(Number(input.purchasePricePerUnit ?? 0));
   const purchaseDiscountAmount = Math.max(0, Math.round(Number(input.purchaseDiscountAmount ?? 0)));
+  const costAllocationMethod = input.costAllocationMethod ?? "equal_unit";
   const freightCost = cleanOptionalNullableInt(input.freightCost);
   const repackagingCost = cleanOptionalNullableInt(input.repackagingCost);
   const handlingCost = cleanOptionalNullableInt(input.handlingCost);
@@ -6699,25 +6934,29 @@ function calculateProcurementOrUmkmHpp(input) {
     otherDirectCost: otherDirectCost === -1 ? null : otherDirectCost,
     knownDirectCostsTotal: 0,
     allocatedDirectCostPerUnit: 0,
+    costAllocationMethod,
     unitHppAmount: 0,
     separatedNonHppCostPerUnit,
     totalEconomicCostPerUnit: separatedNonHppCostPerUnit,
     unknownCostFields: [],
-    hppCompletenessStatus: "BELUM_DIISI"
+    hppCompletenessStatus: "BELUM_DIISI",
+    hppDetailStatus: "BELUM_TERPERINCI"
   });
-  if (!Number.isFinite(purchasePricePerUnit) || purchasePricePerUnit <= 0) {
-    return invalidResult("Harga beli modal per satuan harus lebih besar dari Rp 0.");
+  if (!Number.isFinite(effectivePurchasePrice) || effectivePurchasePrice <= 0) {
+    return invalidResult(
+      input.sourceType === "CONSIGNMENT" ? "Nilai setoran / hak pemilik barang konsinyasi per unit harus lebih besar dari Rp 0." : "Harga beli modal per satuan harus lebih besar dari Rp 0."
+    );
   }
   if (!Number.isFinite(unitsPerPurchasePack) || unitsPerPurchasePack <= 0) {
     return invalidResult("Konversi jumlah unit jual per satuan beli minimal 1.");
   }
   if (!Number.isFinite(purchaseQty) || purchaseQty <= 0) {
-    return invalidResult("Jumlah pembelian minimal 1.");
+    return invalidResult("Jumlah pembelian / titipan minimal 1.");
   }
   if (freightCost === -1 || repackagingCost === -1 || handlingCost === -1 || otherDirectCost === -1) {
     return invalidResult("Komponen biaya tambahan tidak boleh bernilai negatif.");
   }
-  const grossPurchaseTotal = purchasePricePerUnit * purchaseQty;
+  const grossPurchaseTotal = effectivePurchasePrice * purchaseQty;
   if (purchaseDiscountAmount >= grossPurchaseTotal) {
     return invalidResult("Potongan/diskon pembelian tidak boleh mencapai atau melebihi total harga beli.");
   }
@@ -6740,6 +6979,7 @@ function calculateProcurementOrUmkmHpp(input) {
   } else if (input.sourceType === "SUPPLIER_PURCHASED" && unknownCostFields.length === 0) {
     hppCompletenessStatus = "VERIFIED";
   }
+  const hppDetailStatus = unknownCostFields.length > 0 || hppCompletenessStatus === "PROVISIONAL" ? "BELUM_TERPERINCI" : "SUDAH_DIHITUNG";
   return {
     valid: true,
     sourceType: input.sourceType,
@@ -6757,11 +6997,13 @@ function calculateProcurementOrUmkmHpp(input) {
     otherDirectCost,
     knownDirectCostsTotal,
     allocatedDirectCostPerUnit,
+    costAllocationMethod,
     unitHppAmount,
     separatedNonHppCostPerUnit,
     totalEconomicCostPerUnit: unitHppAmount + separatedNonHppCostPerUnit,
     unknownCostFields,
-    hppCompletenessStatus
+    hppCompletenessStatus,
+    hppDetailStatus
   };
 }
 function applyPriceRounding(amount, mode) {
@@ -6770,6 +7012,26 @@ function applyPriceRounding(amount, mode) {
   if (mode === "nearest_500") return Math.round(safe / 500) * 500;
   if (mode === "nearest_1000") return Math.round(safe / 1e3) * 1e3;
   return safe;
+}
+function resolvePromoCostSplit(discountAmount, burdenBearer, companySharePctRaw, hubSharePctRaw) {
+  const safeDiscount = Math.max(0, Math.round(Number(discountAmount || 0)));
+  if (burdenBearer === "hub") {
+    return { companyBorneDiscount: 0, hubBorneDiscount: safeDiscount, companySharePct: 0, hubSharePct: 100 };
+  }
+  if (burdenBearer === "shared") {
+    const rawComp = companySharePctRaw != null ? Math.round(Number(companySharePctRaw)) : hubSharePctRaw != null ? 100 - Math.round(Number(hubSharePctRaw)) : 50;
+    const clampedComp = Math.max(0, Math.min(100, Number.isFinite(rawComp) ? rawComp : 50));
+    const clampedHub = 100 - clampedComp;
+    const companyBorneDiscount = Math.round(safeDiscount * clampedComp / 100);
+    const hubBorneDiscount = Math.max(0, safeDiscount - companyBorneDiscount);
+    return {
+      companyBorneDiscount,
+      hubBorneDiscount,
+      companySharePct: clampedComp,
+      hubSharePct: clampedHub
+    };
+  }
+  return { companyBorneDiscount: safeDiscount, hubBorneDiscount: 0, companySharePct: 100, hubSharePct: 0 };
 }
 function simulateCentralPricing(input) {
   const targetBps = Math.max(
@@ -6791,6 +7053,12 @@ function simulateCentralPricing(input) {
   const separatedNonHppCostPerUnit = companyOps + hubDist + taxFee;
   const promoDiscount = Math.max(0, Math.round(Number(input.promoDiscountPerUnit ?? 0)));
   const promoBorneBy = input.promoBorneBy ?? "company";
+  const promoSplit = resolvePromoCostSplit(
+    promoDiscount,
+    promoBorneBy,
+    input.companyPromoSharePct,
+    input.hubPromoSharePct
+  );
   const warnings = [];
   if (hpp == null) {
     warnings.push({
@@ -6829,7 +7097,7 @@ function simulateCentralPricing(input) {
   let hubGrossMarginPct = null;
   let hubMarginMeetsTarget = false;
   if (retail != null && hubPrice != null) {
-    const hubEffectiveSellingBase = promoBorneBy === "hub" && effectiveCustomerPriceAfterPromo != null ? effectiveCustomerPriceAfterPromo : retail;
+    const hubEffectiveSellingBase = Math.max(0, retail - promoSplit.hubBorneDiscount);
     hubGrossMarginAmount = hubEffectiveSellingBase - hubPrice;
     hubGrossMarginPct = hubEffectiveSellingBase > 0 ? Number((hubGrossMarginAmount / hubEffectiveSellingBase * 100).toFixed(2)) : 0;
     hubMarginMeetsTarget = hubGrossMarginPct >= targetBps / 100;
@@ -6844,7 +7112,7 @@ function simulateCentralPricing(input) {
   const affiliateBase = effectiveCustomerPriceAfterPromo != null ? input.affiliateCalculationRule === "before_promo_retail" && retail != null ? retail : effectiveCustomerPriceAfterPromo : null;
   const affiliateCommissionAmount = affiliateBase != null ? Math.round(affiliateBase * affiliateBps / 1e4) : null;
   const centralGrossProfitAmount = hpp != null && hubPrice != null ? hubPrice - hpp : null;
-  const companyPromoCost = promoBorneBy === "company" ? promoDiscount : 0;
+  const companyPromoCost = promoSplit.companyBorneDiscount;
   const centralContributionBeforeNonHppCosts = centralGrossProfitAmount != null && affiliateCommissionAmount != null ? centralGrossProfitAmount - affiliateCommissionAmount - companyPromoCost : centralGrossProfitAmount != null ? centralGrossProfitAmount - companyPromoCost : null;
   const centralNetContributionAfterAllCosts = centralContributionBeforeNonHppCosts != null ? centralContributionBeforeNonHppCosts - separatedNonHppCostPerUnit : null;
   if (centralGrossProfitAmount != null && centralGrossProfitAmount < 0) {
@@ -6897,6 +7165,8 @@ function simulateCentralPricing(input) {
     recommendedMinimumHubPriceForHppAndCommission,
     centralGrossProfitAmount,
     affiliateCommissionAmount,
+    companyPromoCostPerUnit: promoSplit.companyBorneDiscount,
+    hubPromoCostPerUnit: promoSplit.hubBorneDiscount,
     centralContributionBeforeNonHppCosts,
     separatedNonHppCostPerUnit,
     centralNetContributionAfterAllCosts,
@@ -6960,10 +7230,10 @@ function evaluatePricingEligibility(input) {
     },
     {
       key: "promo_burden",
-      question: "6. Siapa penanggung biaya diskon (Perusahaan Pusat vs DGOINKS HUB)?",
+      question: "6. Siapa penanggung biaya diskon (PT AINK, DGOINKS HUB, atau Skema bersama)?",
       passed: promoDiscount === 0 || promoHealthy,
       severity: promoDiscount === 0 ? "ok" : promoHealthy ? "ok" : "warning",
-      detail: promoDiscount === 0 ? "Tidak ada beban promo aktif pada simulasi ini." : promoBurden === "company" ? `Ditanggung Perusahaan Pusat (mengurangi kontribusi pusat Rp ${promoDiscount.toLocaleString("id-ID")}).` : `Ditanggung DGOINKS HUB (margin bersih HUB tersisa ${sim.hubGrossMarginPct ?? 0}%).`
+      detail: promoDiscount === 0 ? "Tidak ada beban promo aktif pada simulasi ini." : promoBurden === "company" ? `Ditanggung PT AINK JAYA SEJAHTERA (mengurangi kontribusi pusat Rp ${promoDiscount.toLocaleString("id-ID")}).` : promoBurden === "shared" ? `Skema bersama (PT AINK Rp ${sim.companyPromoCostPerUnit.toLocaleString("id-ID")} \xB7 DGOINKS HUB Rp ${sim.hubPromoCostPerUnit.toLocaleString("id-ID")}).` : `Ditanggung DGOINKS HUB (margin bersih HUB tersisa ${sim.hubGrossMarginPct ?? 0}%).`
     },
     {
       key: "net_central_contribution",
@@ -7091,6 +7361,8 @@ function validatePromotionMarginGuard(params) {
       taxAndTransactionFeePerUnit: item.taxAndTransactionFeePerUnit,
       promoDiscountPerUnit: disc,
       promoBorneBy: params.burdenBearer,
+      companyPromoSharePct: params.companySharePct ?? void 0,
+      hubPromoSharePct: params.hubSharePct ?? void 0,
       hubMarginTargetBps: params.policy.defaultHubMarginTargetBps,
       affiliateCommissionBps: params.policy.defaultAffiliateCommissionBps,
       roundingMode: params.policy.roundingMode,
@@ -7232,18 +7504,89 @@ function evaluatePromotionForOrderLines(params) {
     discountAmount = Math.min(discountAmount, candidate.maxDiscountAmount);
   }
   discountAmount = Math.min(eligibleScopeTotal, discountAmount);
+  const split = resolvePromoCostSplit(
+    discountAmount,
+    candidate.burdenBearer,
+    candidate.companySharePct,
+    candidate.hubSharePct
+  );
   return {
     valid: true,
     appliedPromo: candidate,
     discountAmount,
-    companyBorneDiscount: candidate.burdenBearer === "company" ? discountAmount : 0,
-    hubBorneDiscount: candidate.burdenBearer === "hub" ? discountAmount : 0
+    companyBorneDiscount: split.companyBorneDiscount,
+    hubBorneDiscount: split.hubBorneDiscount
   };
+}
+function simulateMultiScenarioPricing(params) {
+  const promo = Math.max(0, Math.round(Number(params.promoDiscountPerUnit ?? 0)));
+  const scenarios = [
+    { key: "normal", label: "Normal (Tanpa Affiliate & Promo)", affBps: 0, disc: 0, bearer: "company" },
+    {
+      key: "affiliate",
+      label: "Penjualan via Affiliate (5% Beban PT AINK)",
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: 0,
+      bearer: "company"
+    },
+    {
+      key: "promo_company",
+      label: "Promo Ditanggung PT AINK + Affiliate",
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: promo,
+      bearer: "company"
+    },
+    {
+      key: "promo_hub",
+      label: "Promo Ditanggung DGOINKS HUB + Affiliate",
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: promo,
+      bearer: "hub"
+    },
+    {
+      key: "promo_shared",
+      label: "Promo Skema Bersama (50/50) + Affiliate",
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: promo,
+      bearer: "shared",
+      compPct: 50,
+      hubPct: 50
+    }
+  ];
+  return scenarios.map((sc) => {
+    const sim = simulateCentralPricing({
+      hppUnitAmount: params.hppUnitAmount,
+      retailPriceAmount: params.retailPriceAmount,
+      hubPriceAmount: params.hubPriceAmount,
+      companyOpsCostPerUnit: params.companyOpsCostPerUnit,
+      hubDistributionCostPerUnit: params.hubDistributionCostPerUnit,
+      taxAndTransactionFeePerUnit: params.taxAndTransactionFeePerUnit,
+      promoDiscountPerUnit: sc.disc,
+      promoBorneBy: sc.bearer,
+      companyPromoSharePct: sc.compPct,
+      hubPromoSharePct: sc.hubPct,
+      hubMarginTargetBps: params.hubMarginTargetBps,
+      affiliateCommissionBps: sc.affBps,
+      minCentralContributionAmount: params.minCentralContributionAmount
+    });
+    return {
+      scenarioKey: sc.key,
+      scenarioLabel: sc.label,
+      customerPaidPrice: sim.effectiveCustomerPriceAfterPromo,
+      hubMarginAmount: sim.hubGrossMarginAmount,
+      hubMarginPct: sim.hubGrossMarginPct,
+      affiliateCommissionAmount: sc.affBps > 0 ? sim.affiliateCommissionAmount ?? 0 : 0,
+      companyPromoCost: sim.companyPromoCostPerUnit,
+      hubPromoCost: sim.hubPromoCostPerUnit,
+      centralNetContribution: sim.centralNetContributionAfterAllCosts,
+      viable: sim.financiallyViable
+    };
+  });
 }
 function canTransitionPriceProposal(from, to) {
   return (PROPOSAL_TRANSITIONS[from] ?? []).includes(to);
 }
-var DEFAULT_HUB_MARGIN_TARGET_BPS, DEFAULT_AFFILIATE_COMMISSION_BPS, ROUNDING_MODES, PRODUCT_SOURCE_TYPES, HPP_COMPLETENESS_STATUSES, DEFAULT_CENTRAL_PRICING_POLICY, PROPOSAL_TRANSITIONS;
+var DEFAULT_HUB_MARGIN_TARGET_BPS, DEFAULT_AFFILIATE_COMMISSION_BPS, ROUNDING_MODES, PRODUCT_SOURCE_TYPES, HPP_COMPLETENESS_STATUSES, COST_ALLOCATION_METHODS, PROMO_BURDEN_BEARERS, DISALLOWED_PRODUCT_KINDS, DEFAULT_CENTRAL_PRICING_POLICY, PROPOSAL_TRANSITIONS;
 var init_centralPricing = __esm({
   "src/shared/centralPricing.ts"() {
     DEFAULT_HUB_MARGIN_TARGET_BPS = 2e3;
@@ -7252,7 +7595,8 @@ var init_centralPricing = __esm({
     PRODUCT_SOURCE_TYPES = [
       "SELF_PRODUCED",
       "SUPPLIER_PURCHASED",
-      "UMKM_LOCAL"
+      "UMKM_LOCAL",
+      "CONSIGNMENT"
     ];
     HPP_COMPLETENESS_STATUSES = [
       "BELUM_DIISI",
@@ -7260,6 +7604,19 @@ var init_centralPricing = __esm({
       "VERIFIED",
       "NEEDS_UPDATE"
     ];
+    COST_ALLOCATION_METHODS = ["equal_unit", "weighted_value", "manual_unit"];
+    PROMO_BURDEN_BEARERS = ["company", "hub", "shared"];
+    DISALLOWED_PRODUCT_KINDS = /* @__PURE__ */ new Set([
+      "digital",
+      "virtual",
+      "ebook",
+      "e-book",
+      "software",
+      "subscription",
+      "service",
+      "voucher_digital",
+      "downloadable"
+    ]);
     DEFAULT_CENTRAL_PRICING_POLICY = {
       defaultHubMarginTargetBps: DEFAULT_HUB_MARGIN_TARGET_BPS,
       defaultAffiliateCommissionBps: DEFAULT_AFFILIATE_COMMISSION_BPS,
@@ -7368,6 +7725,8 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
       const hppProfileId = crypto4.randomUUID();
       const sourceType = String(parsedNew.sourceType ?? "SELF_PRODUCED");
       const hppCompletenessStatus = String(parsedNew.hppCompletenessStatus ?? "VERIFIED");
+      const hppDetailStatus = String(parsedNew.hppDetailStatus ?? "SUDAH_DIHITUNG");
+      const costAllocationMethod = String(parsedNew.costAllocationMethod ?? "equal_unit");
       const nullableInt = (val) => {
         if (val === null || val === void 0 || val === "") return null;
         const n = Math.round(Number(val));
@@ -7380,6 +7739,10 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
         variantKey,
         sourceType,
         hppCompletenessStatus,
+        hppDetailStatus,
+        costAllocationMethod,
+        consignmentShareBps: nullableInt(parsedNew.consignmentShareBps),
+        consignmentPayoutAmount: nullableInt(parsedNew.consignmentPayoutAmount),
         supplierId: parsedNew.supplierId ? String(parsedNew.supplierId) : null,
         supplierOrUmkmName: parsedNew.supplierOrUmkmName ? String(parsedNew.supplierOrUmkmName) : null,
         purchaseUnitLabel: parsedNew.purchaseUnitLabel ? String(parsedNew.purchaseUnitLabel) : null,
@@ -7434,6 +7797,15 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
         }
         if (parsedNew.supplierOrUmkmName !== void 0) {
           prodUpdate.supplierOrUmkmName = parsedNew.supplierOrUmkmName ? String(parsedNew.supplierOrUmkmName) : null;
+        }
+        if (parsedNew.consignmentPartnerName !== void 0) {
+          prodUpdate.consignmentPartnerName = parsedNew.consignmentPartnerName ? String(parsedNew.consignmentPartnerName) : null;
+        }
+        if (parsedNew.consignmentCommissionBps !== void 0) {
+          prodUpdate.consignmentCommissionBps = nullableInt(parsedNew.consignmentCommissionBps);
+        }
+        if (parsedNew.consignmentSettlementDays !== void 0) {
+          prodUpdate.consignmentSettlementDays = nullableInt(parsedNew.consignmentSettlementDays);
         }
         await tx.update(products).set(prodUpdate).where(eq(products.id, prop.productId));
       }
@@ -7566,6 +7938,7 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
         const effectiveRetailForComm = retailRow?.amount ?? prod.priceAmount ?? null;
         let nextCommEligibilityStatus = prod.commissionEligibilityStatus ?? "not_configured";
         let nextAffiliateEligible = Boolean(prod.affiliateEligible);
+        let nextIneligibleReason = prod.affiliateIneligibleReason ?? null;
         if (nextAffiliateEligible && hppAmount && effectiveRetailForComm) {
           const affRes = validateProductAffiliateEligibility({
             priceAmount: effectiveRetailForComm,
@@ -7574,13 +7947,25 @@ async function applyApprovedProposalToCatalog(db, proposalId, nowIso = (/* @__PU
             commissionRateBps: prod.commissionRateBps,
             defaultRateBps: policy.defaultAffiliateCommissionBps
           });
-          nextAffiliateEligible = affRes.valid;
-          nextCommEligibilityStatus = affRes.eligibilityStatus;
+          if (!affRes.valid) {
+            nextAffiliateEligible = false;
+            nextCommEligibilityStatus = affRes.eligibilityStatus;
+            nextIneligibleReason = affRes.error ?? "Margin bersih tidak mencukupi untuk komisi Affiliate 5%.";
+          } else if (elig.status === "TIDAK_LAYAK") {
+            nextAffiliateEligible = false;
+            nextCommEligibilityStatus = "ineligible";
+            nextIneligibleReason = elig.checks.find((c) => !c.passed && c.severity === "critical")?.detail ?? elig.summaryLabel ?? "Kontribusi bersih pusat (setelah harga Hub & HPP) tidak mencukupi untuk komisi Affiliate.";
+          } else {
+            nextAffiliateEligible = true;
+            nextCommEligibilityStatus = affRes.eligibilityStatus;
+            nextIneligibleReason = null;
+          }
         }
         await db.update(products).set({
           pricingEligibilityStatus: elig.status,
           affiliateEligible: nextAffiliateEligible,
           commissionEligibilityStatus: nextCommEligibilityStatus,
+          affiliateIneligibleReason: nextIneligibleReason,
           updatedAt: nowIso
         }).where(eq(products.id, prod.id));
       }
@@ -7653,7 +8038,9 @@ async function loadActivePricingContext(db, productIds, atIso = (/* @__PURE__ */
     maxQuota: p.maxQuota,
     usedQuota: p.usedQuota,
     perUserLimit: p.perUserLimit,
-    burdenBearer: p.burdenBearer === "hub" ? "hub" : "company",
+    burdenBearer: p.burdenBearer === "hub" || p.burdenBearer === "shared" ? p.burdenBearer : "company",
+    companySharePct: p.companySharePct ?? (p.burdenBearer === "hub" ? 0 : 100),
+    hubSharePct: p.hubSharePct ?? (p.burdenBearer === "hub" ? 100 : 0),
     status: p.status,
     allowBelowMinMarginOverride: Boolean(p.allowBelowMinMarginOverride),
     overrideReason: p.overrideReason
@@ -9815,6 +10202,8 @@ async function upsertBalanceAndSyncLegacyStock(tx, params) {
   const resDelta = params.reservedDelta ?? 0;
   const incDelta = params.incomingDelta ?? 0;
   const outDelta = params.outgoingDelta ?? 0;
+  const dmgDelta = params.damagedDelta ?? 0;
+  const expDelta = params.expiredDelta ?? 0;
   let beforeAvailable = 0;
   let afterAvailable = 0;
   if (existing.length === 0) {
@@ -9834,6 +10223,8 @@ async function upsertBalanceAndSyncLegacyStock(tx, params) {
       quantityReserved: Math.max(0, resDelta),
       quantityIncoming: Math.max(0, incDelta),
       quantityOutgoing: Math.max(0, outDelta),
+      quantityDamaged: Math.max(0, dmgDelta),
+      quantityExpired: Math.max(0, expDelta),
       reorderThreshold: params.reorderThreshold ?? 10,
       updatedAt: nowIso
     });
@@ -9851,6 +10242,8 @@ async function upsertBalanceAndSyncLegacyStock(tx, params) {
       quantityReserved: Math.max(0, row.quantityReserved + resDelta),
       quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
       quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
+      quantityDamaged: Math.max(0, Number(row.quantityDamaged ?? 0) + dmgDelta),
+      quantityExpired: Math.max(0, Number(row.quantityExpired ?? 0) + expDelta),
       reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
       updatedAt: nowIso
     }).where(eq5(inventoryBalances.id, row.id));
@@ -24279,10 +24672,10 @@ function registerStage2Routes(app) {
           message: "Protected identity, verification, referral, or role fields cannot be modified directly."
         });
       }
-      const fullName = String(req.body?.fullName ?? "").trim();
+      const fullName = req.body?.fullName === void 0 ? user.fullName : String(req.body.fullName ?? "").trim();
       const emailProvided = req.body?.email !== void 0;
       const nextEmail = emailProvided ? String(req.body.email ?? "").trim().toLowerCase() : user.email.toLowerCase();
-      const phoneWhatsapp = String(req.body?.phoneWhatsapp ?? "").trim();
+      const phoneWhatsapp = req.body?.phoneWhatsapp === void 0 ? user.phoneWhatsapp ?? "" : String(req.body.phoneWhatsapp ?? "").trim();
       const streetAddress = req.body?.streetAddress !== void 0 ? String(req.body.streetAddress ?? "").trim() : void 0;
       const district = req.body?.district !== void 0 ? String(req.body.district ?? "").trim() : void 0;
       const cityInput = req.body?.city !== void 0 ? String(req.body.city ?? "").trim() : String(req.body?.preferredCity ?? "").trim();
@@ -25069,6 +25462,8 @@ function registerStage2Routes(app) {
     const name = String(req.body?.name ?? "").trim();
     const slug = normalizeSlug(String(req.body?.slug ?? name));
     const description = String(req.body?.description ?? "").trim() || null;
+    const rawImageUrl = String(req.body?.imageUrl ?? "").trim() || null;
+    const imageUrl = rawImageUrl && /^(https?:\/\/|\/)/i.test(rawImageUrl) ? rawImageUrl : null;
     const sortOrder = Number(req.body?.sortOrder ?? 0) || 0;
     if (name.length < 2 || !slug) {
       return res.status(400).json({ ok: false, message: "Category name and slug are required." });
@@ -25080,6 +25475,7 @@ function registerStage2Routes(app) {
         slug,
         name,
         description,
+        imageUrl,
         sortOrder,
         isActive: true
       });
@@ -25560,7 +25956,7 @@ init_dbDiagnostics();
 
 // src/server/createApp.ts
 import "dotenv/config";
-import express3 from "express";
+import express4 from "express";
 import fs4 from "node:fs";
 import path4 from "node:path";
 
@@ -25568,12 +25964,305 @@ import path4 from "node:path";
 init_ecosystem();
 init_communications();
 init_enterpriseAdmin();
-init_auth();
-init_client();
 import crypto3 from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// src/shared/publicWebsite.ts
+var PUBLIC_PAGE_SLUGS = [
+  "about",
+  "commitment",
+  "privacy",
+  "terms",
+  "shipping-policy",
+  "return-policy"
+];
+var DEFAULT_PUBLIC_PAGES = {
+  about: {
+    slug: "about",
+    titleId: "Tentang DGOINKS & PT AINK JAYA SEJAHTERA",
+    titleEn: "About DGOINKS & PT AINK JAYA SEJAHTERA",
+    subtitleId: "Kebaikan Alami yang Terkurasi, Halal & Thoyyib, dan Bertumbuh Bersama Mitra",
+    subtitleEn: "Curated Natural Goodness Built with Halal & Thoyyib Transparency",
+    metaTitle: "Tentang DGOINKS | Natural Goodness \u2014 PT AINK JAYA SEJAHTERA",
+    metaDescription: "Profil resmi DGOINKS di bawah naungan PT AINK JAYA SEJAHTERA. Produk alami halal & thoyyib dengan kemitraan DGOINKS HUB dan Affiliate Reseller resmi.",
+    summaryId: "DGOINKS adalah merek produk alami dari PT AINK JAYA SEJAHTERA yang mengedepankan bahan terkurasi, prinsip halal dan thoyyib, serta tata kelola distribusi langsung yang transparan.",
+    summaryEn: "DGOINKS is the natural goodness brand of PT AINK JAYA SEJAHTERA focused on curated ingredients, halal & thoyyib principles, and transparent direct distribution.",
+    contentBodyId: [
+      "## Identitas & Visi Kami",
+      "DGOINKS (Natural Goodness) dikembangkan oleh **PT AINK JAYA SEJAHTERA** untuk menghadirkan pilihan produk alami yang bersih, terukur komposisinya, dan mudah dijangkau keluarga Indonesia.",
+      "## Tata Kelola Produk Terpusat",
+      "Setiap produk dalam katalog DGOINKS dikurasi dan ditetapkan harga resminya secara terpusat oleh perusahaan, baik produk produksi sendiri, kemitraan pemasok terverifikasi, maupun produk UMKM pilihan.",
+      "## Ekosistem Distribusi Berkelanjutan",
+      "Pemenuhan pesanan pelanggan didukung oleh jaringan titik layanan resmi **DGOINKS HUB** di berbagai daerah serta promosi jujur tanpa syarat stok wajib oleh **Affiliate Reseller**."
+    ].join("\n\n")
+  },
+  commitment: {
+    slug: "commitment",
+    titleId: "Keunggulan & Komitmen DGOINKS",
+    titleEn: "DGOINKS Excellence & Commitments",
+    subtitleId: "Prinsip Natural, Halal & Thoyyib, Ramah Lingkungan, dan Kemitraan Berkelanjutan",
+    subtitleEn: "Natural, Halal & Thoyyib, Eco-Conscious, and Sustainable Partnership Principles",
+    metaTitle: "Keunggulan dan Komitmen DGOINKS \u2014 PT AINK JAYA SEJAHTERA",
+    metaDescription: "Komitmen DGOINKS pada bahan alami berkualitas, prinsip halal dan thoyyib, transparansi informasi produk, serta kemitraan berkelanjutan.",
+    summaryId: "Enam pilar kerja PT AINK JAYA SEJAHTERA dalam menjaga mutu produk DGOINKS dari hulu hingga ke tangan pelanggan.",
+    summaryEn: "Six core operating principles guiding PT AINK JAYA SEJAHTERA from sourcing to customer fulfillment.",
+    contentBodyId: [
+      "## 1. Bahan Alami Berkualitas",
+      "Informasi komposisi bahan alami, nilai gizi yang tersedia, serta aturan pakai ditampilkan jujur sesuai catatan katalog resmi.",
+      "## 2. Halal dan Thoyyib",
+      "DGOINKS berkomitmen menjaga standar kehalalan, kebersihan proses, serta keamanan penyimpanan pada gudang pusat dan DGOINKS HUB.",
+      "## 3. Transparansi Tanpa Klaim Berlebihan",
+      "Kami hanya menampilkan spesifikasi, asal bahan, dan referensi halal yang benar-benar tercatat dalam data resmi perusahaan.",
+      "## 4. Ramah Lingkungan & Bertanggung Jawab",
+      "Mendorong efisiensi kemasan, penanganan produk yang tepat, dan kemitraan bersama produsen lokal serta UMKM yang bertanggung jawab.",
+      "## 5. Harga Resmi Satu Pintu",
+      "Harga jual resmi ditetapkan terpusat oleh PT AINK JAYA SEJAHTERA agar konsumen menerima nilai yang konsisten di seluruh kanal.",
+      "## 6. Kemitraan Berkelanjutan Tanpa Skema MLM",
+      "Tidak ada sistem downline atau komisi perekrutan. Mitra bertumbuh melalui layanan nyata dan penjualan produk yang sah."
+    ].join("\n\n")
+  },
+  privacy: {
+    slug: "privacy",
+    titleId: "Kebijakan Privasi",
+    titleEn: "Privacy Policy",
+    subtitleId: "Perlindungan Data Akun, Transaksi, dan Privasi Pengunjung DGOINKS",
+    subtitleEn: "Protection of Account, Transaction, and Visitor Privacy at DGOINKS",
+    metaTitle: "Kebijakan Privasi | DGOINKS \u2014 PT AINK JAYA SEJAHTERA",
+    metaDescription: "Penjelasan penggunaan dan perlindungan data pribadi pelanggan, member, dan mitra pada platform DGOINKS milik PT AINK JAYA SEJAHTERA.",
+    summaryId: "Kebijakan privasi resmi untuk pendaftaran akun, pemrosesan pesanan, verifikasi kemitraan, dan keamanan sesi pengguna di situs DGOINKS.",
+    summaryEn: "Official privacy policy covering account registration, order processing, partner verification, and session security.",
+    contentBodyId: [
+      "## Data yang Kami Kumpulkan",
+      "Saat Anda berbelanja sebagai tamu, mendaftar sebagai Member, atau mengajukan kemitraan, PT AINK JAYA SEJAHTERA hanya mengumpulkan informasi yang relevan seperti nama lengkap, alamat email, nomor WhatsApp, dan alamat pengiriman pesanan.",
+      "## Penggunaan Data & Kerahasiaan",
+      "Data Anda digunakan untuk memproses pesanan, verifikasi pembayaran, koordinasi pengiriman melalui DGOINKS HUB, serta layanan dukungan pelanggan. Kami tidak memperjualbelikan data pribadi Anda kepada pihak ketiga.",
+      "## Perlindungan Direktori Mitra",
+      "Hanya mitra terverifikasi yang menyetujui penayangan publik yang ditampilkan di halaman direktori DGOINKS HUB, dan data sensitif pemilik akun tetap terlindungi.",
+      "## Hak Pembaruan & Pertanyaan",
+      "Anda dapat memperbarui data profil melalui Ruang Anggota atau menghubungi tim admin PT AINK JAYA SEJAHTERA melalui halaman Hubungi Kami."
+    ].join("\n\n")
+  },
+  terms: {
+    slug: "terms",
+    titleId: "Syarat dan Ketentuan",
+    titleEn: "Terms and Conditions",
+    subtitleId: "Ketentuan Penggunaan Layanan, Pembelian Produk, Akun Member, dan Kemitraan DGOINKS",
+    subtitleEn: "Terms Governing Storefront Usage, Orders, Member Accounts, and Partnerships",
+    metaTitle: "Syarat dan Ketentuan | DGOINKS \u2014 PT AINK JAYA SEJAHTERA",
+    metaDescription: "Syarat dan ketentuan resmi pemakaian website, pemesanan produk, keanggotaan, dan program kemitraan DGOINKS.",
+    summaryId: "Pedoman hak dan kewajiban pelanggan, Member, Affiliate Reseller, dan DGOINKS HUB dalam ekosistem resmi PT AINK JAYA SEJAHTERA.",
+    summaryEn: "Official terms and obligations for customers, Members, Affiliate Resellers, and DGOINKS HUB partners.",
+    contentBodyId: [
+      "## Ketentuan Umum",
+      "Dengan mengakses situs dan melakukan pemesanan pada platform DGOINKS, Anda menyetujui ketentuan transaksi dan etika penggunaan layanan yang ditetapkan oleh PT AINK JAYA SEJAHTERA.",
+      "## Harga Resmi & Ketersediaan Stok",
+      "Harga produk yang mengikat adalah harga resmi yang tervalidasi oleh sistem server pada saat pesanan dibuat, sesuai ketersediaan stok aktual pada gudang pusat maupun DGOINKS HUB.",
+      "## Akun Member & Kemitraan",
+      "Satu pengguna memiliki satu akun utama beserta ID Member unik. Status sebagai Affiliate Reseller atau DGOINKS HUB hanya aktif setelah melalui proses pengajuan, pemenuhan syarat, dan persetujuan resmi perusahaan.",
+      "## Larangan Penyalahgunaan",
+      "Pengguna dilarang melakukan manipulasi referral, klaim manfaat kesehatan yang menyesatkan, atau skema perekrutan berjenjang mengatasnamakan DGOINKS."
+    ].join("\n\n")
+  },
+  "shipping-policy": {
+    slug: "shipping-policy",
+    titleId: "Kebijakan Pengiriman",
+    titleEn: "Shipping Policy",
+    subtitleId: "Alur Pemenuhan Gudang Pusat, Pengiriman Lokal DGOINKS HUB, dan Ambil di Tempat",
+    subtitleEn: "Central Warehouse Fulfillment, DGOINKS HUB Local Delivery, and Pickup",
+    metaTitle: "Kebijakan Pengiriman | DGOINKS \u2014 PT AINK JAYA SEJAHTERA",
+    metaDescription: "Informasi pemrosesan pesanan, opsi pengiriman dari gudang pusat maupun DGOINKS HUB terdekat, serta fasilitas ambil langsung (pickup).",
+    summaryId: "Penjelasan jalur pemenuhan pesanan dari Gudang Pusat PT AINK JAYA SEJAHTERA dan jaringan DGOINKS HUB resmi.",
+    summaryEn: "Explanation of order fulfillment channels from PT AINK JAYA SEJAHTERA Central Warehouse and approved DGOINKS HUBs.",
+    contentBodyId: [
+      "## Sumber Pengiriman Resmi",
+      "Pesanan Anda diproses secara terstruktur melalui Gudang Pusat PT AINK JAYA SEJAHTERA atau DGOINKS HUB terdekat yang terverifikasi sesuai ketersediaan stok.",
+      "## Pilihan Layanan Pemenuhan",
+      "Pelanggan dapat memilih pengiriman ke alamat tujuan melalui kurir atau layanan ambil langsung (Self-Pickup) di titik layanan DGOINKS HUB yang mendukung pengambilan lokal.",
+      "## Pemrosesan & Pelacakan Pesanan",
+      "Pesanan mulai disiapkan setelah status pembayaran terverifikasi. Anda dapat memantau nomor resi atau status pengambilan langsung melalui halaman Lacak Pesanan maupun Ruang Anggota."
+    ].join("\n\n")
+  },
+  "return-policy": {
+    slug: "return-policy",
+    titleId: "Kebijakan Pengembalian",
+    titleEn: "Return & Refund Policy",
+    subtitleId: "Ketentuan Penanganan Produk Rusak, Salah Kirim, dan Pemeriksaan Kualitas",
+    subtitleEn: "Handling Damaged Items, Wrong Shipments, and Quality Inspection",
+    metaTitle: "Kebijakan Pengembalian | DGOINKS \u2014 PT AINK JAYA SEJAHTERA",
+    metaDescription: "Ketentuan pengajuan pengembalian produk DGOINKS apabila barang diterima dalam kondisi rusak, tidak sesuai pesanan, atau segel bermasalah.",
+    summaryId: "Prosedur pengajuan pemeriksaan ulang dan tindak lanjut apabila pesanan mengalami kendala fisik saat diterima.",
+    summaryEn: "Official procedure for submitting return inspections when delivered items arrive damaged or mismatched.",
+    contentBodyId: [
+      "## Kriteria Pengajuan Pengembalian",
+      "Pelanggan berhak mengajukan pemeriksaan pengembalian apabila produk diterima dalam keadaan kemasan rusak berat, bocor, jumlah kurang, atau varian tidak sesuai invoice pesanan.",
+      "## Bukti & Batas Waktu Laporan",
+      "Mohon sertakan nomor pesanan, foto kondisi produk saat diterima, serta deskripsi kendala melalui halaman Hubungi Kami atau menu riwayat pesanan di Ruang Anggota.",
+      "## Pemeriksaan & Penyelesaian",
+      "Tim operasional PT AINK JAYA SEJAHTERA atau DGOINKS HUB akan memverifikasi laporan dan menindaklanjuti sesuai hasil pemeriksaan kualitas."
+    ].join("\n\n")
+  }
+};
+var DEFAULT_HOMEPAGE_CMS_SECTIONS = {
+  homepage_hero: {
+    title: "Kebaikan Alami untuk Gaya Hidup Sehat Keluarga Indonesia",
+    subtitle: "Produk alami terkurasi dari PT AINK JAYA SEJAHTERA dengan standar halal & thoyyib, harga resmi satu pintu, dan dukungan jaringan DGOINKS HUB.",
+    body: {
+      eyebrow: "DGOINKS \u2014 Natural Goodness",
+      ctaLabel: "Belanja Sekarang",
+      secondaryCtaLabel: "Lihat Keunggulan Kami"
+    }
+  },
+  homepage_story: {
+    title: "Cerita Brand DGOINKS",
+    subtitle: "Berawal dari komitmen menghadirkan produk alami yang jujur bahan dan transparan manfaatnya.",
+    body: {
+      paragraphs: [
+        "DGOINKS dibangun oleh PT AINK JAYA SEJAHTERA dengan keyakinan bahwa produk alami yang baik harus mudah diverifikasi komposisinya, halal dan thoyyib prosesnya, serta konsisten harganya.",
+        "Setiap produk\u2014baik produksi mandiri perusahaan, kemitraan pemasok tepercaya, maupun pilihan UMKM lokal\u2014melewati kurasi kualitas sebelum hadir di katalog resmi."
+      ],
+      highlightLabel: "PT AINK JAYA SEJAHTERA"
+    }
+  },
+  homepage_commitments: {
+    title: "Keunggulan & Komitmen DGOINKS",
+    subtitle: "Standar yang selalu kami jaga pada setiap kemasan dan layanan kemitraan.",
+    body: {
+      items: [
+        {
+          code: "natural",
+          title: "Alami & Terkurasi",
+          description: "Mengutamakan bahan baku alami dengan rincian informasi komposisi yang transparan."
+        },
+        {
+          code: "halal",
+          title: "Halal & Thoyyib",
+          description: "Menjaga kebersihan, kehalalan sumber bahan, dan standar penyimpanan di setiap gudang."
+        },
+        {
+          code: "quality",
+          title: "Mutu Terkendali",
+          description: "Harga resmi dan standar produk dikelola terpusat oleh PT AINK JAYA SEJAHTERA."
+        },
+        {
+          code: "sustainable",
+          title: "Kemitraan Berkelanjutan",
+          description: "Menghubungkan produsen UMKM, DGOINKS HUB lokal, dan Affiliate Reseller tanpa skema MLM."
+        }
+      ]
+    }
+  },
+  homepage_hub_info: {
+    title: "Jaringan Resmi DGOINKS HUB",
+    subtitle: "Titik distribusi lokal terverifikasi untuk pengiriman lebih dekat dan layanan ambil di tempat.",
+    body: {
+      highlights: [
+        "Ambil pesanan langsung (Self-Pickup) di HUB terdekat yang mendukung",
+        "Pengiriman lokal lebih cepat dengan harga resmi perusahaan",
+        "Stok dikelola terpantau langsung oleh sistem inventaris PT AINK JAYA SEJAHTERA"
+      ],
+      ctaLabel: "Lihat Direktori DGOINKS HUB"
+    }
+  },
+  homepage_member_cta: {
+    title: "Bergabung dalam Ekosistem Member & Mitra DGOINKS",
+    subtitle: "Satu akun Member untuk berbelanja lebih nyaman, memantau pesanan, hingga mengajukan kemitraan resmi.",
+    body: {
+      primaryCtaLabel: "Daftar Akun Member",
+      secondaryCtaLabel: "Pelajari Kemitraan"
+    }
+  },
+  contact_info: {
+    title: "Hubungi PT AINK JAYA SEJAHTERA",
+    subtitle: "Saluran resmi informasi produk, bantuan pesanan, dan kemitraan DGOINKS.",
+    body: {
+      companyName: "PT AINK JAYA SEJAHTERA",
+      brandName: "DGOINKS \u2014 Natural Goodness",
+      operationalHours: "Senin \u2013 Sabtu, 08:30 \u2013 17:00 WIB",
+      supportEmail: "",
+      supportWhatsapp: "",
+      headOfficeAddress: "Kantor Pusat & Distribusi PT AINK JAYA SEJAHTERA (Indonesia)",
+      editableNote: "Perbarui alamat, email, dan nomor WhatsApp resmi melalui Panel Admin Website."
+    }
+  }
+};
+function sanitizeCmsText(input, maxLength = 2e4) {
+  if (!input) return "";
+  return String(input).replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, "").replace(/javascript:/gi, "").replace(/data:text\/html/gi, "").replace(/\r\n/g, "\n").trim().slice(0, maxLength);
+}
+function sanitizeCmsUrl(raw) {
+  const val = String(raw ?? "").trim();
+  if (!val) return null;
+  if (/^javascript:/i.test(val) || /^data:/i.test(val) || /^vbscript:/i.test(val)) {
+    return null;
+  }
+  if (/^(https?:\/\/|\/|#)/i.test(val)) {
+    return val.slice(0, 1024);
+  }
+  return null;
+}
+function escapeXml(val) {
+  return val.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function buildSitemapXml(params) {
+  const cleanBase = params.baseUrl.replace(/\/+$/, "");
+  const staticPublicPaths = [
+    "/",
+    "/semua-produk",
+    "/kategori",
+    "/komitmen",
+    "/tentang",
+    "/hub",
+    "/kemitraan",
+    "/faq",
+    "/hubungi-kami",
+    "/kebijakan-privasi",
+    "/syarat-ketentuan",
+    "/kebijakan-pengiriman",
+    "/kebijakan-pengembalian"
+  ];
+  const entries = staticPublicPaths.map((p) => ({
+    loc: `${cleanBase}${p}`
+  }));
+  for (const cat of params.activeCategories) {
+    if (!cat.slug) continue;
+    entries.push({ loc: `${cleanBase}/kategori/${encodeURIComponent(cat.slug)}` });
+  }
+  for (const prod of params.activeProducts) {
+    if (!prod.slug) continue;
+    entries.push({
+      loc: `${cleanBase}/product/${encodeURIComponent(prod.slug)}`,
+      lastmod: prod.updatedAt ? prod.updatedAt.slice(0, 10) : void 0
+    });
+  }
+  const urlsXml = entries.map((e) => {
+    const lastmodTag = e.lastmod ? `<lastmod>${escapeXml(e.lastmod)}</lastmod>` : "";
+    return `<url><loc>${escapeXml(e.loc)}</loc>${lastmodTag}</url>`;
+  }).join("\n  ");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  ${urlsXml}
+</urlset>
+`;
+}
+function buildRobotsTxt(baseUrl) {
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  return [
+    "User-agent: *",
+    "Allow: /",
+    "Disallow: /admin",
+    "Disallow: /portal",
+    "Disallow: /checkout",
+    "Disallow: /api/",
+    `Sitemap: ${cleanBase}/sitemap.xml`,
+    ""
+  ].join("\n");
+}
+
+// src/db/bootstrap.ts
+init_auth();
+init_client();
 var BASELINE_PERMISSIONS = [
   { code: "portal.profile.read", description: "View own member profile and digital member card" },
   { code: "portal.profile.write", description: "Update permitted own member profile fields" },
@@ -25679,7 +26368,7 @@ async function bootstrapTursoDatabase(options) {
     await client.execute("SELECT 1");
     await client.execute("PRAGMA foreign_keys = ON");
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
-    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:prompt2_account_verifications_v1`).digest("hex").slice(0, 20);
+    const schemaSignature = crypto3.createHash("sha256").update(`${ddlStatements.length}:${ddlStatements.join("\n")}:prompt4_v1`).digest("hex").slice(0, 20);
     if (!options?.force) {
       const quickTablesRes = await client.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
@@ -25687,7 +26376,7 @@ async function bootstrapTursoDatabase(options) {
       const quickTables = quickTablesRes.rows.map((r) => String(r.name ?? "")).filter(Boolean);
       const quickSet = new Set(quickTables);
       const missingQuick = STAGE1_EXPECTED_TABLES.filter((t) => !quickSet.has(t));
-      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics") && quickSet.has("reseller_packages") && quickSet.has("reseller_package_items") && quickSet.has("reseller_package_orders") && quickSet.has("reseller_package_payments") && quickSet.has("reseller_package_stock_reservations") && quickSet.has("hub_profiles") && quickSet.has("hub_stock_extensions") && quickSet.has("hub_stock_opnames") && quickSet.has("hub_stock_corrections") && quickSet.has("hub_procurement_orders") && quickSet.has("hub_procurement_items") && quickSet.has("hub_goods_receipts") && quickSet.has("hub_goods_receipt_items") && quickSet.has("hub_pickup_records") && quickSet.has("hub_pos_transactions") && quickSet.has("hub_pos_items") && quickSet.has("hub_operational_costs") && quickSet.has("hub_training_events") && quickSet.has("hub_training_registrations") && quickSet.has("user_profiles") && quickSet.has("organizations") && quickSet.has("organization_members") && quickSet.has("partner_tier_memberships") && quickSet.has("partner_application_documents") && quickSet.has("partner_agreements") && quickSet.has("partner_payments") && quickSet.has("affiliate_profiles") && quickSet.has("affiliate_links") && quickSet.has("affiliate_click_events") && quickSet.has("affiliate_payout_requests") && quickSet.has("supplier_product_proposals") && quickSet.has("hub_payment_profile_history") && quickSet.has("product_hpp_profiles") && quickSet.has("product_price_schedules") && quickSet.has("pricing_promotions") && quickSet.has("pricing_promotion_usages") && quickSet.has("pricing_bundles") && quickSet.has("pricing_bundle_items") && quickSet.has("pricing_change_proposals") && quickSet.has("pricing_change_logs") && quickSet.has("web_push_subscriptions") && quickSet.has("account_verifications")) {
+      if (missingQuick.length === 0 && quickSet.has("system_settings") && quickSet.has("reseller_pricing_rules") && quickSet.has("reseller_customers") && quickSet.has("reseller_stock_orders") && quickSet.has("reseller_stock_order_items") && quickSet.has("notifications") && quickSet.has("auth_connection_diagnostics") && quickSet.has("reseller_packages") && quickSet.has("reseller_package_items") && quickSet.has("reseller_package_orders") && quickSet.has("reseller_package_payments") && quickSet.has("reseller_package_stock_reservations") && quickSet.has("hub_profiles") && quickSet.has("hub_stock_extensions") && quickSet.has("hub_stock_opnames") && quickSet.has("hub_stock_corrections") && quickSet.has("hub_procurement_orders") && quickSet.has("hub_procurement_items") && quickSet.has("hub_goods_receipts") && quickSet.has("hub_goods_receipt_items") && quickSet.has("hub_pickup_records") && quickSet.has("hub_pos_transactions") && quickSet.has("hub_pos_items") && quickSet.has("hub_operational_costs") && quickSet.has("hub_training_events") && quickSet.has("hub_training_registrations") && quickSet.has("user_profiles") && quickSet.has("organizations") && quickSet.has("organization_members") && quickSet.has("partner_tier_memberships") && quickSet.has("partner_application_documents") && quickSet.has("partner_agreements") && quickSet.has("partner_payments") && quickSet.has("affiliate_profiles") && quickSet.has("affiliate_links") && quickSet.has("affiliate_click_events") && quickSet.has("affiliate_payout_requests") && quickSet.has("supplier_product_proposals") && quickSet.has("hub_payment_profile_history") && quickSet.has("product_hpp_profiles") && quickSet.has("product_price_schedules") && quickSet.has("pricing_promotions") && quickSet.has("pricing_promotion_usages") && quickSet.has("pricing_bundles") && quickSet.has("pricing_bundle_items") && quickSet.has("pricing_change_proposals") && quickSet.has("pricing_change_logs") && quickSet.has("web_push_subscriptions") && quickSet.has("account_verifications") && quickSet.has("homepage_banners") && quickSet.has("public_pages") && quickSet.has("carts") && quickSet.has("cart_items") && quickSet.has("product_brands") && quickSet.has("stock_opnames") && quickSet.has("stock_opname_items")) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
           args: []
@@ -25715,6 +26404,7 @@ async function bootstrapTursoDatabase(options) {
         if (/^CREATE TABLE IF NOT EXISTS `roles`/i.test(s)) return 1;
         if (/^CREATE TABLE IF NOT EXISTS `users`/i.test(s)) return 2;
         if (/^CREATE TABLE IF NOT EXISTS `product_categories`/i.test(s)) return 3;
+        if (/^CREATE TABLE IF NOT EXISTS `product_brands`/i.test(s)) return 3;
         if (/^CREATE TABLE IF NOT EXISTS `products`/i.test(s)) return 4;
         if (/^CREATE TABLE IF NOT EXISTS `product_variants`/i.test(s)) return 5;
         if (/^CREATE TABLE IF NOT EXISTS `suppliers`/i.test(s)) return 5;
@@ -25773,6 +26463,12 @@ async function bootstrapTursoDatabase(options) {
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_links`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_payout_requests`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_click_events`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `homepage_banners`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `public_pages`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `carts`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `cart_items`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `stock_opnames`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `stock_opname_items`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS\s+/i.test(s)) return 11;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13;
@@ -26258,12 +26954,12 @@ async function bootstrapTursoDatabase(options) {
         3
       ]
     ];
-    for (const [id, code, name, desc25, sortOrder] of starterPkgTemplates) {
+    for (const [id, code, name, desc26, sortOrder] of starterPkgTemplates) {
       await client.execute({
         sql: `INSERT OR IGNORE INTO reseller_packages
               (id, code, name, description, is_active, is_published, is_mandatory, max_purchases_per_user, shipping_rule, is_renewable, source_warehouse_id, hpp_total_amount, package_price_amount, sort_order)
               VALUES (?, ?, ?, ?, 0, 0, 1, 1, 'flat_configured', 0, 'wh-main-central', NULL, NULL, ?)`,
-        args: [id, code, name, desc25, sortOrder]
+        args: [id, code, name, desc26, sortOrder]
       });
     }
     await client.execute(`CREATE TABLE IF NOT EXISTS hub_payment_profile_history (
@@ -26334,7 +27030,38 @@ async function bootstrapTursoDatabase(options) {
         columns: [
           { name: "barcode", sqlType: "TEXT" },
           { name: "sales_start_date", sqlType: "TEXT" },
-          { name: "shelf_life_info", sqlType: "TEXT" }
+          { name: "shelf_life_info", sqlType: "TEXT" },
+          { name: "brand_id", sqlType: "TEXT" },
+          { name: "brand_name", sqlType: "TEXT" },
+          { name: "product_kind", sqlType: "TEXT NOT NULL DEFAULT 'physical'" },
+          { name: "affiliate_ineligible_reason", sqlType: "TEXT" },
+          { name: "consignment_partner_name", sqlType: "TEXT" },
+          { name: "consignment_commission_bps", sqlType: "INTEGER" },
+          { name: "consignment_settlement_days", sqlType: "INTEGER" },
+          { name: "consignment_terms_json", sqlType: "TEXT" }
+        ]
+      },
+      {
+        table: "inventory_balances",
+        columns: [
+          { name: "quantity_damaged", sqlType: "INTEGER NOT NULL DEFAULT 0" },
+          { name: "quantity_expired", sqlType: "INTEGER NOT NULL DEFAULT 0" }
+        ]
+      },
+      {
+        table: "product_hpp_profiles",
+        columns: [
+          { name: "hpp_detail_status", sqlType: "TEXT NOT NULL DEFAULT 'SUDAH_DIHITUNG'" },
+          { name: "cost_allocation_method", sqlType: "TEXT NOT NULL DEFAULT 'equal_unit'" },
+          { name: "consignment_share_bps", sqlType: "INTEGER" },
+          { name: "consignment_payout_amount", sqlType: "INTEGER" }
+        ]
+      },
+      {
+        table: "pricing_promotions",
+        columns: [
+          { name: "company_share_pct", sqlType: "INTEGER NOT NULL DEFAULT 100" },
+          { name: "hub_share_pct", sqlType: "INTEGER NOT NULL DEFAULT 0" }
         ]
       },
       {
@@ -26633,6 +27360,122 @@ async function bootstrapTursoDatabase(options) {
     for (const idxSql of affIndexes) {
       await client.execute(idxSql);
     }
+    for (const slug of PUBLIC_PAGE_SLUGS) {
+      const tpl = DEFAULT_PUBLIC_PAGES[slug];
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO public_pages
+              (id, slug, title, subtitle, meta_title, meta_description, summary, content_body, is_published)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        args: [
+          `page_${slug}`,
+          slug,
+          tpl.titleId,
+          tpl.subtitleId,
+          tpl.metaTitle,
+          tpl.metaDescription,
+          tpl.summaryId,
+          tpl.contentBodyId
+        ]
+      });
+    }
+    for (const [sectionKey, section] of Object.entries(DEFAULT_HOMEPAGE_CMS_SECTIONS)) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO site_contents (id, section_key, title, subtitle, body_json, is_published)
+              VALUES (?, ?, ?, ?, ?, 1)`,
+        args: [
+          `cms_${sectionKey}`,
+          sectionKey,
+          section.title,
+          section.subtitle,
+          JSON.stringify(section.body)
+        ]
+      });
+    }
+    const bannerSeedRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ["website.default_banner_seeded"]
+    });
+    if (bannerSeedRow.rows.length === 0) {
+      const existingBannerCountRes = await client.execute(
+        `SELECT COUNT(*) as total FROM homepage_banners`
+      );
+      if (Number(existingBannerCountRes.rows[0]?.total ?? 0) === 0) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO homepage_banners
+                (id, title, subtitle, eyebrow, cta_label, cta_href, placement, sort_order, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, 'hero', 0, 1)`,
+          args: [
+            "banner_default_natural_goodness",
+            "Kebaikan Alami Terkurasi dari PT AINK JAYA SEJAHTERA",
+            "Temukan produk alami berstandar halal & thoyyib dengan harga resmi satu pintu dan layanan DGOINKS HUB terdekat.",
+            "DGOINKS \u2014 Natural Goodness",
+            "Belanja Sekarang",
+            "#products"
+          ]
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'website', 'website.default_banner_seeded', 'true', 0)`,
+        args: ["set_website_default_banner_seeded"]
+      });
+    }
+    const seoDefaultSettings = [
+      ["seo.google_site_verification", ""],
+      ["seo.ga4_measurement_id", ""],
+      ["seo.default_meta_title", "DGOINKS \u2014 Natural Goodness | Produk Alami PT AINK JAYA SEJAHTERA"],
+      [
+        "seo.default_meta_description",
+        "Website resmi dan katalog produk alami DGOINKS milik PT AINK JAYA SEJAHTERA."
+      ]
+    ];
+    for (const [k, v] of seoDefaultSettings) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'website', ?, ?, 0)`,
+        args: [`set_${k.replace(/[^a-zA-Z0-9_]/g, "_")}`, k, JSON.stringify(v)]
+      });
+    }
+    const p3WebsiteRbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ["rbac.prompt3_website_seeded"]
+    });
+    if (p3WebsiteRbacRow.rows.length === 0) {
+      const p3Grants = [
+        ["role_admin", "website_content", "view"],
+        ["role_admin", "website_content", "create"],
+        ["role_admin", "website_content", "update"],
+        ["role_admin", "website_content", "delete"],
+        ["role_admin", "website_content", "manage"],
+        ["role_director", "website_content", "view"],
+        ["role_ceo", "website_content", "view"],
+        ["role_ceo", "website_content", "update"]
+      ];
+      for (const [roleId, mod, act] of p3Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto3.randomUUID(), roleId, mod, act]
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt3_website_seeded', 'true', 1)`,
+        args: ["set_rbac_prompt3_website_seeded"]
+      });
+    }
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO product_brands
+            (id, code, slug, name, description, is_own_brand, status)
+            VALUES (?, ?, ?, ?, ?, 1, 'active')`,
+      args: [
+        "brand_dgoinks",
+        "DGOINKS",
+        "dgoinks",
+        "DGOINKS",
+        "Merek resmi produk alami PT AINK JAYA SEJAHTERA \u2014 Natural Goodness."
+      ]
+    });
     const tablesAfterRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"
     );
@@ -26672,8 +27515,8 @@ async function bootstrapTursoDatabase(options) {
 }
 
 // src/server/registerApiRoutes.ts
-import crypto32 from "node:crypto";
-import { and as and23, asc as asc14, desc as desc24, eq as eq26, sql as sql16 } from "drizzle-orm";
+import crypto33 from "node:crypto";
+import { and as and24, asc as asc15, eq as eq27, sql as sql17 } from "drizzle-orm";
 init_client();
 init_schema();
 init_ecosystem();
@@ -27291,6 +28134,7 @@ init_client();
 init_schema();
 init_commissionWallet();
 init_operations();
+init_centralPricing();
 init_auth();
 init_cloudinaryService();
 init_notificationEngine();
@@ -27599,6 +28443,10 @@ function registerPrompt4CatalogRoutes(app) {
         });
       }
     }
+    const kindCheck = validatePhysicalProductKind(req.body?.productKind);
+    if (!kindCheck.valid) {
+      return res.status(400).json({ ok: false, message: kindCheck.error });
+    }
     const statusRaw = String(req.body?.status ?? "active").trim();
     if (!PRODUCT_STATUSES.includes(statusRaw)) {
       return res.status(400).json({ ok: false, message: "Invalid product status." });
@@ -27738,6 +28586,13 @@ function registerPrompt4CatalogRoutes(app) {
       }
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const updates = { updatedAt: nowIso };
+      if (req.body?.productKind !== void 0) {
+        const kindCheck = validatePhysicalProductKind(req.body.productKind);
+        if (!kindCheck.valid) {
+          return res.status(400).json({ ok: false, message: kindCheck.error });
+        }
+        updates.productKind = "physical";
+      }
       if (typeof req.body?.name === "string") {
         if (req.body.name.trim().length < 2) {
           return res.status(400).json({ ok: false, message: "Product name must be at least 2 characters." });
@@ -28914,10 +29769,13 @@ function registerPrompt4OperationsRoutes(app) {
         warehouseId: inventoryBalances.warehouseId,
         warehouseName: warehouses.name,
         warehouseCode: warehouses.code,
+        warehouseType: warehouses.warehouseType,
         quantityAvailable: inventoryBalances.quantityAvailable,
         quantityReserved: inventoryBalances.quantityReserved,
         quantityIncoming: inventoryBalances.quantityIncoming,
         quantityOutgoing: inventoryBalances.quantityOutgoing,
+        quantityDamaged: inventoryBalances.quantityDamaged,
+        quantityExpired: inventoryBalances.quantityExpired,
         reorderThreshold: inventoryBalances.reorderThreshold,
         updatedAt: inventoryBalances.updatedAt
       }).from(inventoryBalances).innerJoin(products, eq15(inventoryBalances.productId, products.id)).innerJoin(warehouses, eq15(inventoryBalances.warehouseId, warehouses.id)).leftJoin(productVariants, eq15(inventoryBalances.variantId, productVariants.id)).orderBy(asc8(warehouses.name), asc8(products.name));
@@ -28983,11 +29841,16 @@ function registerPrompt4OperationsRoutes(app) {
         if (!adjCheck.valid) {
           throw new Error(adjCheck.error);
         }
+        const isExpired = movementType === "damage_expiry" && (req.body?.conditionType === "expired" || /kedaluwarsa|kadaluarsa|expired/i.test(reason));
+        const damagedDelta = movementType === "damage_expiry" && !isExpired ? Math.abs(adjCheck.delta) : 0;
+        const expiredDelta = movementType === "damage_expiry" && isExpired ? Math.abs(adjCheck.delta) : 0;
         const updated = await upsertBalanceAndSyncLegacyStock(tx, {
           productId,
           variantId,
           warehouseId,
           availableDelta: adjCheck.delta,
+          damagedDelta,
+          expiredDelta,
           reorderThreshold
         });
         const ownerMeta = await getWarehouseOwnerMeta(tx, warehouseId);
@@ -30358,6 +31221,300 @@ function registerPrompt4OperationsRoutes(app) {
       return res.json({ ok: true, message: `Return ${ret.returnNumber} updated to ${nextStatus}.` });
     } catch (err) {
       return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : "Unable to process inspection." });
+    }
+  });
+  app.get("/api/operations/stock-opnames", canDashboard, async (req, res) => {
+    const db = getDb();
+    const warehouseFilter = typeof req.query.warehouseId === "string" ? req.query.warehouseId.trim() : "";
+    const scopeFilter = typeof req.query.locationScope === "string" ? req.query.locationScope.trim() : "";
+    try {
+      const [opRows, itemRows, whRows, prodRows, userRows] = await Promise.all([
+        db.select().from(stockOpnames).orderBy(desc13(stockOpnames.createdAt)),
+        db.select().from(stockOpnameItems),
+        db.select().from(warehouses),
+        db.select({ id: products.id, name: products.name, sku: products.sku }).from(products),
+        db.select({ id: users.id, fullName: users.fullName }).from(users)
+      ]);
+      const whMap = new Map(whRows.map((w) => [w.id, w]));
+      const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+      const userMap = new Map(userRows.map((u) => [u.id, u.fullName]));
+      const itemsByOpname = /* @__PURE__ */ new Map();
+      for (const it of itemRows) {
+        const list = itemsByOpname.get(it.opnameId) ?? [];
+        const p = prodMap.get(it.productId);
+        list.push({
+          ...it,
+          productName: p?.name ?? it.productId,
+          productSku: p?.sku ?? null
+        });
+        itemsByOpname.set(it.opnameId, list);
+      }
+      const filtered = opRows.filter((op) => {
+        if (warehouseFilter && op.warehouseId !== warehouseFilter) return false;
+        if (scopeFilter && op.locationScope !== scopeFilter) return false;
+        return true;
+      });
+      return res.json({
+        ok: true,
+        items: filtered.map((op) => {
+          const opItems = itemsByOpname.get(op.id) ?? [];
+          const wh = whMap.get(op.warehouseId);
+          return {
+            ...op,
+            warehouseName: wh?.name ?? op.warehouseId,
+            warehouseCode: wh?.code ?? null,
+            countedByName: op.countedByUserId ? userMap.get(op.countedByUserId) ?? op.countedByUserId : null,
+            reviewedByName: op.reviewedByUserId ? userMap.get(op.reviewedByUserId) ?? op.reviewedByUserId : null,
+            totalItemsCounted: opItems.length,
+            totalVarianceQty: opItems.reduce((s, x) => s + Number(x.varianceQty ?? 0), 0),
+            items: opItems
+          };
+        })
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        items: [],
+        message: err instanceof Error ? err.message : "Gagal memuat riwayat stok opname."
+      });
+    }
+  });
+  app.post("/api/operations/stock-opnames", canInventory, async (req, res) => {
+    const db = getDb();
+    const actor = req.authUser;
+    const warehouseId = String(req.body?.warehouseId ?? "").trim();
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+    const submitImmediately = Boolean(req.body?.submitImmediately);
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!warehouseId) {
+      return res.status(400).json({ ok: false, message: "Gudang stok opname wajib dipilih." });
+    }
+    if (rawItems.length === 0) {
+      return res.status(400).json({ ok: false, message: "Minimal satu produk wajib dihitung dalam stok opname." });
+    }
+    try {
+      const whRows = await db.select().from(warehouses).where(eq15(warehouses.id, warehouseId)).limit(1);
+      if (whRows.length === 0) {
+        return res.status(404).json({ ok: false, message: "Gudang tidak ditemukan." });
+      }
+      const wh = whRows[0];
+      const locationScope = wh.warehouseType === "dgoinks_hub" ? "hub" : "central";
+      const prodIds = [...new Set(rawItems.map((i) => String(i?.productId ?? "").trim()).filter(Boolean))];
+      const existingBals = prodIds.length > 0 ? await db.select().from(inventoryBalances).where(and12(eq15(inventoryBalances.warehouseId, warehouseId), inArray12(inventoryBalances.productId, prodIds))) : [];
+      const balMap = new Map(existingBals.map((b) => [`${b.productId}::${b.variantKey}`, b]));
+      const opnameId = crypto21.randomUUID();
+      const opnameNumber = generateOperationalCode("OPN", crypto21.randomBytes(3).toString("hex"));
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const initialStatus = submitImmediately ? "submitted" : "draft";
+      await db.transaction(async (tx) => {
+        await tx.insert(stockOpnames).values({
+          id: opnameId,
+          opnameNumber,
+          locationScope,
+          warehouseId,
+          hubPartnerId: wh.partnerProfileId ?? null,
+          status: initialStatus,
+          notes,
+          countedByUserId: actor.id,
+          countedAt: nowIso,
+          submittedAt: submitImmediately ? nowIso : null,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        for (const it of rawItems) {
+          const productId = String(it?.productId ?? "").trim();
+          const variantId = it?.variantId ? String(it.variantId).trim() : null;
+          const variantKey = variantId || "__BASE__";
+          const physicalQty = Math.floor(Number(it?.physicalQty ?? 0));
+          const damagedQty = Math.max(0, Math.floor(Number(it?.damagedQty ?? 0)));
+          const expiredQty = Math.max(0, Math.floor(Number(it?.expiredQty ?? 0)));
+          if (!productId || !Number.isFinite(physicalQty) || physicalQty < 0) {
+            throw new Error("Jumlah fisik stok opname harus angka bulat >= 0.");
+          }
+          const bal = balMap.get(`${productId}::${variantKey}`);
+          const systemQty = Number(bal?.quantityAvailable ?? 0);
+          const varianceQty = physicalQty - systemQty;
+          await tx.insert(stockOpnameItems).values({
+            id: crypto21.randomUUID(),
+            opnameId,
+            productId,
+            variantId,
+            variantKey,
+            systemQty,
+            physicalQty,
+            varianceQty,
+            damagedQty,
+            expiredQty,
+            reason: it?.reason ? String(it.reason).trim() : null,
+            updatedAt: nowIso
+          });
+        }
+      });
+      await writeAuditLog(db, actor.id, "stock_opname_created", "stock_opnames", opnameId, {
+        opnameNumber,
+        warehouseId,
+        locationScope,
+        status: initialStatus
+      });
+      return res.status(201).json({
+        ok: true,
+        id: opnameId,
+        opnameNumber,
+        status: initialStatus,
+        locationScope,
+        message: `Stok opname ${opnameNumber} berhasil disimpan (${initialStatus === "submitted" ? "menunggu persetujuan" : "draf"}).`
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal membuat stok opname."
+      });
+    }
+  });
+  app.post("/api/operations/stock-opnames/:id/submit", canInventory, async (req, res) => {
+    const db = getDb();
+    const actor = req.authUser;
+    const id = String(req.params.id ?? "").trim();
+    try {
+      const rows = await db.select().from(stockOpnames).where(eq15(stockOpnames.id, id)).limit(1);
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: "Stok opname tidak ditemukan." });
+      }
+      if (rows[0].status !== "draft") {
+        return res.status(400).json({ ok: false, message: `Stok opname berstatus ${rows[0].status} tidak dapat diajukan lagi.` });
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      await db.update(stockOpnames).set({ status: "submitted", submittedAt: nowIso, updatedAt: nowIso }).where(eq15(stockOpnames.id, id));
+      await writeAuditLog(db, actor.id, "stock_opname_submitted", "stock_opnames", id, { opnameNumber: rows[0].opnameNumber });
+      return res.json({ ok: true, status: "submitted", message: `Stok opname ${rows[0].opnameNumber} diajukan untuk persetujuan.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : "Gagal mengajukan stok opname." });
+    }
+  });
+  app.post("/api/operations/stock-opnames/:id/review", canInventory, async (req, res) => {
+    const db = getDb();
+    const actor = req.authUser;
+    const rolesSet = /* @__PURE__ */ new Set([actor.roleCode, ...actor.secondaryRoles ?? []]);
+    if (!rolesSet.has("super_admin") && !rolesSet.has("admin") && !rolesSet.has("inventory_manager") && !rolesSet.has("warehouse_manager")) {
+      return res.status(403).json({ ok: false, message: "Anda tidak memiliki izin menyetujui hasil stok opname." });
+    }
+    const id = String(req.params.id ?? "").trim();
+    const decision = String(req.body?.decision ?? "").trim();
+    const reviewNotes = String(req.body?.reviewNotes ?? "").trim() || null;
+    if (decision !== "approve" && decision !== "reject") {
+      return res.status(400).json({ ok: false, message: "Keputusan stok opname tidak valid (approve/reject)." });
+    }
+    try {
+      const opRows = await db.select().from(stockOpnames).where(eq15(stockOpnames.id, id)).limit(1);
+      if (opRows.length === 0) {
+        return res.status(404).json({ ok: false, message: "Data stok opname tidak ditemukan." });
+      }
+      const op = opRows[0];
+      if (op.status !== "submitted" && op.status !== "draft") {
+        return res.status(400).json({ ok: false, message: `Stok opname sudah berstatus "${op.status}".` });
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      if (decision === "reject") {
+        await db.update(stockOpnames).set({
+          status: "rejected",
+          reviewedByUserId: actor.id,
+          reviewedAt: nowIso,
+          reviewNotes: reviewNotes || "Ditolak oleh Admin / Manajemen Gudang",
+          updatedAt: nowIso
+        }).where(eq15(stockOpnames.id, id));
+        await writeAuditLog(db, actor.id, "stock_opname_rejected", "stock_opnames", id, {
+          opnameNumber: op.opnameNumber,
+          reviewNotes
+        });
+        return res.json({ ok: true, status: "rejected", message: `Stok opname ${op.opnameNumber} ditolak.` });
+      }
+      const items = await db.select().from(stockOpnameItems).where(eq15(stockOpnameItems.opnameId, id));
+      await db.transaction(async (tx) => {
+        const ownerMeta = await getWarehouseOwnerMeta(tx, op.warehouseId);
+        for (const item of items) {
+          const existingBal = await tx.select().from(inventoryBalances).where(
+            and12(
+              eq15(inventoryBalances.productId, item.productId),
+              eq15(inventoryBalances.variantKey, item.variantKey),
+              eq15(inventoryBalances.warehouseId, op.warehouseId)
+            )
+          ).limit(1);
+          const currentAvail = Number(existingBal[0]?.quantityAvailable ?? 0);
+          const delta = item.physicalQty - currentAvail;
+          if (delta !== 0 || item.damagedQty > 0 || item.expiredQty > 0) {
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: op.warehouseId,
+              availableDelta: delta,
+              damagedDelta: item.damagedQty,
+              expiredDelta: item.expiredQty
+            });
+            if (delta !== 0) {
+              await tx.insert(inventoryMovements).values({
+                id: crypto21.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: op.warehouseId,
+                movementType: delta > 0 ? "adjustment_increase" : "adjustment_decrease",
+                quantityDelta: delta,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: "stock_opname",
+                referenceId: op.id,
+                stockOwnerType: ownerMeta.stockOwnerType,
+                stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+                reason: item.reason || `Penyesuaian Stok Opname ${op.opnameNumber}`,
+                actorUserId: actor.id,
+                createdAt: nowIso
+              });
+            }
+            if (item.damagedQty > 0 || item.expiredQty > 0) {
+              await tx.insert(inventoryMovements).values({
+                id: crypto21.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: op.warehouseId,
+                movementType: "damage_expiry",
+                quantityDelta: -(item.damagedQty + item.expiredQty),
+                quantityBefore: afterAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: "stock_opname",
+                referenceId: op.id,
+                stockOwnerType: ownerMeta.stockOwnerType,
+                stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+                reason: `Temuan Stok Opname ${op.opnameNumber}: rusak ${item.damagedQty}, kedaluwarsa ${item.expiredQty}`,
+                actorUserId: actor.id,
+                createdAt: nowIso
+              });
+            }
+          }
+        }
+        await tx.update(stockOpnames).set({
+          status: "approved",
+          reviewedByUserId: actor.id,
+          reviewedAt: nowIso,
+          reviewNotes: reviewNotes || "Disetujui dan saldo persediaan disesuaikan.",
+          updatedAt: nowIso
+        }).where(eq15(stockOpnames.id, id));
+      });
+      await writeAuditLog(db, actor.id, "stock_opname_approved", "stock_opnames", id, {
+        opnameNumber: op.opnameNumber,
+        warehouseId: op.warehouseId,
+        itemsCount: items.length,
+        reviewNotes
+      });
+      return res.json({
+        ok: true,
+        status: "approved",
+        message: `Stok opname ${op.opnameNumber} disetujui dan saldo gudang telah disesuaikan.`
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal menyetujui stok opname.";
+      return res.status(/Negative stock|Insufficient available stock/i.test(msg) ? 409 : 500).json({
+        ok: false,
+        message: msg
+      });
     }
   });
 }
@@ -48664,6 +49821,7 @@ function registerCentralPricingRoutes(app) {
       const policy = await getCentralPricingPolicy(db);
       const [
         cats,
+        brandRows,
         prods,
         vars,
         basePrices,
@@ -48682,6 +49840,7 @@ function registerCentralPricingRoutes(app) {
         supplierRows
       ] = await Promise.all([
         db.select().from(productCategories).orderBy(asc13(productCategories.sortOrder), asc13(productCategories.name)),
+        db.select().from(productBrands).orderBy(desc22(productBrands.isOwnBrand), asc13(productBrands.name)),
         db.select().from(products).orderBy(desc22(products.createdAt), asc13(products.name)),
         db.select().from(productVariants).orderBy(asc13(productVariants.sortOrder)),
         db.select().from(productPrices),
@@ -48700,6 +49859,7 @@ function registerCentralPricingRoutes(app) {
         db.select().from(suppliers).orderBy(asc13(suppliers.name))
       ]);
       const catMap = new Map(cats.map((c) => [c.id, c]));
+      const brandMap = new Map(brandRows.map((b) => [b.id, b]));
       const userMap = new Map(userRows.map((u) => [u.id, u]));
       const whMap = new Map(whRows.map((w) => [w.id, w]));
       const supplierMap = new Map(supplierRows.map((s) => [s.id, s]));
@@ -48806,13 +49966,18 @@ function registerCentralPricingRoutes(app) {
         const totalAvailBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityAvailable ?? 0), 0);
         const totalReservedBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityReserved ?? 0), 0);
         const totalIncomingBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityIncoming ?? 0), 0);
+        const totalDamagedBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityDamaged ?? 0), 0);
+        const totalExpiredBal = prodBalances.reduce((sum, b) => sum + Number(b.quantityExpired ?? 0), 0);
         const fallbackAvail = stockFallbackRows.filter((s) => s.productId === p.id).reduce((sum, s) => sum + Number(s.quantityAvailable ?? 0), 0);
         return {
           ...p,
+          brandName: p.brandId ? brandMap.get(p.brandId)?.name ?? p.brandName ?? null : p.brandName ?? null,
           sourceType,
           supplierId: p.supplierId ?? activeHpp?.supplierId ?? null,
           supplierOrUmkmName,
           hppCompletenessStatus,
+          hppDetailStatus: activeHpp?.hppDetailStatus ?? (unknownCostFields.length > 0 ? "BELUM_TERPERINCI" : hppUnitAmount ? "SUDAH_DIHITUNG" : "BELUM_TERPERINCI"),
+          costAllocationMethod: activeHpp?.costAllocationMethod ?? "equal_unit",
           pricingEligibilityStatus: eligibility.status,
           unknownCostFields,
           imageUrl: primaryImage,
@@ -48833,12 +49998,17 @@ function registerCentralPricingRoutes(app) {
           availableStock: prodBalances.length > 0 ? totalAvailBal : fallbackAvail,
           reservedStock: totalReservedBal,
           incomingStock: totalIncomingBal,
+          damagedStock: totalDamagedBal,
+          expiredStock: totalExpiredBal,
           stockByWarehouse: prodBalances.map((b) => ({
             warehouseId: b.warehouseId,
             warehouseName: whMap.get(b.warehouseId)?.name ?? b.warehouseId,
             warehouseType: whMap.get(b.warehouseId)?.warehouseType ?? "main",
             quantityAvailable: Number(b.quantityAvailable ?? 0),
             quantityReserved: Number(b.quantityReserved ?? 0),
+            quantityIncoming: Number(b.quantityIncoming ?? 0),
+            quantityDamaged: Number(b.quantityDamaged ?? 0),
+            quantityExpired: Number(b.quantityExpired ?? 0),
             reorderThreshold: Number(b.reorderThreshold ?? 10)
           })),
           simulation,
@@ -48855,6 +50025,7 @@ function registerCentralPricingRoutes(app) {
         selfProducedCount: enrichedProducts.filter((p) => p.sourceType === "SELF_PRODUCED").length,
         supplierProductsCount: enrichedProducts.filter((p) => p.sourceType === "SUPPLIER_PURCHASED").length,
         umkmProductsCount: enrichedProducts.filter((p) => p.sourceType === "UMKM_LOCAL").length,
+        consignmentProductsCount: enrichedProducts.filter((p) => p.sourceType === "CONSIGNMENT").length,
         layakCount: enrichedProducts.filter((p) => p.eligibility.status === "LAYAK").length,
         perluTinjauanCount: enrichedProducts.filter((p) => p.eligibility.status === "PERLU_TINJAUAN").length,
         tidakLayakCount: enrichedProducts.filter((p) => p.eligibility.status === "TIDAK_LAYAK").length,
@@ -48876,6 +50047,7 @@ function registerCentralPricingRoutes(app) {
         ok: true,
         policy,
         categories: cats,
+        brands: brandRows,
         suppliers: supplierRows.map((s) => ({ ...s, city: s.cityProvince })),
         warehouses: whRows.filter((w) => w.status === "active"),
         products: enrichedProducts,
@@ -48933,6 +50105,10 @@ function registerCentralPricingRoutes(app) {
           return res.status(409).json({ ok: false, message: `SKU "${cleanSku}" sudah digunakan.` });
         }
       }
+      const kindCheck = validatePhysicalProductKind(req.body?.productKind);
+      if (!kindCheck.valid) {
+        return res.status(400).json({ ok: false, message: kindCheck.error });
+      }
       const statusRaw = String(req.body?.status ?? "draft").trim();
       if (!PRODUCT_STATUSES.includes(statusRaw)) {
         return res.status(400).json({ ok: false, message: "Status produk tidak valid." });
@@ -48940,9 +50116,18 @@ function registerCentralPricingRoutes(app) {
       const id = crypto30.randomUUID();
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       try {
+        const brandId = String(req.body?.brandId ?? "").trim() || null;
+        let brandName = String(req.body?.brandName ?? "").trim() || null;
+        if (brandId && !brandName) {
+          const bRows = await db.select({ name: productBrands.name }).from(productBrands).where(eq24(productBrands.id, brandId)).limit(1);
+          brandName = bRows[0]?.name ?? null;
+        }
         await db.insert(products).values({
           id,
           categoryId: String(req.body?.categoryId ?? "").trim() || null,
+          brandId,
+          brandName,
+          productKind: "physical",
           slug,
           sku: cleanSku,
           barcode: String(req.body?.barcode ?? "").trim() || null,
@@ -48969,7 +50154,8 @@ function registerCentralPricingRoutes(app) {
         await writeAuditLog(db, actor.id, "central_master_product_created", "products", id, {
           name,
           sku: cleanSku,
-          barcode: req.body?.barcode ?? null
+          barcode: req.body?.barcode ?? null,
+          productKind: "physical"
         });
         return res.status(201).json({
           ok: true,
@@ -49056,6 +50242,25 @@ function registerCentralPricingRoutes(app) {
           updates.commissionRateBps = nextRateBps;
           updates.commissionEligibilityStatus = affCheck.eligibilityStatus;
         }
+        if (req.body?.productKind !== void 0) {
+          const kindCheck = validatePhysicalProductKind(req.body.productKind);
+          if (!kindCheck.valid) {
+            return res.status(400).json({ ok: false, message: kindCheck.error });
+          }
+          updates.productKind = "physical";
+        }
+        if (req.body?.brandId !== void 0) {
+          const bId = String(req.body.brandId ?? "").trim() || null;
+          updates.brandId = bId;
+          if (bId) {
+            const bRows = await db.select({ name: productBrands.name }).from(productBrands).where(eq24(productBrands.id, bId)).limit(1);
+            updates.brandName = bRows[0]?.name ?? (req.body?.brandName ? String(req.body.brandName).trim() : null);
+          } else {
+            updates.brandName = req.body?.brandName ? String(req.body.brandName).trim() : null;
+          }
+        } else if (req.body?.brandName !== void 0) {
+          updates.brandName = String(req.body.brandName ?? "").trim() || null;
+        }
         await db.update(products).set(updates).where(eq24(products.id, productId));
         await writeAuditLog(db, actor.id, "central_master_product_updated", "products", productId, updates);
         return res.json({ ok: true, message: "Data Master Produk berhasil diperbarui." });
@@ -49063,6 +50268,70 @@ function registerCentralPricingRoutes(app) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : "Gagal memperbarui Master Produk."
+        });
+      }
+    }
+  );
+  app.post(
+    "/api/admin/pricing/products/:id/archive",
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const productId = String(req.params.id ?? "").trim();
+      try {
+        const existing = await db.select().from(products).where(eq24(products.id, productId)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: "Produk tidak ditemukan." });
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.update(products).set({ status: "archived", archivedAt: nowIso, updatedAt: nowIso }).where(eq24(products.id, productId));
+        await writeAuditLog(db, actor.id, "central_product_archived", "products", productId, {
+          name: existing[0].name,
+          reason: String(req.body?.reason ?? "Diarsipkan melalui manajemen produk")
+        });
+        return res.json({
+          ok: true,
+          message: `Produk "${existing[0].name}" diarsipkan. Seluruh riwayat transaksi, HPP, dan stok tetap tersimpan aman.`
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal mengarsipkan produk."
+        });
+      }
+    }
+  );
+  app.delete(
+    "/api/admin/pricing/products/:id",
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    requireSuperAdminOnly,
+    async (req, res) => {
+      const db = getDb();
+      const productId = String(req.params.id ?? "").trim();
+      try {
+        const [orderRefs, moveRefs, hppRefs] = await Promise.all([
+          db.select({ id: orderItems.id }).from(orderItems).where(eq24(orderItems.productId, productId)).limit(1),
+          db.select({ id: inventoryMovements.id }).from(inventoryMovements).where(eq24(inventoryMovements.productId, productId)).limit(1),
+          db.select({ id: productHppProfiles.id }).from(productHppProfiles).where(eq24(productHppProfiles.productId, productId)).limit(1)
+        ]);
+        if (orderRefs.length > 0 || moveRefs.length > 0 || hppRefs.length > 0) {
+          return res.status(409).json({
+            ok: false,
+            message: "Produk memiliki riwayat transaksi, mutasi stok, atau HPP historis sehingga tidak dapat dihapus permanen. Gunakan Arsipkan Produk."
+          });
+        }
+        await db.update(products).set({ status: "archived", archivedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq24(products.id, productId));
+        return res.json({
+          ok: true,
+          message: "Produk dipindahkan ke arsip demi integritas audit sistem."
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memproses pengarsipan produk."
         });
       }
     }
@@ -49108,6 +50377,10 @@ function registerCentralPricingRoutes(app) {
       const rolesSet = /* @__PURE__ */ new Set([actor.roleCode, ...actor.secondaryRoles ?? []]);
       const isSuperAdmin = rolesSet.has("super_admin");
       const policy = await getCentralPricingPolicy(db);
+      const kindCheck = validatePhysicalProductKind(req.body?.productKind);
+      if (!kindCheck.valid) {
+        return res.status(400).json({ ok: false, message: kindCheck.error });
+      }
       const editingProductId = String(req.body?.editingProductId ?? "").trim() || null;
       const modeRaw = String(req.body?.mode ?? "draft").trim();
       const mode = modeRaw === "publish" || modeRaw === "submit_approval" ? modeRaw : "draft";
@@ -49166,6 +50439,12 @@ function registerCentralPricingRoutes(app) {
           return res.status(404).json({ ok: false, message: "Produk yang akan diperbarui tidak ditemukan." });
         }
         const existingProd = existingRows[0] ?? null;
+        const brandIdRaw = req.body?.brandId !== void 0 ? String(req.body.brandId ?? "").trim() || null : existingProd?.brandId ?? null;
+        let brandName = req.body?.brandName !== void 0 ? String(req.body.brandName ?? "").trim() || null : existingProd?.brandName ?? null;
+        if (brandIdRaw && !brandName) {
+          const bRows = await db.select({ name: productBrands.name }).from(productBrands).where(eq24(productBrands.id, brandIdRaw)).limit(1);
+          if (bRows[0]?.name) brandName = bRows[0].name;
+        }
         const sourceTypeRaw = String(req.body?.sourceType ?? existingProd?.sourceType ?? "SELF_PRODUCED").trim();
         const sourceType = PRODUCT_SOURCE_TYPES.includes(sourceTypeRaw) ? sourceTypeRaw : "SELF_PRODUCED";
         const supplierIdRaw = req.body?.supplierId !== void 0 ? String(req.body.supplierId ?? "").trim() || null : existingProd?.supplierId ?? null;
@@ -49174,6 +50453,9 @@ function registerCentralPricingRoutes(app) {
           const sRows = await db.select({ name: suppliers.name }).from(suppliers).where(eq24(suppliers.id, supplierIdRaw)).limit(1);
           if (sRows[0]?.name) supplierOrUmkmName = sRows[0].name;
         }
+        const consignmentPartnerName = req.body?.consignmentPartnerName !== void 0 ? String(req.body.consignmentPartnerName ?? "").trim() || null : existingProd?.consignmentPartnerName ?? null;
+        const consignmentCommissionBps = req.body?.consignmentCommissionBps !== void 0 && String(req.body.consignmentCommissionBps).trim() !== "" ? Math.max(0, Math.min(9e3, Math.round(Number(req.body.consignmentCommissionBps)))) : existingProd?.consignmentCommissionBps ?? null;
+        const consignmentSettlementDays = req.body?.consignmentSettlementDays !== void 0 && String(req.body.consignmentSettlementDays).trim() !== "" ? Math.max(1, Math.round(Number(req.body.consignmentSettlementDays))) : existingProd?.consignmentSettlementDays ?? null;
         const hasHppInput = Boolean(req.body?.hpp && typeof req.body.hpp === "object" && req.body.hpp.enabled);
         let parsedUnitHpp = null;
         let parsedTotalCost = 0;
@@ -49191,7 +50473,9 @@ function registerCentralPricingRoutes(app) {
           const h = req.body.hpp;
           const hSourceRaw = String(h.sourceType ?? sourceType).trim();
           const hSourceType = PRODUCT_SOURCE_TYPES.includes(hSourceRaw) ? hSourceRaw : sourceType;
-          if (hSourceType === "SUPPLIER_PURCHASED" || hSourceType === "UMKM_LOCAL") {
+          const allocRaw = String(h.costAllocationMethod ?? "equal_unit").trim();
+          const costAllocationMethod = COST_ALLOCATION_METHODS.includes(allocRaw) ? allocRaw : "equal_unit";
+          if (hSourceType === "SUPPLIER_PURCHASED" || hSourceType === "UMKM_LOCAL" || hSourceType === "CONSIGNMENT") {
             const procCalc = calculateProcurementOrUmkmHpp({
               sourceType: hSourceType,
               purchasePricePerUnit: Number(h.purchasePricePerUnit ?? 0),
@@ -49220,8 +50504,15 @@ function registerCentralPricingRoutes(app) {
             hppPayloadObject = {
               sourceType: hSourceType,
               hppCompletenessStatus: procCalc.hppCompletenessStatus,
+              hppDetailStatus: procCalc.hppDetailStatus,
+              costAllocationMethod,
               supplierId: supplierIdRaw,
               supplierOrUmkmName,
+              consignmentPartnerName,
+              consignmentCommissionBps,
+              consignmentSettlementDays,
+              consignmentShareBps: consignmentCommissionBps,
+              consignmentPayoutAmount: parsedUnitHpp,
               purchaseUnitLabel: procCalc.purchaseUnitLabel,
               unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
               purchasePricePerUnit: Math.round(Number(h.purchasePricePerUnit ?? 0)),
@@ -49282,6 +50573,8 @@ function registerCentralPricingRoutes(app) {
             hppPayloadObject = {
               sourceType: "SELF_PRODUCED",
               hppCompletenessStatus: parsedCompleteness,
+              hppDetailStatus: "SUDAH_DIHITUNG",
+              costAllocationMethod,
               unknownCostFields: [],
               ...selfCalc.breakdown,
               batchOutputUnits: selfCalc.batchOutputUnits,
@@ -49368,6 +50661,7 @@ function registerCentralPricingRoutes(app) {
         const retailForAffCheck = retailAmount ?? existingProd?.priceAmount ?? null;
         let affiliateEligible = false;
         let commissionEligibilityStatus = existingProd?.commissionEligibilityStatus ?? "not_configured";
+        let affiliateIneligibleReason = existingProd?.affiliateIneligibleReason ?? null;
         if (affiliateEligibleRequested && hppForAffCheck && retailForAffCheck) {
           const affCheck = validateProductAffiliateEligibility({
             priceAmount: retailForAffCheck,
@@ -49379,20 +50673,29 @@ function registerCentralPricingRoutes(app) {
           if (affCheck.valid) {
             affiliateEligible = true;
             commissionEligibilityStatus = affCheck.eligibilityStatus;
+            affiliateIneligibleReason = null;
           } else {
             affiliateEligible = false;
             commissionEligibilityStatus = affCheck.eligibilityStatus;
+            affiliateIneligibleReason = affCheck.error ?? "Margin tidak mencukupi untuk Affiliate.";
           }
         } else if (!affiliateEligibleRequested) {
           affiliateEligible = false;
           commissionEligibilityStatus = "not_configured";
+          affiliateIneligibleReason = null;
         }
         if (existingProd) {
           await db.update(products).set({
             categoryId: String(req.body?.categoryId ?? "").trim() || null,
+            brandId: brandIdRaw,
+            brandName,
+            productKind: "physical",
             sourceType,
             supplierId: supplierIdRaw,
             supplierOrUmkmName,
+            consignmentPartnerName,
+            consignmentCommissionBps,
+            consignmentSettlementDays,
             hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : existingProd.hppCompletenessStatus,
             pricingEligibilityStatus: eligibility.status,
             slug,
@@ -49420,6 +50723,7 @@ function registerCentralPricingRoutes(app) {
             affiliateEligible,
             commissionRateBps,
             commissionEligibilityStatus,
+            affiliateIneligibleReason,
             archivedAt: finalStatus === "archived" ? nowIso : null,
             updatedAt: nowIso
           }).where(eq24(products.id, productId));
@@ -49427,9 +50731,15 @@ function registerCentralPricingRoutes(app) {
           await db.insert(products).values({
             id: productId,
             categoryId: String(req.body?.categoryId ?? "").trim() || null,
+            brandId: brandIdRaw,
+            brandName,
+            productKind: "physical",
             sourceType,
             supplierId: supplierIdRaw,
             supplierOrUmkmName,
+            consignmentPartnerName,
+            consignmentCommissionBps,
+            consignmentSettlementDays,
             hppCompletenessStatus: parsedUnitHpp ? parsedCompleteness : "BELUM_DIISI",
             pricingEligibilityStatus: eligibility.status,
             slug,
@@ -49459,6 +50769,7 @@ function registerCentralPricingRoutes(app) {
             affiliateEligible,
             commissionRateBps,
             commissionEligibilityStatus,
+            affiliateIneligibleReason,
             createdAt: nowIso,
             updatedAt: nowIso
           });
@@ -49561,9 +50872,11 @@ function registerCentralPricingRoutes(app) {
         }
         const invObj = req.body?.inventory && typeof req.body.inventory === "object" ? req.body.inventory : {};
         const qtyDelta = Math.max(0, Math.floor(Number(invObj.initialStock ?? 0)));
+        const damagedDelta = Math.max(0, Math.floor(Number(invObj.initialDamagedStock ?? 0)));
+        const expiredDelta = Math.max(0, Math.floor(Number(invObj.initialExpiredStock ?? 0)));
         const reorderThreshold = Math.max(0, Math.floor(Number(invObj.reorderThreshold ?? 10)));
         const warehouseId = String(invObj.warehouseId ?? "wh-main-central").trim() || "wh-main-central";
-        if (qtyDelta > 0) {
+        if (qtyDelta > 0 || damagedDelta > 0 || expiredDelta > 0) {
           const whRows = await db.select().from(warehouses).where(eq24(warehouses.id, warehouseId)).limit(1);
           const whName = whRows[0]?.name ?? "Gudang Pusat";
           const existingBal = await db.select().from(inventoryBalances).where(
@@ -49575,9 +50888,13 @@ function registerCentralPricingRoutes(app) {
           ).limit(1);
           const beforeQty = Number(existingBal[0]?.quantityAvailable ?? 0);
           const afterQty = beforeQty + qtyDelta;
+          const afterDamaged = Number(existingBal[0]?.quantityDamaged ?? 0) + damagedDelta;
+          const afterExpired = Number(existingBal[0]?.quantityExpired ?? 0) + expiredDelta;
           if (existingBal.length > 0) {
             await db.update(inventoryBalances).set({
               quantityAvailable: afterQty,
+              quantityDamaged: afterDamaged,
+              quantityExpired: afterExpired,
               reorderThreshold,
               updatedAt: nowIso
             }).where(eq24(inventoryBalances.id, existingBal[0].id));
@@ -49592,41 +50909,63 @@ function registerCentralPricingRoutes(app) {
               quantityReserved: 0,
               quantityIncoming: 0,
               quantityOutgoing: 0,
+              quantityDamaged: afterDamaged,
+              quantityExpired: afterExpired,
               reorderThreshold
             });
           }
-          const existingStockSummary = await db.select().from(inventoryStocks).where(eq24(inventoryStocks.productId, productId)).limit(1);
-          if (existingStockSummary.length > 0) {
-            await db.update(inventoryStocks).set({
-              quantityAvailable: Number(existingStockSummary[0].quantityAvailable ?? 0) + qtyDelta,
-              updatedAt: nowIso
-            }).where(eq24(inventoryStocks.id, existingStockSummary[0].id));
-          } else {
-            await db.insert(inventoryStocks).values({
+          if (qtyDelta > 0) {
+            const existingStockSummary = await db.select().from(inventoryStocks).where(eq24(inventoryStocks.productId, productId)).limit(1);
+            if (existingStockSummary.length > 0) {
+              await db.update(inventoryStocks).set({
+                quantityAvailable: Number(existingStockSummary[0].quantityAvailable ?? 0) + qtyDelta,
+                updatedAt: nowIso
+              }).where(eq24(inventoryStocks.id, existingStockSummary[0].id));
+            } else {
+              await db.insert(inventoryStocks).values({
+                id: crypto30.randomUUID(),
+                productId,
+                partnerProfileId: null,
+                locationLabel: whName,
+                quantityAvailable: qtyDelta,
+                quantityReserved: 0
+              });
+            }
+            await db.insert(inventoryMovements).values({
               id: crypto30.randomUUID(),
               productId,
-              partnerProfileId: null,
-              locationLabel: whName,
-              quantityAvailable: qtyDelta,
-              quantityReserved: 0
+              variantId: null,
+              warehouseId,
+              movementType: "adjustment_increase",
+              quantityDelta: qtyDelta,
+              quantityBefore: beforeQty,
+              quantityAfter: afterQty,
+              referenceType: "manual_adjustment",
+              referenceId: productId,
+              stockOwnerType: "company",
+              reason: String(invObj.stockNote ?? "").trim() || (editingProductId ? "Penambahan stok dari edit produk" : "Stok awal produk baru"),
+              actorUserId: actor.id,
+              createdAt: nowIso
             });
           }
-          await db.insert(inventoryMovements).values({
-            id: crypto30.randomUUID(),
-            productId,
-            variantId: null,
-            warehouseId,
-            movementType: "adjustment_increase",
-            quantityDelta: qtyDelta,
-            quantityBefore: beforeQty,
-            quantityAfter: afterQty,
-            referenceType: "manual_adjustment",
-            referenceId: productId,
-            stockOwnerType: "company",
-            reason: String(invObj.stockNote ?? "").trim() || (editingProductId ? "Penambahan stok dari edit produk" : "Stok awal produk baru"),
-            actorUserId: actor.id,
-            createdAt: nowIso
-          });
+          if (damagedDelta > 0 || expiredDelta > 0) {
+            await db.insert(inventoryMovements).values({
+              id: crypto30.randomUUID(),
+              productId,
+              variantId: null,
+              warehouseId,
+              movementType: "damage_expiry",
+              quantityDelta: -(damagedDelta + expiredDelta),
+              quantityBefore: afterQty,
+              quantityAfter: afterQty,
+              referenceType: "manual_adjustment",
+              referenceId: productId,
+              stockOwnerType: "company",
+              reason: `Pencatatan stok rusak (${damagedDelta}) & kedaluwarsa (${expiredDelta}) saat input produk`,
+              actorUserId: actor.id,
+              createdAt: nowIso
+            });
+          }
         }
         await writeAuditLog(
           db,
@@ -49901,13 +51240,18 @@ function registerCentralPricingRoutes(app) {
         let totalCost = 0;
         let payloadObj = {};
         let hppCompletenessStatus = "VERIFIED";
-        if (sourceType === "SUPPLIER_PURCHASED" || sourceType === "UMKM_LOCAL") {
+        const allocRaw = String(req.body?.costAllocationMethod ?? "equal_unit").trim();
+        const costAllocationMethod = COST_ALLOCATION_METHODS.includes(allocRaw) ? allocRaw : "equal_unit";
+        if (sourceType === "SUPPLIER_PURCHASED" || sourceType === "UMKM_LOCAL" || sourceType === "CONSIGNMENT") {
           const supplierId = req.body?.supplierId !== void 0 ? String(req.body.supplierId ?? "").trim() || null : prod.supplierId;
           let supplierOrUmkmName = req.body?.supplierOrUmkmName !== void 0 ? String(req.body.supplierOrUmkmName ?? "").trim() || null : prod.supplierOrUmkmName;
           if (supplierId && !supplierOrUmkmName) {
             const sr = await db.select({ name: suppliers.name }).from(suppliers).where(eq24(suppliers.id, supplierId)).limit(1);
             if (sr[0]?.name) supplierOrUmkmName = sr[0].name;
           }
+          const consignmentPartnerName = req.body?.consignmentPartnerName !== void 0 ? String(req.body.consignmentPartnerName ?? "").trim() || null : prod.consignmentPartnerName;
+          const consignmentCommissionBps = req.body?.consignmentCommissionBps !== void 0 && String(req.body.consignmentCommissionBps).trim() !== "" ? Math.max(0, Math.min(9e3, Math.round(Number(req.body.consignmentCommissionBps)))) : prod.consignmentCommissionBps;
+          const consignmentSettlementDays = req.body?.consignmentSettlementDays !== void 0 && String(req.body.consignmentSettlementDays).trim() !== "" ? Math.max(1, Math.round(Number(req.body.consignmentSettlementDays))) : prod.consignmentSettlementDays;
           const procCalc = calculateProcurementOrUmkmHpp({
             sourceType,
             purchasePricePerUnit: Number(req.body?.purchasePricePerUnit ?? 0),
@@ -49933,8 +51277,15 @@ function registerCentralPricingRoutes(app) {
           payloadObj = {
             sourceType,
             hppCompletenessStatus,
+            hppDetailStatus: procCalc.hppDetailStatus,
+            costAllocationMethod,
             supplierId,
             supplierOrUmkmName,
+            consignmentPartnerName,
+            consignmentCommissionBps,
+            consignmentSettlementDays,
+            consignmentShareBps: consignmentCommissionBps,
+            consignmentPayoutAmount: unitHppAmount,
             purchaseUnitLabel: procCalc.purchaseUnitLabel,
             unitsPerPurchasePack: procCalc.unitsPerPurchasePack,
             purchasePricePerUnit: Math.round(Number(req.body?.purchasePricePerUnit ?? 0)),
@@ -49993,6 +51344,8 @@ function registerCentralPricingRoutes(app) {
           payloadObj = {
             sourceType: "SELF_PRODUCED",
             hppCompletenessStatus,
+            hppDetailStatus: "SUDAH_DIHITUNG",
+            costAllocationMethod,
             unknownCostFields: [],
             ...hppCalc.breakdown,
             batchOutputUnits: hppCalc.batchOutputUnits,
@@ -50058,9 +51411,98 @@ function registerCentralPricingRoutes(app) {
       }
     }
   );
+  app.get("/api/admin/pricing/brands", canViewPricing, async (_req, res) => {
+    const db = getDb();
+    try {
+      const rows = await db.select().from(productBrands).orderBy(desc22(productBrands.isOwnBrand), asc13(productBrands.name));
+      return res.json({ ok: true, brands: rows });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat daftar merek."
+      });
+    }
+  });
+  app.post(
+    "/api/admin/pricing/brands",
+    requireSameOriginForCookieMutation,
+    canCreatePricing,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const name = String(req.body?.name ?? "").trim();
+      if (name.length < 2) {
+        return res.status(400).json({ ok: false, message: "Nama merek minimal 2 karakter." });
+      }
+      const slug = normalizeSlug(String(req.body?.slug ?? name));
+      const code = String(req.body?.code ?? "").trim().toUpperCase() || generateOperationalCode("BRD", crypto30.randomBytes(2).toString("hex"));
+      try {
+        const id = crypto30.randomUUID();
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.insert(productBrands).values({
+          id,
+          code,
+          slug,
+          name,
+          description: req.body?.description ? String(req.body.description).trim() : null,
+          logoUrl: req.body?.logoUrl ? String(req.body.logoUrl).trim() : null,
+          isOwnBrand: Boolean(req.body?.isOwnBrand),
+          status: req.body?.status === "inactive" ? "inactive" : "active",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        await writeAuditLog(db, actor.id, "central_brand_created", "product_brands", id, { name, code });
+        return res.status(201).json({ ok: true, id, code, message: `Merek "${name}" berhasil ditambahkan.` });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menambahkan merek."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/admin/pricing/brands/:id",
+    requireSameOriginForCookieMutation,
+    canUpdatePricing,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const id = String(req.params.id ?? "").trim();
+      try {
+        const existing = await db.select().from(productBrands).where(eq24(productBrands.id, id)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: "Merek tidak ditemukan." });
+        }
+        const updates = { updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        if (typeof req.body?.name === "string" && req.body.name.trim().length >= 2) {
+          updates.name = req.body.name.trim();
+        }
+        if (req.body?.description !== void 0) {
+          updates.description = String(req.body.description ?? "").trim() || null;
+        }
+        if (typeof req.body?.isOwnBrand === "boolean") {
+          updates.isOwnBrand = req.body.isOwnBrand;
+        }
+        if (typeof req.body?.status === "string") {
+          updates.status = req.body.status === "inactive" ? "inactive" : "active";
+        }
+        await db.update(productBrands).set(updates).where(eq24(productBrands.id, id));
+        await writeAuditLog(db, actor.id, "central_brand_updated", "product_brands", id, updates);
+        return res.json({ ok: true, message: "Data merek berhasil diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui merek."
+        });
+      }
+    }
+  );
   app.post("/api/admin/pricing/calculator/simulate", canViewPricing, async (req, res) => {
     const db = getDb();
     const policy = await getCentralPricingPolicy(db);
+    const promoBorneByRaw = String(req.body?.promoBorneBy ?? "company").trim();
+    const promoBorneBy = PROMO_BURDEN_BEARERS.includes(promoBorneByRaw) ? promoBorneByRaw : "company";
     const result = simulateCentralPricing({
       hppUnitAmount: req.body?.hppUnitAmount != null ? Number(req.body.hppUnitAmount) : null,
       retailPriceAmount: req.body?.retailPriceAmount != null ? Number(req.body.retailPriceAmount) : null,
@@ -50069,7 +51511,9 @@ function registerCentralPricingRoutes(app) {
       hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
       taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
       promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
-      promoBorneBy: req.body?.promoBorneBy === "hub" ? "hub" : "company",
+      promoBorneBy,
+      companyPromoSharePct: req.body?.companyPromoSharePct != null ? Number(req.body.companyPromoSharePct) : void 0,
+      hubPromoSharePct: req.body?.hubPromoSharePct != null ? Number(req.body.hubPromoSharePct) : void 0,
       hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
       affiliateCommissionBps: Number(
         req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
@@ -50080,9 +51524,30 @@ function registerCentralPricingRoutes(app) {
     });
     return res.json({ ok: true, simulation: result });
   });
+  app.post("/api/admin/pricing/calculator/multi-scenario", canViewPricing, async (req, res) => {
+    const db = getDb();
+    const policy = await getCentralPricingPolicy(db);
+    const scenarios = simulateMultiScenarioPricing({
+      hppUnitAmount: Number(req.body?.hppUnitAmount ?? 0),
+      retailPriceAmount: Number(req.body?.retailPriceAmount ?? 0),
+      hubPriceAmount: req.body?.hubPriceAmount != null ? Number(req.body.hubPriceAmount) : null,
+      companyOpsCostPerUnit: Number(req.body?.companyOpsCostPerUnit ?? 0),
+      hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
+      taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
+      promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
+      hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
+      affiliateCommissionBps: Number(
+        req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
+      ),
+      minCentralContributionAmount: policy.minCentralContributionAmount
+    });
+    return res.json({ ok: true, scenarios });
+  });
   app.post("/api/admin/pricing/feasibility/evaluate", canViewPricing, async (req, res) => {
     const db = getDb();
     const policy = await getCentralPricingPolicy(db);
+    const promoBorneByRaw = String(req.body?.promoBorneBy ?? "company").trim();
+    const promoBorneBy = PROMO_BURDEN_BEARERS.includes(promoBorneByRaw) ? promoBorneByRaw : "company";
     const eligibility = evaluatePricingEligibility({
       hppUnitAmount: req.body?.hppUnitAmount != null ? Number(req.body.hppUnitAmount) : null,
       hppCompletenessStatus: req.body?.hppCompletenessStatus ?? null,
@@ -50094,7 +51559,9 @@ function registerCentralPricingRoutes(app) {
       hubDistributionCostPerUnit: Number(req.body?.hubDistributionCostPerUnit ?? 0),
       taxAndTransactionFeePerUnit: Number(req.body?.taxAndTransactionFeePerUnit ?? 0),
       promoDiscountPerUnit: Number(req.body?.promoDiscountPerUnit ?? 0),
-      promoBorneBy: req.body?.promoBorneBy === "hub" ? "hub" : "company",
+      promoBorneBy,
+      companyPromoSharePct: req.body?.companyPromoSharePct != null ? Number(req.body.companyPromoSharePct) : void 0,
+      hubPromoSharePct: req.body?.hubPromoSharePct != null ? Number(req.body.hubPromoSharePct) : void 0,
       hubMarginTargetBps: Number(req.body?.hubMarginTargetBps ?? policy.defaultHubMarginTargetBps),
       affiliateCommissionBps: Number(
         req.body?.affiliateCommissionBps ?? policy.defaultAffiliateCommissionBps
@@ -50448,7 +51915,21 @@ function registerCentralPricingRoutes(app) {
       const endsAt = req.body?.endsAt ? String(req.body.endsAt).trim() : null;
       const maxQuota = req.body?.maxQuota != null && String(req.body.maxQuota).trim() !== "" ? Math.max(1, Math.floor(Number(req.body.maxQuota))) : null;
       const perUserLimit = req.body?.perUserLimit != null && String(req.body.perUserLimit).trim() !== "" ? Math.max(1, Math.floor(Number(req.body.perUserLimit))) : null;
-      const burdenBearer = req.body?.burdenBearer === "hub" ? "hub" : "company";
+      const bearerRaw = String(req.body?.burdenBearer ?? "company").trim();
+      const burdenBearer = PROMO_BURDEN_BEARERS.includes(bearerRaw) ? bearerRaw : "company";
+      const rawCompShare = req.body?.companySharePct != null && String(req.body.companySharePct).trim() !== "" ? Math.round(Number(req.body.companySharePct)) : void 0;
+      const rawHubShare = req.body?.hubSharePct != null && String(req.body.hubSharePct).trim() !== "" ? Math.round(Number(req.body.hubSharePct)) : void 0;
+      if (burdenBearer === "shared") {
+        const compPctCheck = rawCompShare ?? (rawHubShare != null ? 100 - rawHubShare : 50);
+        const hubPctCheck = rawHubShare ?? (rawCompShare != null ? 100 - rawCompShare : 50);
+        if (!Number.isFinite(compPctCheck) || !Number.isFinite(hubPctCheck) || compPctCheck < 0 || hubPctCheck < 0 || compPctCheck + hubPctCheck !== 100) {
+          return res.status(400).json({
+            ok: false,
+            message: "Total porsi PT AINK dan DGOINKS HUB untuk skema promo bersama harus berjumlah 100%."
+          });
+        }
+      }
+      const splitCheck = resolvePromoCostSplit(discountValue, burdenBearer, rawCompShare, rawHubShare);
       const allowOverride = Boolean(req.body?.allowBelowMinMarginOverride);
       const overrideReason = req.body?.overrideReason ? String(req.body.overrideReason).trim() : null;
       const requestedStatus = String(req.body?.status ?? "active").trim();
@@ -50504,6 +51985,8 @@ function registerCentralPricingRoutes(app) {
           maxDiscountAmount,
           sampleItems,
           burdenBearer,
+          companySharePct: splitCheck.companySharePct,
+          hubSharePct: splitCheck.hubSharePct,
           policy,
           allowOverride,
           overrideReason,
@@ -50538,6 +52021,8 @@ function registerCentralPricingRoutes(app) {
           usedQuota: 0,
           perUserLimit,
           burdenBearer,
+          companySharePct: splitCheck.companySharePct,
+          hubSharePct: splitCheck.hubSharePct,
           affiliateCommissionRule: policy.promoAffiliateCalculationRule,
           status: finalStatus,
           allowBelowMinMarginOverride: allowOverride && isSuperAdmin,
@@ -50552,7 +52037,15 @@ function registerCentralPricingRoutes(app) {
           id: crypto30.randomUUID(),
           changeCategory: "promotion",
           newAmount: discountValue,
-          newJson: JSON.stringify({ code: codeRaw, name, promoType, discountValue, burdenBearer }),
+          newJson: JSON.stringify({
+            code: codeRaw,
+            name,
+            promoType,
+            discountValue,
+            burdenBearer,
+            companySharePct: splitCheck.companySharePct,
+            hubSharePct: splitCheck.hubSharePct
+          }),
           changeReason: overrideReason || `Pembuatan kampanye promosi ${name}`,
           actorUserId: actor.id,
           actorEmail: actor.email,
@@ -50562,6 +52055,9 @@ function registerCentralPricingRoutes(app) {
           ok: true,
           id: promoId,
           status: finalStatus,
+          burdenBearer,
+          companySharePct: splitCheck.companySharePct,
+          hubSharePct: splitCheck.hubSharePct,
           simulatedWorstContribution: guard.simulatedWorstContribution,
           message: finalStatus === "active" ? `Promosi "${name}" aktif dan tersinkron ke Website & POS Hub.` : `Promosi "${name}" diajukan menunggu persetujuan Super Admin.`
         });
@@ -51824,8 +53320,1582 @@ function registerAffiliateCenterRoutes(app) {
   );
 }
 
-// src/server/registerApiRoutes.ts
+// src/server/publicWebsiteRoutes.ts
+init_client();
+init_schema();
+init_schema();
+init_ecosystem();
+import crypto32 from "node:crypto";
+import express3 from "express";
+import { and as and23, asc as asc14, desc as desc24, eq as eq26, inArray as inArray23, sql as sql16 } from "drizzle-orm";
+init_auth();
 init_centralPricingHelpers();
+init_cloudinaryService();
+init_enterpriseAdminRoutes();
+init_stage2Routes();
+var CART_COOKIE_NAME = "dgoinks_cart_token";
+var CART_TTL_SECONDS = 60 * 60 * 24 * 30;
+function detectImageSignature(buffer) {
+  if (buffer.length < 12) return null;
+  if (buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71) {
+    return { ext: "png", mime: "image/png" };
+  }
+  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
+    return { ext: "jpg", mime: "image/jpeg" };
+  }
+  if (buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP") {
+    return { ext: "webp", mime: "image/webp" };
+  }
+  return null;
+}
+function resolveRequestBaseUrl(req) {
+  const configured = (process.env.APP_URL || process.env.PUBLIC_SITE_URL || "").trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, "");
+  }
+  const forwardedProto = typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"].split(",")[0].trim() : "";
+  const proto = forwardedProto || req.protocol || "https";
+  const host = (typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"].split(",")[0].trim() : req.get("host")) || "localhost:3000";
+  return `${proto}://${host}`.replace(/\/+$/, "");
+}
+function parseJsonSetting(raw, fallback) {
+  if (raw == null) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+async function loadActiveCatalogProductsForPublic(db, sessionUser) {
+  const rows = await db.select({
+    id: products.id,
+    categoryId: products.categoryId,
+    categoryName: productCategories.name,
+    categorySlug: productCategories.slug,
+    slug: products.slug,
+    sku: products.sku,
+    name: products.name,
+    shortDescription: products.shortDescription,
+    description: products.description,
+    naturalIngredients: products.naturalIngredients,
+    nutritionInfo: products.nutritionInfo,
+    verifiedBenefits: products.verifiedBenefits,
+    intendedUse: products.intendedUse,
+    packagingInfo: products.packagingInfo,
+    storageInstructions: products.storageInstructions,
+    originInfo: products.originInfo,
+    halalReference: products.halalReference,
+    unitLabel: products.unitLabel,
+    weightVolumeLabel: products.weightVolumeLabel,
+    priceAmount: products.priceAmount,
+    currency: products.currency,
+    imageUrl: products.imageUrl,
+    galleryImagesJson: products.galleryImagesJson,
+    status: products.status,
+    isFeatured: products.isFeatured,
+    affiliateEligible: products.affiliateEligible,
+    commissionRateBps: products.commissionRateBps,
+    commissionCalculationBasis: products.commissionCalculationBasis,
+    commissionEligibilityStatus: products.commissionEligibilityStatus,
+    createdAt: products.createdAt
+  }).from(products).leftJoin(productCategories, eq26(products.categoryId, productCategories.id)).where(eq26(products.status, "active")).orderBy(desc24(products.isFeatured), asc14(products.name));
+  if (rows.length === 0) return [];
+  const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
+  const buyerTier = sessionUser && sessionUser.roleCode !== "guest_customer" ? isApprovedPartner && sessionUser.roleCode === "reseller" ? "reseller" : "member" : "retail";
+  const productIds = rows.map((r) => r.id);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const [stockRows, balanceRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
+    db.select({
+      productId: inventoryStocks.productId,
+      totalAvailable: sql16`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+    }).from(inventoryStocks).where(inArray23(inventoryStocks.productId, productIds)).groupBy(inventoryStocks.productId),
+    db.select({
+      productId: inventoryBalances.productId,
+      totalAvailable: sql16`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`
+    }).from(inventoryBalances).where(inArray23(inventoryBalances.productId, productIds)).groupBy(inventoryBalances.productId),
+    db.select().from(productVariants).where(and23(inArray23(productVariants.productId, productIds), eq26(productVariants.status, "active"))).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
+    db.select().from(productImages).where(inArray23(productImages.productId, productIds)).orderBy(desc24(productImages.isPrimary), asc14(productImages.sortOrder)),
+    db.select().from(productPrices).where(and23(inArray23(productPrices.productId, productIds), eq26(productPrices.isActive, true))),
+    loadActivePricingContext(db, productIds, nowIso)
+  ]);
+  const legacyStockByProd = new Map(stockRows.map((s) => [s.productId, Number(s.totalAvailable ?? 0)]));
+  const balStockByProd = new Map(balanceRows.map((b) => [b.productId, Number(b.totalAvailable ?? 0)]));
+  const varsByProd = /* @__PURE__ */ new Map();
+  for (const v of varRows) {
+    const list = varsByProd.get(v.productId) ?? [];
+    list.push(v);
+    varsByProd.set(v.productId, list);
+  }
+  const imgsByProd = /* @__PURE__ */ new Map();
+  for (const im of imgRows) {
+    const list = imgsByProd.get(im.productId) ?? [];
+    if (!list.includes(im.imageUrl)) list.push(im.imageUrl);
+    imgsByProd.set(im.productId, list);
+  }
+  const pricesByProd = /* @__PURE__ */ new Map();
+  for (const pr of priceRows) {
+    const list = pricesByProd.get(pr.productId) ?? [];
+    list.push(pr);
+    pricesByProd.set(pr.productId, list);
+  }
+  return rows.map((row) => {
+    const scheduledRetail = resolveProductTierWithContext({
+      candidates: pricingCtx.candidates,
+      policy: pricingCtx.policy,
+      productId: row.id,
+      priceType: "retail",
+      fallbackBasePrice: row.priceAmount,
+      atIso: nowIso
+    });
+    const scheduledTierPrice = resolveProductTierWithContext({
+      candidates: pricingCtx.candidates,
+      policy: pricingCtx.policy,
+      productId: row.id,
+      priceType: buyerTier,
+      fallbackBasePrice: scheduledRetail,
+      atIso: nowIso
+    }) ?? scheduledRetail;
+    const managedGallery = imgsByProd.get(row.id) ?? [];
+    const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
+    for (const u of managedGallery) {
+      if (!mergedGallery.includes(u)) mergedGallery.push(u);
+    }
+    const hasStockEntry = legacyStockByProd.has(row.id) || balStockByProd.has(row.id);
+    const availableStock = hasStockEntry ? Math.max(legacyStockByProd.get(row.id) ?? 0, balStockByProd.get(row.id) ?? 0) : null;
+    const pPrices = pricesByProd.get(row.id) ?? [];
+    const canSeeHubPrice = sessionUser?.roleCode === "admin" || sessionUser?.roleCode === "super_admin" || isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === "dgoinks_hub";
+    const visibleTiers = pPrices.filter((pr) => {
+      if (pr.priceType === "retail") return true;
+      if (!sessionUser) return false;
+      if (pr.priceType === "member") return true;
+      if (pr.priceType === "hub") return canSeeHubPrice;
+      return isApprovedPartner || sessionUser.roleCode === "admin" || sessionUser.roleCode === "super_admin";
+    }).map((pr) => ({
+      id: pr.id,
+      productId: pr.productId,
+      variantId: pr.variantId,
+      priceType: pr.priceType,
+      amount: pr.amount,
+      currency: pr.currency,
+      minQty: pr.minQty,
+      isActive: pr.isActive
+    }));
+    return {
+      id: row.id,
+      categoryId: row.categoryId,
+      categoryName: row.categoryName,
+      categorySlug: row.categorySlug,
+      slug: row.slug,
+      sku: row.sku,
+      name: row.name,
+      shortDescription: row.shortDescription,
+      description: row.description,
+      naturalIngredients: row.naturalIngredients,
+      nutritionInfo: row.nutritionInfo,
+      verifiedBenefits: row.verifiedBenefits,
+      intendedUse: row.intendedUse,
+      packagingInfo: row.packagingInfo,
+      storageInstructions: row.storageInstructions,
+      originInfo: row.originInfo,
+      halalReference: row.halalReference,
+      unitLabel: row.unitLabel,
+      weightVolumeLabel: row.weightVolumeLabel,
+      priceAmount: scheduledTierPrice,
+      currency: row.currency,
+      imageUrl: managedGallery[0] ?? row.imageUrl,
+      galleryImages: mergedGallery,
+      availableStock,
+      variants: varsByProd.get(row.id) ?? [],
+      tierPrices: visibleTiers,
+      status: row.status,
+      isFeatured: Boolean(row.isFeatured),
+      affiliateEligible: Boolean(row.affiliateEligible),
+      commissionRateBps: row.commissionRateBps ?? null,
+      commissionCalculationBasis: row.commissionCalculationBasis ?? "net_eligible_product_sales",
+      commissionEligibilityStatus: row.commissionEligibilityStatus ?? "not_configured",
+      createdAt: row.createdAt
+    };
+  });
+}
+async function loadPublicHubLocations(db) {
+  const [partners, profiles, whRows, balRows, stockRows] = await Promise.all([
+    db.select({
+      id: partnerProfiles.id,
+      partnerCode: partnerProfiles.partnerCode,
+      partnerTier: partnerProfiles.partnerTier,
+      businessName: partnerProfiles.businessName,
+      cityProvince: partnerProfiles.cityProvince,
+      verificationStatus: partnerProfiles.verificationStatus,
+      isPublicListed: partnerProfiles.isPublicListed,
+      publicAddress: partnerProfiles.publicAddress,
+      publicContact: partnerProfiles.publicContact,
+      operatingHours: partnerProfiles.operatingHours,
+      latitude: partnerProfiles.latitude,
+      longitude: partnerProfiles.longitude
+    }).from(partnerProfiles).where(
+      and23(
+        eq26(partnerProfiles.partnerTier, "dgoinks_hub"),
+        eq26(partnerProfiles.verificationStatus, "approved"),
+        eq26(partnerProfiles.isPublicListed, true)
+      )
+    ).orderBy(asc14(partnerProfiles.cityProvince), asc14(partnerProfiles.businessName)),
+    db.select().from(hubProfiles),
+    db.select().from(warehouses).where(eq26(warehouses.status, "active")),
+    db.select({
+      warehouseId: inventoryBalances.warehouseId,
+      skuCount: sql16`COUNT(DISTINCT CASE WHEN ${inventoryBalances.quantityAvailable} > 0 THEN ${inventoryBalances.productId} END)`
+    }).from(inventoryBalances).groupBy(inventoryBalances.warehouseId),
+    db.select({
+      partnerProfileId: inventoryStocks.partnerProfileId,
+      skuCount: sql16`COUNT(DISTINCT CASE WHEN ${inventoryStocks.quantityAvailable} > 0 THEN ${inventoryStocks.productId} END)`
+    }).from(inventoryStocks).groupBy(inventoryStocks.partnerProfileId)
+  ]);
+  const hubProfileByPartner = new Map(profiles.map((hp) => [hp.partnerProfileId, hp]));
+  const whByPartner = new Map(
+    whRows.filter((w) => Boolean(w.partnerProfileId)).map((w) => [w.partnerProfileId, w])
+  );
+  const skuCountByWh = new Map(balRows.map((b) => [b.warehouseId, Number(b.skuCount ?? 0)]));
+  const legacySkuByPartner = new Map(
+    stockRows.filter((s) => Boolean(s.partnerProfileId)).map((s) => [s.partnerProfileId, Number(s.skuCount ?? 0)])
+  );
+  return partners.map((p) => {
+    const hp = hubProfileByPartner.get(p.id);
+    const wh = whByPartner.get(p.id);
+    const lat = p.latitude != null ? Number(p.latitude) : NaN;
+    const lng = p.longitude != null ? Number(p.longitude) : NaN;
+    const whSkuCount = wh ? skuCountByWh.get(wh.id) ?? 0 : 0;
+    const legSkuCount = legacySkuByPartner.get(p.id) ?? 0;
+    return {
+      id: p.id,
+      partnerCode: p.partnerCode,
+      partnerTier: "dgoinks_hub",
+      businessName: p.businessName,
+      cityProvince: p.cityProvince,
+      publicAddress: p.publicAddress || hp?.streetAddress || null,
+      publicContact: p.publicContact || hp?.operationalPhone || null,
+      operatingHours: p.operatingHours || hp?.operatingHoursJson || null,
+      latitude: Number.isFinite(lat) ? lat : null,
+      longitude: Number.isFinite(lng) ? lng : null,
+      supportsPickup: hp ? Boolean(hp.pickupEnabled) : true,
+      supportsLocalDelivery: hp ? Boolean(hp.deliveryEnabled) : true,
+      warehouseName: wh?.name ?? null,
+      availableSkuCount: Math.max(whSkuCount, legSkuCount)
+    };
+  });
+}
+function getRawCartToken(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  const fromCookie = cookies[CART_COOKIE_NAME]?.trim() || "";
+  if (fromCookie) return fromCookie;
+  const fromHeader = typeof req.headers["x-dgoinks-cart-token"] === "string" ? req.headers["x-dgoinks-cart-token"].trim() : "";
+  return fromHeader;
+}
+function setCartTokenCookie(req, res, rawToken) {
+  const parts = [
+    `${CART_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${CART_TTL_SECONDS}`
+  ];
+  if (isSecureRequest(req)) {
+    parts.push("Secure");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+async function resolveOrCreateActiveCart(db, req, res, user, options) {
+  const rawToken = getRawCartToken(req);
+  const tokenHash = rawToken ? hashSessionToken(rawToken) : null;
+  let guestCart = null;
+  if (tokenHash) {
+    const gRows = await db.select().from(carts).where(and23(eq26(carts.guestTokenHash, tokenHash), eq26(carts.status, "active"))).limit(1);
+    guestCart = gRows[0] ?? null;
+  }
+  if (user) {
+    const uRows = await db.select().from(carts).where(and23(eq26(carts.userId, user.id), eq26(carts.status, "active"))).orderBy(desc24(carts.updatedAt)).limit(1);
+    let userCart = uRows[0] ?? null;
+    if (!userCart && guestCart && !guestCart.userId) {
+      await db.update(carts).set({
+        userId: user.id,
+        guestTokenHash: null,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      }).where(eq26(carts.id, guestCart.id));
+      const updated = await db.select().from(carts).where(eq26(carts.id, guestCart.id)).limit(1);
+      return { cart: updated[0] ?? null, rawCartToken: null };
+    }
+    if (userCart && guestCart && guestCart.id !== userCart.id) {
+      const guestItems = await db.select().from(cartItems).where(eq26(cartItems.cartId, guestCart.id));
+      for (const gi of guestItems) {
+        const existingItem = await db.select().from(cartItems).where(
+          and23(
+            eq26(cartItems.cartId, userCart.id),
+            eq26(cartItems.productId, gi.productId),
+            eq26(cartItems.variantKey, gi.variantKey)
+          )
+        ).limit(1);
+        if (existingItem.length > 0) {
+          await db.update(cartItems).set({
+            quantity: existingItem[0].quantity + gi.quantity,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          }).where(eq26(cartItems.id, existingItem[0].id));
+        } else {
+          await db.insert(cartItems).values({
+            id: crypto32.randomUUID(),
+            cartId: userCart.id,
+            productId: gi.productId,
+            variantId: gi.variantId,
+            variantKey: gi.variantKey,
+            quantity: gi.quantity,
+            unitPriceSnapshot: gi.unitPriceSnapshot,
+            priceTierSnapshot: gi.priceTierSnapshot,
+            currency: gi.currency
+          });
+        }
+      }
+      if (guestCart.affiliateCode && !userCart.affiliateCode) {
+        await db.update(carts).set({ affiliateCode: guestCart.affiliateCode, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq26(carts.id, userCart.id));
+        userCart = { ...userCart, affiliateCode: guestCart.affiliateCode };
+      }
+      await db.update(carts).set({ status: "converted", guestTokenHash: null, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq26(carts.id, guestCart.id));
+    }
+    if (!userCart && options?.createIfMissing) {
+      const id2 = crypto32.randomUUID();
+      await db.insert(carts).values({
+        id: id2,
+        userId: user.id,
+        status: "active",
+        currency: "IDR"
+      });
+      const created2 = await db.select().from(carts).where(eq26(carts.id, id2)).limit(1);
+      userCart = created2[0] ?? null;
+    }
+    return { cart: userCart, rawCartToken: null };
+  }
+  if (guestCart) {
+    return { cart: guestCart, rawCartToken: rawToken };
+  }
+  if (!options?.createIfMissing) {
+    return { cart: null, rawCartToken: rawToken || null };
+  }
+  const nextToken = rawToken || crypto32.randomBytes(24).toString("hex");
+  const nextHash = hashSessionToken(nextToken);
+  const id = crypto32.randomUUID();
+  const expiresAt = new Date(Date.now() + CART_TTL_SECONDS * 1e3).toISOString();
+  await db.insert(carts).values({
+    id,
+    userId: null,
+    guestTokenHash: nextHash,
+    status: "active",
+    currency: "IDR",
+    expiresAt
+  });
+  setCartTokenCookie(req, res, nextToken);
+  const created = await db.select().from(carts).where(eq26(carts.id, id)).limit(1);
+  return { cart: created[0] ?? null, rawCartToken: nextToken };
+}
+async function buildAuthoritativeCartSummary(db, cart, sessionUser) {
+  if (!cart) {
+    return {
+      cartId: null,
+      currency: "IDR",
+      items: [],
+      itemCount: 0,
+      subtotalAmount: 0,
+      hasStockWarnings: false,
+      warnings: [],
+      affiliateCode: null
+    };
+  }
+  const rows = await db.select().from(cartItems).where(eq26(cartItems.cartId, cart.id)).orderBy(asc14(cartItems.addedAt));
+  if (rows.length === 0) {
+    return {
+      cartId: cart.id,
+      currency: cart.currency || "IDR",
+      items: [],
+      itemCount: 0,
+      subtotalAmount: 0,
+      hasStockWarnings: false,
+      warnings: [],
+      affiliateCode: cart.affiliateCode ?? null
+    };
+  }
+  const catalogProducts = await loadActiveCatalogProductsForPublic(db, sessionUser);
+  const prodMap = new Map(catalogProducts.map((p) => [p.id, p]));
+  const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
+  const buyerTier = sessionUser && sessionUser.roleCode !== "guest_customer" ? isApprovedPartner && sessionUser.roleCode === "reseller" ? "reseller" : "member" : "retail";
+  const warnings = [];
+  const validItems = [];
+  let itemCount = 0;
+  let subtotalAmount = 0;
+  for (const row of rows) {
+    const prod = prodMap.get(row.productId);
+    if (!prod || prod.status !== "active") {
+      warnings.push("Sebagian produk di keranjang tidak lagi aktif atau telah dihapus.");
+      continue;
+    }
+    const unitPrice = prod.priceAmount ?? 0;
+    if (unitPrice <= 0) {
+      warnings.push(`Harga resmi produk "${prod.name}" belum tersedia.`);
+      continue;
+    }
+    const availableStock = prod.availableStock;
+    let qty = Math.max(1, row.quantity);
+    let stockAdjusted = false;
+    let note = null;
+    if (availableStock != null && availableStock <= 0) {
+      note = "Stok produk saat ini habis.";
+      warnings.push(`Stok "${prod.name}" sedang habis.`);
+    } else if (availableStock != null && qty > availableStock) {
+      qty = availableStock;
+      stockAdjusted = true;
+      note = `Jumlah disesuaikan mengikuti stok tersedia (${availableStock}).`;
+      warnings.push(
+        `Jumlah "${prod.name}" disesuaikan menjadi ${availableStock} sesuai stok tersedia.`
+      );
+      await db.update(cartItems).set({
+        quantity: qty,
+        unitPriceSnapshot: unitPrice,
+        priceTierSnapshot: buyerTier,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      }).where(eq26(cartItems.id, row.id));
+    } else if (row.unitPriceSnapshot !== unitPrice || row.priceTierSnapshot !== buyerTier) {
+      await db.update(cartItems).set({
+        unitPriceSnapshot: unitPrice,
+        priceTierSnapshot: buyerTier,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      }).where(eq26(cartItems.id, row.id));
+    }
+    const lineTotal = availableStock != null && availableStock <= 0 ? 0 : unitPrice * qty;
+    const inStock = availableStock == null || availableStock > 0;
+    if (inStock) {
+      itemCount += qty;
+      subtotalAmount += lineTotal;
+    }
+    validItems.push({
+      id: row.id,
+      productId: prod.id,
+      variantId: row.variantId ?? null,
+      variantKey: row.variantKey,
+      slug: prod.slug,
+      sku: prod.sku,
+      name: prod.name,
+      imageUrl: prod.imageUrl,
+      unitLabel: prod.unitLabel,
+      quantity: qty,
+      unitPriceAmount: unitPrice,
+      lineTotalAmount: lineTotal,
+      priceTier: buyerTier,
+      currency: prod.currency || "IDR",
+      availableStock,
+      inStock,
+      stockAdjusted,
+      note
+    });
+  }
+  return {
+    cartId: cart.id,
+    currency: cart.currency || "IDR",
+    items: validItems,
+    itemCount,
+    subtotalAmount,
+    hasStockWarnings: warnings.length > 0,
+    warnings,
+    affiliateCode: cart.affiliateCode ?? null
+  };
+}
+function registerPublicWebsiteRoutes(app) {
+  const canViewWebsiteCms = requireEnterprisePermission("website_content", "view");
+  const canManageWebsiteCms = requireEnterprisePermission("website_content", "update");
+  app.get("/sitemap.xml", async (req, res) => {
+    const db = getDb();
+    const baseUrl = resolveRequestBaseUrl(req);
+    try {
+      if (!db) {
+        const xml2 = buildSitemapXml({
+          baseUrl,
+          activeProducts: [],
+          activeCategories: [],
+          publicPages: []
+        });
+        res.setHeader("Content-Type", "application/xml; charset=utf-8");
+        return res.send(xml2);
+      }
+      const [activeProds, activeCats, pages] = await Promise.all([
+        db.select({ slug: products.slug, updatedAt: products.updatedAt }).from(products).where(eq26(products.status, "active")).orderBy(asc14(products.name)),
+        db.select({ slug: productCategories.slug }).from(productCategories).where(eq26(productCategories.isActive, true)).orderBy(asc14(productCategories.sortOrder)),
+        db.select({
+          slug: publicPages.slug,
+          updatedAt: publicPages.updatedAt,
+          isPublished: publicPages.isPublished
+        }).from(publicPages).where(eq26(publicPages.isPublished, true))
+      ]);
+      const xml = buildSitemapXml({
+        baseUrl,
+        activeProducts: activeProds,
+        activeCategories: activeCats,
+        publicPages: pages
+      });
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      return res.send(xml);
+    } catch {
+      const xml = buildSitemapXml({
+        baseUrl,
+        activeProducts: [],
+        activeCategories: [],
+        publicPages: []
+      });
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      return res.send(xml);
+    }
+  });
+  app.get("/robots.txt", (req, res) => {
+    const baseUrl = resolveRequestBaseUrl(req);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    return res.send(buildRobotsTxt(baseUrl));
+  });
+  app.get("/api/public/home", async (req, res) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.json({
+        configured: false,
+        banners: [],
+        sections: DEFAULT_HOMEPAGE_CMS_SECTIONS,
+        categories: [],
+        featuredProducts: [],
+        newestProducts: [],
+        hubs: [],
+        faqs: [],
+        seo: {
+          googleSiteVerification: null,
+          ga4MeasurementId: null,
+          defaultMetaTitle: null,
+          defaultMetaDescription: null
+        }
+      });
+    }
+    try {
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const sessionUser = await resolveSessionUser(req).catch(() => null);
+      const [
+        bannerRows,
+        sectionRows,
+        catRows,
+        activeProducts,
+        hubs,
+        faqRows,
+        seoSettingRows
+      ] = await Promise.all([
+        db.select().from(homepageBanners).where(eq26(homepageBanners.isActive, true)).orderBy(asc14(homepageBanners.sortOrder), desc24(homepageBanners.createdAt)),
+        db.select().from(siteContents).where(eq26(siteContents.isPublished, true)),
+        db.select().from(productCategories).where(eq26(productCategories.isActive, true)).orderBy(asc14(productCategories.sortOrder), asc14(productCategories.name)),
+        loadActiveCatalogProductsForPublic(db, sessionUser),
+        loadPublicHubLocations(db),
+        db.select({
+          id: faqs.id,
+          category: faqs.category,
+          question: faqs.question,
+          answer: faqs.answer,
+          sortOrder: faqs.sortOrder
+        }).from(faqs).where(eq26(faqs.isPublished, true)).orderBy(asc14(faqs.sortOrder), asc14(faqs.question)),
+        db.select({
+          settingKey: systemSettings.settingKey,
+          valueJson: systemSettings.valueJson
+        }).from(systemSettings).where(
+          inArray23(systemSettings.settingKey, [
+            "seo.google_site_verification",
+            "seo.ga4_measurement_id",
+            "seo.default_meta_title",
+            "seo.default_meta_description"
+          ])
+        )
+      ]);
+      const banners = bannerRows.filter((b) => {
+        if (b.startsAt && b.startsAt > nowIso) return false;
+        if (b.endsAt && b.endsAt < nowIso) return false;
+        return true;
+      }).map((b) => ({
+        id: b.id,
+        title: b.title,
+        subtitle: b.subtitle,
+        eyebrow: b.eyebrow,
+        ctaLabel: b.ctaLabel,
+        ctaHref: b.ctaHref,
+        imageUrl: b.imageUrl,
+        placement: b.placement,
+        sortOrder: b.sortOrder,
+        isActive: Boolean(b.isActive),
+        startsAt: b.startsAt,
+        endsAt: b.endsAt,
+        updatedAt: b.updatedAt
+      }));
+      const sections = {};
+      for (const [k, def] of Object.entries(DEFAULT_HOMEPAGE_CMS_SECTIONS)) {
+        sections[k] = {
+          sectionKey: k,
+          title: def.title,
+          subtitle: def.subtitle,
+          body: def.body,
+          isPublished: true
+        };
+      }
+      for (const s of sectionRows) {
+        sections[s.sectionKey] = {
+          sectionKey: s.sectionKey,
+          title: s.title,
+          subtitle: s.subtitle,
+          body: parseJsonSetting(s.bodyJson ?? "{}", {}),
+          isPublished: Boolean(s.isPublished),
+          updatedAt: s.updatedAt
+        };
+      }
+      const featuredProducts = activeProducts.filter((p) => p.isFeatured).slice(0, 8);
+      const newestProducts = [...activeProducts].sort((a, b) => {
+        const at = a.createdAt ? Date.parse(a.createdAt) : 0;
+        const bt = b.createdAt ? Date.parse(b.createdAt) : 0;
+        if (bt !== at) return bt - at;
+        return a.name.localeCompare(b.name);
+      }).slice(0, 8);
+      const seoMap = new Map(
+        seoSettingRows.map((r) => [r.settingKey, String(parseJsonSetting(r.valueJson, "") ?? "").trim()])
+      );
+      const seo = {
+        googleSiteVerification: seoMap.get("seo.google_site_verification") || null,
+        ga4MeasurementId: seoMap.get("seo.ga4_measurement_id") || null,
+        defaultMetaTitle: seoMap.get("seo.default_meta_title") || null,
+        defaultMetaDescription: seoMap.get("seo.default_meta_description") || null
+      };
+      const categories = catRows.map((c) => ({
+        id: c.id,
+        slug: c.slug,
+        name: c.name,
+        description: c.description,
+        imageUrl: c.imageUrl,
+        status: c.status,
+        sortOrder: c.sortOrder,
+        isActive: Boolean(c.isActive)
+      }));
+      return res.json({
+        configured: true,
+        banners,
+        sections,
+        categories,
+        featuredProducts,
+        newestProducts,
+        hubs,
+        faqs: faqRows,
+        seo
+      });
+    } catch (err) {
+      return res.status(500).json({
+        configured: true,
+        message: err instanceof Error ? err.message : "Unable to load public website data."
+      });
+    }
+  });
+  app.get("/api/public/pages/:slug", async (req, res) => {
+    const slug = String(req.params.slug ?? "").trim().toLowerCase();
+    if (!PUBLIC_PAGE_SLUGS.includes(slug)) {
+      return res.status(404).json({ ok: false, message: "Halaman tidak ditemukan." });
+    }
+    const db = getDb();
+    const tpl = DEFAULT_PUBLIC_PAGES[slug];
+    if (!db) {
+      return res.json({
+        configured: false,
+        page: {
+          id: `page_${slug}`,
+          slug,
+          title: tpl.titleId,
+          subtitle: tpl.subtitleId,
+          metaTitle: tpl.metaTitle,
+          metaDescription: tpl.metaDescription,
+          summary: tpl.summaryId,
+          contentBody: tpl.contentBodyId,
+          heroImageUrl: null,
+          isPublished: true
+        }
+      });
+    }
+    try {
+      const rows = await db.select().from(publicPages).where(eq26(publicPages.slug, slug)).limit(1);
+      if (rows.length > 0) {
+        const row = rows[0];
+        if (!row.isPublished) {
+          return res.status(404).json({ ok: false, message: "Halaman belum dipublikasikan." });
+        }
+        return res.json({
+          configured: true,
+          page: {
+            id: row.id,
+            slug: row.slug,
+            title: row.title,
+            subtitle: row.subtitle,
+            metaTitle: row.metaTitle,
+            metaDescription: row.metaDescription,
+            summary: row.summary,
+            contentBody: row.contentBody,
+            heroImageUrl: row.heroImageUrl,
+            isPublished: Boolean(row.isPublished),
+            updatedAt: row.updatedAt
+          }
+        });
+      }
+      return res.json({
+        configured: true,
+        page: {
+          id: `page_${slug}`,
+          slug,
+          title: tpl.titleId,
+          subtitle: tpl.subtitleId,
+          metaTitle: tpl.metaTitle,
+          metaDescription: tpl.metaDescription,
+          summary: tpl.summaryId,
+          contentBody: tpl.contentBodyId,
+          heroImageUrl: null,
+          isPublished: true
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat halaman publik."
+      });
+    }
+  });
+  app.get("/api/public/hubs", async (_req, res) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.json({ configured: false, items: [] });
+    }
+    try {
+      const items = await loadPublicHubLocations(db);
+      return res.json({ configured: true, items });
+    } catch (err) {
+      return res.status(500).json({
+        configured: true,
+        items: [],
+        message: err instanceof Error ? err.message : "Gagal memuat daftar DGOINKS HUB."
+      });
+    }
+  });
+  app.get("/api/cart", async (req, res) => {
+    const config = getTursoConfigStatus();
+    const db = getDb();
+    if (!config.configured || !db) {
+      return res.json({
+        ok: false,
+        configured: false,
+        cart: {
+          cartId: null,
+          currency: "IDR",
+          items: [],
+          itemCount: 0,
+          subtotalAmount: 0,
+          hasStockWarnings: false,
+          warnings: [],
+          affiliateCode: null
+        }
+      });
+    }
+    try {
+      const user = await resolveSessionUser(req).catch(() => null);
+      const { cart, rawCartToken } = await resolveOrCreateActiveCart(db, req, res, user, {
+        createIfMissing: false
+      });
+      const summary = await buildAuthoritativeCartSummary(db, cart, user);
+      return res.json({
+        ok: true,
+        configured: true,
+        cartToken: rawCartToken,
+        cart: summary
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat keranjang belanja."
+      });
+    }
+  });
+  app.post(
+    "/api/cart/items",
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      if (!db) {
+        return res.status(503).json({ ok: false, message: "Database belum terkonfigurasi." });
+      }
+      const productId = String(req.body?.productId ?? "").trim();
+      const variantIdRaw = req.body?.variantId ? String(req.body.variantId).trim() : null;
+      const requestedQty = Math.floor(Number(req.body?.quantity ?? 1));
+      const affiliateCodeRaw = typeof req.body?.affiliateCode === "string" ? req.body.affiliateCode.trim().slice(0, 64) : null;
+      if (!productId || !Number.isFinite(requestedQty) || requestedQty < 1) {
+        return res.status(400).json({
+          ok: false,
+          message: "Produk dan jumlah minimal 1 wajib diisi."
+        });
+      }
+      try {
+        const user = await resolveSessionUser(req).catch(() => null);
+        const catalogProducts = await loadActiveCatalogProductsForPublic(db, user);
+        const prod = catalogProducts.find((p) => p.id === productId);
+        if (!prod || prod.status !== "active") {
+          return res.status(404).json({
+            ok: false,
+            message: "Produk tidak ditemukan atau sedang tidak aktif di katalog."
+          });
+        }
+        if (prod.priceAmount == null || prod.priceAmount <= 0) {
+          return res.status(400).json({
+            ok: false,
+            message: "Harga resmi produk belum ditetapkan oleh perusahaan."
+          });
+        }
+        if (prod.availableStock != null && prod.availableStock <= 0) {
+          return res.status(409).json({
+            ok: false,
+            message: `Stok produk "${prod.name}" sedang habis.`
+          });
+        }
+        const variantKey = variantIdRaw || "__BASE__";
+        const { cart, rawCartToken } = await resolveOrCreateActiveCart(db, req, res, user, {
+          createIfMissing: true
+        });
+        if (!cart) {
+          return res.status(500).json({ ok: false, message: "Gagal membuat sesi keranjang." });
+        }
+        if (affiliateCodeRaw && affiliateCodeRaw !== cart.affiliateCode) {
+          await db.update(carts).set({ affiliateCode: affiliateCodeRaw, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq26(carts.id, cart.id));
+          cart.affiliateCode = affiliateCodeRaw;
+        }
+        const existingRows = await db.select().from(cartItems).where(
+          and23(
+            eq26(cartItems.cartId, cart.id),
+            eq26(cartItems.productId, prod.id),
+            eq26(cartItems.variantKey, variantKey)
+          )
+        ).limit(1);
+        const nextQty = (existingRows[0]?.quantity ?? 0) + requestedQty;
+        if (prod.availableStock != null && nextQty > prod.availableStock) {
+          return res.status(409).json({
+            ok: false,
+            message: `Jumlah melebihi stok tersedia (${prod.availableStock} unit).`,
+            availableStock: prod.availableStock
+          });
+        }
+        const isApprovedPartner = user?.partnerProfile?.verificationStatus === "approved";
+        const priceTier = user && user.roleCode !== "guest_customer" ? isApprovedPartner && user.roleCode === "reseller" ? "reseller" : "member" : "retail";
+        if (existingRows.length > 0) {
+          await db.update(cartItems).set({
+            quantity: nextQty,
+            unitPriceSnapshot: prod.priceAmount,
+            priceTierSnapshot: priceTier,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          }).where(eq26(cartItems.id, existingRows[0].id));
+        } else {
+          await db.insert(cartItems).values({
+            id: crypto32.randomUUID(),
+            cartId: cart.id,
+            productId: prod.id,
+            variantId: variantIdRaw,
+            variantKey,
+            quantity: nextQty,
+            unitPriceSnapshot: prod.priceAmount,
+            priceTierSnapshot: priceTier,
+            currency: prod.currency || "IDR"
+          });
+        }
+        await db.update(carts).set({ updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq26(carts.id, cart.id));
+        const summary = await buildAuthoritativeCartSummary(db, cart, user);
+        return res.json({
+          ok: true,
+          message: "Produk ditambahkan ke keranjang belanja.",
+          cartToken: rawCartToken,
+          cart: summary
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menambah produk ke keranjang."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/cart/items/:productId",
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      if (!db) {
+        return res.status(503).json({ ok: false, message: "Database belum terkonfigurasi." });
+      }
+      const productId = String(req.params.productId ?? "").trim();
+      const variantKey = req.body?.variantId ? String(req.body.variantId).trim() : "__BASE__";
+      const quantity = Math.floor(Number(req.body?.quantity ?? 0));
+      if (!productId || !Number.isFinite(quantity)) {
+        return res.status(400).json({ ok: false, message: "Permintaan pembaruan keranjang tidak valid." });
+      }
+      try {
+        const user = await resolveSessionUser(req).catch(() => null);
+        const { cart, rawCartToken } = await resolveOrCreateActiveCart(db, req, res, user, {
+          createIfMissing: false
+        });
+        if (!cart) {
+          return res.status(404).json({ ok: false, message: "Keranjang belanja kosong." });
+        }
+        if (quantity <= 0) {
+          await db.delete(cartItems).where(
+            and23(
+              eq26(cartItems.cartId, cart.id),
+              eq26(cartItems.productId, productId),
+              eq26(cartItems.variantKey, variantKey)
+            )
+          );
+          const summary2 = await buildAuthoritativeCartSummary(db, cart, user);
+          return res.json({ ok: true, cartToken: rawCartToken, cart: summary2 });
+        }
+        const catalogProducts = await loadActiveCatalogProductsForPublic(db, user);
+        const prod = catalogProducts.find((p) => p.id === productId);
+        if (!prod || prod.status !== "active") {
+          return res.status(404).json({ ok: false, message: "Produk tidak lagi aktif." });
+        }
+        if (prod.availableStock != null && quantity > prod.availableStock) {
+          return res.status(409).json({
+            ok: false,
+            message: `Stok tersedia untuk "${prod.name}" hanya ${prod.availableStock} unit.`,
+            availableStock: prod.availableStock
+          });
+        }
+        await db.update(cartItems).set({
+          quantity,
+          unitPriceSnapshot: prod.priceAmount ?? 0,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }).where(
+          and23(
+            eq26(cartItems.cartId, cart.id),
+            eq26(cartItems.productId, productId),
+            eq26(cartItems.variantKey, variantKey)
+          )
+        );
+        const summary = await buildAuthoritativeCartSummary(db, cart, user);
+        return res.json({ ok: true, cartToken: rawCartToken, cart: summary });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui jumlah keranjang."
+        });
+      }
+    }
+  );
+  app.delete(
+    "/api/cart/items/:productId",
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      if (!db) {
+        return res.status(503).json({ ok: false, message: "Database belum terkonfigurasi." });
+      }
+      const productId = String(req.params.productId ?? "").trim();
+      const variantKey = typeof req.query.variantId === "string" && req.query.variantId.trim() ? req.query.variantId.trim() : "__BASE__";
+      try {
+        const user = await resolveSessionUser(req).catch(() => null);
+        const { cart, rawCartToken } = await resolveOrCreateActiveCart(db, req, res, user, {
+          createIfMissing: false
+        });
+        if (cart) {
+          await db.delete(cartItems).where(
+            and23(
+              eq26(cartItems.cartId, cart.id),
+              eq26(cartItems.productId, productId),
+              eq26(cartItems.variantKey, variantKey)
+            )
+          );
+        }
+        const summary = await buildAuthoritativeCartSummary(db, cart, user);
+        return res.json({ ok: true, cartToken: rawCartToken, cart: summary });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menghapus item keranjang."
+        });
+      }
+    }
+  );
+  app.delete("/api/cart", requireSameOriginForCookieMutation, async (req, res) => {
+    const db = getDb();
+    if (!db) {
+      return res.status(503).json({ ok: false, message: "Database belum terkonfigurasi." });
+    }
+    try {
+      const user = await resolveSessionUser(req).catch(() => null);
+      const { cart, rawCartToken } = await resolveOrCreateActiveCart(db, req, res, user, {
+        createIfMissing: false
+      });
+      if (cart) {
+        await db.delete(cartItems).where(eq26(cartItems.cartId, cart.id));
+      }
+      const summary = await buildAuthoritativeCartSummary(db, cart, user);
+      return res.json({ ok: true, cartToken: rawCartToken, cart: summary });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal mengosongkan keranjang."
+      });
+    }
+  });
+  app.post(
+    "/api/cart/validate",
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      if (!db) {
+        return res.status(503).json({ ok: false, message: "Database belum terkonfigurasi." });
+      }
+      try {
+        const user = await resolveSessionUser(req).catch(() => null);
+        const submittedItems = Array.isArray(req.body?.items) ? req.body.items : null;
+        if (!submittedItems) {
+          const { cart, rawCartToken } = await resolveOrCreateActiveCart(db, req, res, user, {
+            createIfMissing: false
+          });
+          const summary = await buildAuthoritativeCartSummary(db, cart, user);
+          return res.json({ ok: true, cartToken: rawCartToken, cart: summary });
+        }
+        const catalogProducts = await loadActiveCatalogProductsForPublic(db, user);
+        const prodMap = new Map(catalogProducts.map((p) => [p.id, p]));
+        const warnings = [];
+        const validated = [];
+        let subtotal = 0;
+        let itemCount = 0;
+        for (const rawItem of submittedItems) {
+          const pid = String(rawItem?.productId ?? "").trim();
+          const qtyReq = Math.max(1, Math.floor(Number(rawItem?.quantity ?? 1)));
+          const prod = prodMap.get(pid);
+          if (!prod || prod.status !== "active") {
+            warnings.push(`Produk (${pid}) tidak aktif atau tidak ditemukan.`);
+            continue;
+          }
+          const unitPrice = prod.priceAmount ?? 0;
+          if (unitPrice <= 0) {
+            warnings.push(`Harga resmi produk "${prod.name}" belum tersedia.`);
+            continue;
+          }
+          const stock = prod.availableStock;
+          const inStock = stock == null || stock > 0;
+          const finalQty = stock != null && stock > 0 ? Math.min(qtyReq, stock) : qtyReq;
+          const stockAdjusted = stock != null && stock > 0 && finalQty < qtyReq;
+          if (!inStock) {
+            warnings.push(`Stok "${prod.name}" sedang habis.`);
+          } else if (stockAdjusted) {
+            warnings.push(`Jumlah "${prod.name}" disesuaikan menjadi ${finalQty} unit sesuai stok.`);
+          }
+          const lineTotal = inStock ? unitPrice * finalQty : 0;
+          if (inStock) {
+            itemCount += finalQty;
+            subtotal += lineTotal;
+          }
+          validated.push({
+            id: pid,
+            productId: pid,
+            variantId: rawItem?.variantId ? String(rawItem.variantId) : null,
+            variantKey: rawItem?.variantId ? String(rawItem.variantId) : "__BASE__",
+            slug: prod.slug,
+            sku: prod.sku,
+            name: prod.name,
+            imageUrl: prod.imageUrl,
+            unitLabel: prod.unitLabel,
+            quantity: finalQty,
+            unitPriceAmount: unitPrice,
+            lineTotalAmount: lineTotal,
+            priceTier: user ? "member" : "retail",
+            currency: prod.currency || "IDR",
+            availableStock: stock,
+            inStock,
+            stockAdjusted,
+            note: !inStock ? "Stok habis" : stockAdjusted ? `Disesuaikan ke ${finalQty}` : null
+          });
+        }
+        return res.json({
+          ok: true,
+          cart: {
+            cartId: null,
+            currency: "IDR",
+            items: validated,
+            itemCount,
+            subtotalAmount: subtotal,
+            hasStockWarnings: warnings.length > 0,
+            warnings,
+            affiliateCode: null
+          }
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memvalidasi keranjang."
+        });
+      }
+    }
+  );
+  app.get("/api/admin/website/overview", canViewWebsiteCms, async (_req, res) => {
+    const db = getDb();
+    try {
+      const [
+        bannerRows,
+        pageRows,
+        sectionRows,
+        catRows,
+        prodRows,
+        faqRows,
+        seoSettingRows
+      ] = await Promise.all([
+        db.select().from(homepageBanners).orderBy(asc14(homepageBanners.sortOrder), desc24(homepageBanners.createdAt)),
+        db.select().from(publicPages).orderBy(asc14(publicPages.slug)),
+        db.select().from(siteContents).orderBy(asc14(siteContents.sectionKey)),
+        db.select().from(productCategories).orderBy(asc14(productCategories.sortOrder), asc14(productCategories.name)),
+        db.select({
+          id: products.id,
+          slug: products.slug,
+          sku: products.sku,
+          name: products.name,
+          status: products.status,
+          isFeatured: products.isFeatured,
+          priceAmount: products.priceAmount,
+          imageUrl: products.imageUrl,
+          categoryName: productCategories.name
+        }).from(products).leftJoin(productCategories, eq26(products.categoryId, productCategories.id)).orderBy(desc24(products.isFeatured), asc14(products.name)),
+        db.select().from(faqs).orderBy(asc14(faqs.sortOrder), asc14(faqs.question)),
+        db.select({
+          settingKey: systemSettings.settingKey,
+          valueJson: systemSettings.valueJson
+        }).from(systemSettings).where(
+          inArray23(systemSettings.settingKey, [
+            "seo.google_site_verification",
+            "seo.ga4_measurement_id",
+            "seo.default_meta_title",
+            "seo.default_meta_description"
+          ])
+        )
+      ]);
+      const seoMap = new Map(
+        seoSettingRows.map((r) => [r.settingKey, String(parseJsonSetting(r.valueJson, "") ?? "")])
+      );
+      return res.json({
+        ok: true,
+        banners: bannerRows,
+        pages: pageRows,
+        sections: sectionRows.map((s) => ({
+          sectionKey: s.sectionKey,
+          title: s.title,
+          subtitle: s.subtitle,
+          body: parseJsonSetting(s.bodyJson ?? "{}", {}),
+          isPublished: Boolean(s.isPublished),
+          updatedAt: s.updatedAt
+        })),
+        categories: catRows,
+        products: prodRows.map((p) => ({ ...p, isFeatured: Boolean(p.isFeatured) })),
+        faqs: faqRows,
+        seo: {
+          googleSiteVerification: seoMap.get("seo.google_site_verification") ?? "",
+          ga4MeasurementId: seoMap.get("seo.ga4_measurement_id") ?? "",
+          defaultMetaTitle: seoMap.get("seo.default_meta_title") ?? "",
+          defaultMetaDescription: seoMap.get("seo.default_meta_description") ?? ""
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Gagal memuat data konten website."
+      });
+    }
+  });
+  app.post(
+    "/api/admin/website/upload-image",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    express3.json({ limit: "8mb" }),
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const rawDataUrl = String(req.body?.dataUrl ?? "");
+      const filename = String(req.body?.filename ?? "website-media.png");
+      if (!rawDataUrl) {
+        return res.status(400).json({ ok: false, message: "Data gambar wajib dikirim." });
+      }
+      const stripped = rawDataUrl.replace(/^data:[^;]+;base64,/i, "");
+      let buf;
+      try {
+        buf = Buffer.from(stripped, "base64");
+      } catch {
+        return res.status(400).json({ ok: false, message: "Format base64 tidak valid." });
+      }
+      if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
+        return res.status(400).json({
+          ok: false,
+          message: "Ukuran gambar harus di antara 1 byte dan 5 MB."
+        });
+      }
+      const sig = detectImageSignature(buf);
+      if (!sig) {
+        return res.status(400).json({
+          ok: false,
+          message: "Format gambar harus PNG, JPEG, atau WEBP yang valid."
+        });
+      }
+      const result = await uploadMediaAsset({
+        db,
+        ownerUserId: actor.id,
+        dataUrlOrBase64: rawDataUrl,
+        originalFilename: filename,
+        declaredMime: sig.mime,
+        entityType: "general",
+        allowLocalFallback: true,
+        localSubdir: "website"
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, message: result.message });
+      }
+      await writeAuditLog(db, actor.id, "website_media_uploaded", "media_assets", result.assetId ?? null, {
+        secureUrl: result.secureUrl,
+        storageProvider: result.storageProvider
+      });
+      return res.json({
+        ok: true,
+        imageUrl: result.imageUrl || result.secureUrl,
+        storageProvider: result.storageProvider
+      });
+    }
+  );
+  app.post(
+    "/api/admin/website/banners",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const title = sanitizeCmsText(req.body?.title, 200);
+      if (title.length < 3) {
+        return res.status(400).json({ ok: false, message: "Judul banner minimal 3 karakter." });
+      }
+      const subtitle = sanitizeCmsText(req.body?.subtitle, 500) || null;
+      const eyebrow = sanitizeCmsText(req.body?.eyebrow, 100) || null;
+      const ctaLabel = sanitizeCmsText(req.body?.ctaLabel, 60) || null;
+      const ctaHref = sanitizeCmsUrl(req.body?.ctaHref) || "#products";
+      const imageUrl = sanitizeCmsUrl(req.body?.imageUrl);
+      const placement = req.body?.placement === "promo_strip" ? "promo_strip" : "hero";
+      const sortOrder = Number.isFinite(Number(req.body?.sortOrder)) ? Math.floor(Number(req.body.sortOrder)) : 0;
+      const isActive = req.body?.isActive !== false;
+      const startsAt = req.body?.startsAt ? String(req.body.startsAt).trim() : null;
+      const endsAt = req.body?.endsAt ? String(req.body.endsAt).trim() : null;
+      try {
+        const id = crypto32.randomUUID();
+        await db.insert(homepageBanners).values({
+          id,
+          title,
+          subtitle,
+          eyebrow,
+          ctaLabel,
+          ctaHref,
+          imageUrl,
+          placement,
+          sortOrder,
+          isActive,
+          startsAt,
+          endsAt,
+          updatedByUserId: actor.id
+        });
+        await writeAuditLog(db, actor.id, "website_banner_created", "homepage_banners", id, { title });
+        return res.status(201).json({ ok: true, id, message: "Banner beranda disimpan." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan banner."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/admin/website/banners/:id",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const id = String(req.params.id ?? "").trim();
+      try {
+        const existing = await db.select().from(homepageBanners).where(eq26(homepageBanners.id, id)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: "Banner tidak ditemukan." });
+        }
+        const updates = {
+          updatedByUserId: actor.id,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        if (typeof req.body?.title === "string" && sanitizeCmsText(req.body.title, 200).length >= 3) {
+          updates.title = sanitizeCmsText(req.body.title, 200);
+        }
+        if (req.body?.subtitle !== void 0) {
+          updates.subtitle = sanitizeCmsText(req.body.subtitle, 500) || null;
+        }
+        if (req.body?.eyebrow !== void 0) {
+          updates.eyebrow = sanitizeCmsText(req.body.eyebrow, 100) || null;
+        }
+        if (req.body?.ctaLabel !== void 0) {
+          updates.ctaLabel = sanitizeCmsText(req.body.ctaLabel, 60) || null;
+        }
+        if (req.body?.ctaHref !== void 0) {
+          updates.ctaHref = sanitizeCmsUrl(req.body.ctaHref) || "#products";
+        }
+        if (req.body?.imageUrl !== void 0) {
+          updates.imageUrl = sanitizeCmsUrl(req.body.imageUrl);
+        }
+        if (req.body?.placement === "hero" || req.body?.placement === "promo_strip") {
+          updates.placement = req.body.placement;
+        }
+        if (req.body?.sortOrder !== void 0 && Number.isFinite(Number(req.body.sortOrder))) {
+          updates.sortOrder = Math.floor(Number(req.body.sortOrder));
+        }
+        if (typeof req.body?.isActive === "boolean") {
+          updates.isActive = req.body.isActive;
+        }
+        if (req.body?.startsAt !== void 0) {
+          updates.startsAt = req.body.startsAt ? String(req.body.startsAt).trim() : null;
+        }
+        if (req.body?.endsAt !== void 0) {
+          updates.endsAt = req.body.endsAt ? String(req.body.endsAt).trim() : null;
+        }
+        await db.update(homepageBanners).set(updates).where(eq26(homepageBanners.id, id));
+        await writeAuditLog(db, actor.id, "website_banner_updated", "homepage_banners", id, updates);
+        return res.json({ ok: true, message: "Banner diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui banner."
+        });
+      }
+    }
+  );
+  app.delete(
+    "/api/admin/website/banners/:id",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const id = String(req.params.id ?? "").trim();
+      try {
+        await db.delete(homepageBanners).where(eq26(homepageBanners.id, id));
+        await writeAuditLog(db, actor.id, "website_banner_deleted", "homepage_banners", id);
+        return res.json({ ok: true, message: "Banner dihapus." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menghapus banner."
+        });
+      }
+    }
+  );
+  app.put(
+    "/api/admin/website/pages/:slug",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const slug = String(req.params.slug ?? "").trim().toLowerCase();
+      if (!PUBLIC_PAGE_SLUGS.includes(slug)) {
+        return res.status(400).json({ ok: false, message: "Slug halaman publik tidak valid." });
+      }
+      const title = sanitizeCmsText(req.body?.title, 180);
+      const contentBody = sanitizeCmsText(req.body?.contentBody, 25e3);
+      if (title.length < 3 || contentBody.length < 10) {
+        return res.status(400).json({
+          ok: false,
+          message: "Judul dan isi konten halaman wajib diisi."
+        });
+      }
+      const subtitle = sanitizeCmsText(req.body?.subtitle, 300) || null;
+      const metaTitle = sanitizeCmsText(req.body?.metaTitle, 160) || null;
+      const metaDescription = sanitizeCmsText(req.body?.metaDescription, 320) || null;
+      const summary = sanitizeCmsText(req.body?.summary, 500) || null;
+      const heroImageUrl = sanitizeCmsUrl(req.body?.heroImageUrl);
+      const isPublished = req.body?.isPublished !== false;
+      try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await db.insert(publicPages).values({
+          id: `page_${slug}`,
+          slug,
+          title,
+          subtitle,
+          metaTitle,
+          metaDescription,
+          summary,
+          contentBody,
+          heroImageUrl,
+          isPublished,
+          updatedByUserId: actor.id
+        }).onConflictDoUpdate({
+          target: publicPages.slug,
+          set: {
+            title,
+            subtitle,
+            metaTitle,
+            metaDescription,
+            summary,
+            contentBody,
+            heroImageUrl,
+            isPublished,
+            updatedByUserId: actor.id,
+            updatedAt: nowIso
+          }
+        });
+        await writeAuditLog(db, actor.id, "website_public_page_updated", "public_pages", slug, {
+          title,
+          isPublished
+        });
+        return res.json({ ok: true, message: "Halaman publik diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan halaman publik."
+        });
+      }
+    }
+  );
+  app.put(
+    "/api/admin/website/sections/:sectionKey",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const sectionKey = String(req.params.sectionKey ?? "").trim();
+      if (!/^[a-z0-9_]{3,60}$/.test(sectionKey)) {
+        return res.status(400).json({ ok: false, message: "Kunci bagian CMS tidak valid." });
+      }
+      const title = sanitizeCmsText(req.body?.title, 200) || null;
+      const subtitle = sanitizeCmsText(req.body?.subtitle, 500) || null;
+      const rawBody = req.body?.body && typeof req.body.body === "object" ? req.body.body : {};
+      const cleanBodyJson = JSON.stringify(rawBody);
+      const isPublished = req.body?.isPublished !== false;
+      try {
+        await db.insert(siteContents).values({
+          id: `cms_${sectionKey}`,
+          sectionKey,
+          title,
+          subtitle,
+          bodyJson: cleanBodyJson,
+          isPublished,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }).onConflictDoUpdate({
+          target: siteContents.sectionKey,
+          set: {
+            title,
+            subtitle,
+            bodyJson: cleanBodyJson,
+            isPublished,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          }
+        });
+        await writeAuditLog(db, actor.id, "website_section_updated", "site_contents", sectionKey, {
+          title,
+          isPublished
+        });
+        return res.json({ ok: true, message: "Konten beranda diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui bagian beranda."
+        });
+      }
+    }
+  );
+  app.put(
+    "/api/admin/website/seo-config",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const gsc = sanitizeCmsText(req.body?.googleSiteVerification, 120);
+      const ga4Raw = sanitizeCmsText(req.body?.ga4MeasurementId, 40);
+      const defaultMetaTitle = sanitizeCmsText(req.body?.defaultMetaTitle, 160);
+      const defaultMetaDescription = sanitizeCmsText(req.body?.defaultMetaDescription, 320);
+      if (ga4Raw && !/^G-[A-Z0-9]{6,20}$/i.test(ga4Raw)) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Format GA4 Measurement ID harus diawali "G-" (contoh: G-XXXXXXXXXX).'
+        });
+      }
+      try {
+        const pairs = [
+          ["seo.google_site_verification", gsc],
+          ["seo.ga4_measurement_id", ga4Raw.toUpperCase()],
+          ["seo.default_meta_title", defaultMetaTitle],
+          ["seo.default_meta_description", defaultMetaDescription]
+        ];
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        for (const [k, v] of pairs) {
+          await db.insert(systemSettings).values({
+            id: `set_${k.replace(/[^a-zA-Z0-9_]/g, "_")}`,
+            settingGroup: "website",
+            settingKey: k,
+            valueJson: JSON.stringify(v),
+            isSensitive: false,
+            updatedByUserId: actor.id,
+            updatedAt: nowIso
+          }).onConflictDoUpdate({
+            target: systemSettings.settingKey,
+            set: {
+              valueJson: JSON.stringify(v),
+              updatedByUserId: actor.id,
+              updatedAt: nowIso
+            }
+          });
+        }
+        await writeAuditLog(db, actor.id, "website_seo_config_updated", "system_settings", "seo", {
+          hasGscToken: Boolean(gsc),
+          hasGa4Id: Boolean(ga4Raw)
+        });
+        return res.json({ ok: true, message: "Pengaturan SEO & Google Verification diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal menyimpan pengaturan SEO."
+        });
+      }
+    }
+  );
+  app.patch(
+    "/api/admin/website/featured-products/:id",
+    canManageWebsiteCms,
+    requireSameOriginForCookieMutation,
+    async (req, res) => {
+      const db = getDb();
+      const actor = req.authUser;
+      const productId = String(req.params.id ?? "").trim();
+      const isFeatured = Boolean(req.body?.isFeatured);
+      try {
+        const existing = await db.select({ id: products.id, name: products.name }).from(products).where(eq26(products.id, productId)).limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ ok: false, message: "Produk tidak ditemukan." });
+        }
+        await db.update(products).set({ isFeatured, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where(eq26(products.id, productId));
+        await writeAuditLog(db, actor.id, "website_featured_product_toggled", "products", productId, {
+          isFeatured
+        });
+        return res.json({ ok: true, message: "Status Produk Unggulan diperbarui." });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : "Gagal memperbarui status produk unggulan."
+        });
+      }
+    }
+  );
+}
+
+// src/server/registerApiRoutes.ts
 function isMissingTableError(err) {
   const message = err instanceof Error ? err.message : String(err);
   return /no such table/i.test(message);
@@ -51912,7 +54982,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const rows = await db.select().from(productCategories).where(eq26(productCategories.isActive, true)).orderBy(asc14(productCategories.sortOrder), asc14(productCategories.name));
+      const rows = await db.select().from(productCategories).where(eq27(productCategories.isActive, true)).orderBy(asc15(productCategories.sortOrder), asc15(productCategories.name));
       return res.json({
         configured: true,
         tableReady: true,
@@ -51943,168 +55013,53 @@ function registerApiRoutes(app, options) {
         configured: false,
         tableReady: false,
         items: [],
+        total: 0,
+        page: 1,
+        limit: 12,
+        totalPages: 1,
         message: config.message
       });
     }
     const query = typeof req.query.q === "string" ? req.query.q : "";
     const categorySlug = typeof req.query.category === "string" ? req.query.category : "all";
     const sortBy = typeof req.query.sort === "string" ? req.query.sort : "featured";
+    const minPriceRaw = req.query.minPrice != null ? Number(req.query.minPrice) : null;
+    const maxPriceRaw = req.query.maxPrice != null ? Number(req.query.maxPrice) : null;
+    const minPrice = minPriceRaw != null && Number.isFinite(minPriceRaw) ? minPriceRaw : null;
+    const maxPrice = maxPriceRaw != null && Number.isFinite(maxPriceRaw) ? maxPriceRaw : null;
+    const featuredOnly = req.query.featured === "1" || req.query.featured === "true";
+    const inStockOnly = req.query.inStock === "1" || req.query.inStock === "true";
+    const pageParam = req.query.page != null ? Number(req.query.page) : null;
+    const limitParam = req.query.limit != null ? Number(req.query.limit) : null;
     try {
-      const rows = await db.select({
-        id: products.id,
-        categoryId: products.categoryId,
-        categoryName: productCategories.name,
-        categorySlug: productCategories.slug,
-        slug: products.slug,
-        sku: products.sku,
-        name: products.name,
-        shortDescription: products.shortDescription,
-        description: products.description,
-        naturalIngredients: products.naturalIngredients,
-        nutritionInfo: products.nutritionInfo,
-        verifiedBenefits: products.verifiedBenefits,
-        intendedUse: products.intendedUse,
-        packagingInfo: products.packagingInfo,
-        storageInstructions: products.storageInstructions,
-        originInfo: products.originInfo,
-        halalReference: products.halalReference,
-        unitLabel: products.unitLabel,
-        priceAmount: products.priceAmount,
-        currency: products.currency,
-        imageUrl: products.imageUrl,
-        galleryImagesJson: products.galleryImagesJson,
-        status: products.status,
-        isFeatured: products.isFeatured,
-        affiliateEligible: products.affiliateEligible,
-        commissionRateBps: products.commissionRateBps,
-        commissionCalculationBasis: products.commissionCalculationBasis,
-        commissionEligibilityStatus: products.commissionEligibilityStatus
-      }).from(products).leftJoin(productCategories, eq26(products.categoryId, productCategories.id)).where(eq26(products.status, "active")).orderBy(desc24(products.isFeatured), asc14(products.name));
       const sessionUser = await resolveSessionUser(req).catch(() => null);
-      const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
-      const productIds = rows.map((r) => r.id);
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
-        db.select({
-          productId: inventoryStocks.productId,
-          totalAvailable: sql16`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
-        }).from(inventoryStocks).groupBy(inventoryStocks.productId),
-        db.select().from(productVariants).where(eq26(productVariants.status, "active")).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
-        db.select().from(productImages).orderBy(desc24(productImages.isPrimary), asc14(productImages.sortOrder)),
-        db.select().from(productPrices).where(eq26(productPrices.isActive, true)),
-        loadActivePricingContext(db, productIds, nowIso)
-      ]);
-      const stockByProductId = /* @__PURE__ */ new Map();
-      for (const s of stockRows) {
-        stockByProductId.set(s.productId, Number(s.totalAvailable ?? 0));
-      }
-      const varsByProd = /* @__PURE__ */ new Map();
-      for (const v of varRows) {
-        const list = varsByProd.get(v.productId) ?? [];
-        list.push(v);
-        varsByProd.set(v.productId, list);
-      }
-      const imgsByProd = /* @__PURE__ */ new Map();
-      for (const im of imgRows) {
-        const list = imgsByProd.get(im.productId) ?? [];
-        if (!list.includes(im.imageUrl)) list.push(im.imageUrl);
-        imgsByProd.set(im.productId, list);
-      }
-      const pricesByProd = /* @__PURE__ */ new Map();
-      for (const pr of priceRows) {
-        const list = pricesByProd.get(pr.productId) ?? [];
-        list.push(pr);
-        pricesByProd.set(pr.productId, list);
-      }
-      const mapped = rows.map((row) => {
-        const pPrices = pricesByProd.get(row.id) ?? [];
-        const buyerTier = sessionUser && sessionUser.roleCode !== "guest_customer" ? isApprovedPartner && sessionUser.roleCode === "reseller" ? "reseller" : "member" : "retail";
-        const scheduledRetail = resolveProductTierWithContext({
-          candidates: pricingCtx.candidates,
-          policy: pricingCtx.policy,
-          productId: row.id,
-          priceType: "retail",
-          fallbackBasePrice: row.priceAmount,
-          atIso: nowIso
-        });
-        const scheduledTierPrice = resolveProductTierWithContext({
-          candidates: pricingCtx.candidates,
-          policy: pricingCtx.policy,
-          productId: row.id,
-          priceType: buyerTier,
-          fallbackBasePrice: scheduledRetail,
-          atIso: nowIso
-        }) ?? scheduledRetail;
-        const managedGallery = imgsByProd.get(row.id) ?? [];
-        const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
-        for (const u of managedGallery) {
-          if (!mergedGallery.includes(u)) mergedGallery.push(u);
-        }
-        const canSeeHubPrice = sessionUser?.roleCode === "admin" || sessionUser?.roleCode === "super_admin" || isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === "dgoinks_hub";
-        const visibleTiers = pPrices.filter((pr) => {
-          if (pr.priceType === "retail") return true;
-          if (!sessionUser) return false;
-          if (pr.priceType === "member") return true;
-          if (pr.priceType === "hub") return canSeeHubPrice;
-          return isApprovedPartner || sessionUser.roleCode === "admin" || sessionUser.roleCode === "super_admin";
-        }).map((pr) => {
-          if (pr.variantId === null && pr.minQty <= 1) {
-            const effectiveAmt = resolveProductTierWithContext({
-              candidates: pricingCtx.candidates,
-              policy: pricingCtx.policy,
-              productId: row.id,
-              priceType: pr.priceType,
-              fallbackBasePrice: pr.amount,
-              atIso: nowIso
-            });
-            if (effectiveAmt != null && effectiveAmt > 0) {
-              return { ...pr, amount: effectiveAmt };
-            }
-          }
-          return pr;
-        });
-        return {
-          id: row.id,
-          categoryId: row.categoryId,
-          categoryName: row.categoryName,
-          categorySlug: row.categorySlug,
-          slug: row.slug,
-          sku: row.sku,
-          name: row.name,
-          shortDescription: row.shortDescription,
-          description: row.description,
-          naturalIngredients: row.naturalIngredients,
-          nutritionInfo: row.nutritionInfo,
-          verifiedBenefits: row.verifiedBenefits,
-          intendedUse: row.intendedUse,
-          packagingInfo: row.packagingInfo,
-          storageInstructions: row.storageInstructions,
-          originInfo: row.originInfo,
-          halalReference: row.halalReference,
-          unitLabel: row.unitLabel,
-          priceAmount: scheduledTierPrice,
-          currency: row.currency,
-          imageUrl: managedGallery[0] ?? row.imageUrl,
-          galleryImages: mergedGallery,
-          availableStock: stockByProductId.has(row.id) ? stockByProductId.get(row.id) : null,
-          variants: varsByProd.get(row.id) ?? [],
-          tierPrices: visibleTiers,
-          status: row.status,
-          isFeatured: Boolean(row.isFeatured),
-          affiliateEligible: Boolean(row.affiliateEligible),
-          commissionRateBps: row.commissionRateBps ?? null,
-          commissionCalculationBasis: row.commissionCalculationBasis ?? "net_eligible_product_sales",
-          commissionEligibilityStatus: row.commissionEligibilityStatus ?? "not_configured"
-        };
-      });
-      const filtered = sortCatalogProducts(
-        filterCatalogProducts(mapped, query, categorySlug),
+      const mapped = await loadActiveCatalogProductsForPublic(db, sessionUser);
+      const sorted = sortCatalogProducts(
+        filterCatalogProducts(mapped, query, categorySlug, {
+          minPrice,
+          maxPrice,
+          featuredOnly,
+          inStockOnly
+        }),
         sortBy
       );
+      if (pageParam != null && Number.isFinite(pageParam)) {
+        const paged = paginateItems(sorted, pageParam, limitParam ?? 12);
+        return res.json({
+          configured: true,
+          tableReady: true,
+          ...paged
+        });
+      }
+      const items = limitParam != null && Number.isFinite(limitParam) && limitParam > 0 ? sorted.slice(0, Math.floor(limitParam)) : sorted;
       return res.json({
         configured: true,
         tableReady: true,
-        items: filtered
+        items,
+        total: sorted.length,
+        page: 1,
+        limit: items.length || 12,
+        totalPages: 1
       });
     } catch (err) {
       if (isMissingTableError(err)) {
@@ -52112,6 +55067,10 @@ function registerApiRoutes(app, options) {
           configured: true,
           tableReady: false,
           items: [],
+          total: 0,
+          page: 1,
+          limit: 12,
+          totalPages: 1,
           message: 'Turso is connected, but the "products" table has not been migrated yet. Run Drizzle migrations after inspecting existing tables.'
         });
       }
@@ -52133,131 +55092,70 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const slug = String(req.params.slug ?? "");
-      const rows = await db.select({
-        id: products.id,
-        categoryId: products.categoryId,
-        categoryName: productCategories.name,
-        categorySlug: productCategories.slug,
-        slug: products.slug,
-        sku: products.sku,
-        name: products.name,
-        shortDescription: products.shortDescription,
-        description: products.description,
-        naturalIngredients: products.naturalIngredients,
-        nutritionInfo: products.nutritionInfo,
-        verifiedBenefits: products.verifiedBenefits,
-        intendedUse: products.intendedUse,
-        packagingInfo: products.packagingInfo,
-        storageInstructions: products.storageInstructions,
-        originInfo: products.originInfo,
-        halalReference: products.halalReference,
-        unitLabel: products.unitLabel,
-        priceAmount: products.priceAmount,
-        currency: products.currency,
-        imageUrl: products.imageUrl,
-        galleryImagesJson: products.galleryImagesJson,
-        status: products.status,
-        isFeatured: products.isFeatured,
-        affiliateEligible: products.affiliateEligible,
-        commissionRateBps: products.commissionRateBps,
-        commissionCalculationBasis: products.commissionCalculationBasis,
-        commissionEligibilityStatus: products.commissionEligibilityStatus
-      }).from(products).leftJoin(productCategories, eq26(products.categoryId, productCategories.id)).where(eq26(products.slug, slug)).limit(1);
-      if (rows.length === 0) {
+      const slug = String(req.params.slug ?? "").trim();
+      const sessionUser = await resolveSessionUser(req).catch(() => null);
+      const activeCatalog = await loadActiveCatalogProductsForPublic(db, sessionUser);
+      const item = activeCatalog.find((p) => p.slug === slug);
+      if (!item) {
         return res.status(404).json({ message: "Product record not found." });
       }
-      const row = rows[0];
-      const sessionUser = await resolveSessionUser(req).catch(() => null);
-      const isApprovedPartner = sessionUser?.partnerProfile?.verificationStatus === "approved";
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const [stockRows, varRows, imgRows, priceRows, pricingCtx] = await Promise.all([
+      const sameCategory = activeCatalog.filter(
+        (p) => p.id !== item.id && item.categoryId && p.categoryId === item.categoryId
+      );
+      const fallbackOthers = activeCatalog.filter(
+        (p) => p.id !== item.id && (!item.categoryId || p.categoryId !== item.categoryId)
+      );
+      const relatedProducts = [...sameCategory, ...fallbackOthers].slice(0, 4);
+      const [approvedHubs, hubProfileRows, whRows, balRows, legStockRows] = await Promise.all([
         db.select({
-          totalAvailable: sql16`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
-        }).from(inventoryStocks).where(eq26(inventoryStocks.productId, row.id)),
-        db.select().from(productVariants).where(and23(eq26(productVariants.productId, row.id), eq26(productVariants.status, "active"))).orderBy(asc14(productVariants.sortOrder), asc14(productVariants.variantName)),
-        db.select().from(productImages).where(eq26(productImages.productId, row.id)).orderBy(desc24(productImages.isPrimary), asc14(productImages.sortOrder)),
-        db.select().from(productPrices).where(and23(eq26(productPrices.productId, row.id), eq26(productPrices.isActive, true))),
-        loadActivePricingContext(db, [row.id], nowIso)
+          id: partnerProfiles.id,
+          businessName: partnerProfiles.businessName,
+          cityProvince: partnerProfiles.cityProvince,
+          publicAddress: partnerProfiles.publicAddress
+        }).from(partnerProfiles).where(
+          and24(
+            eq27(partnerProfiles.partnerTier, "dgoinks_hub"),
+            eq27(partnerProfiles.verificationStatus, "approved"),
+            eq27(partnerProfiles.isPublicListed, true)
+          )
+        ),
+        db.select().from(hubProfiles),
+        db.select().from(warehouses).where(eq27(warehouses.status, "active")),
+        db.select({
+          warehouseId: inventoryBalances.warehouseId,
+          qty: sql17`COALESCE(SUM(${inventoryBalances.quantityAvailable}), 0)`
+        }).from(inventoryBalances).where(eq27(inventoryBalances.productId, item.id)).groupBy(inventoryBalances.warehouseId),
+        db.select({
+          partnerProfileId: inventoryStocks.partnerProfileId,
+          qty: sql17`COALESCE(SUM(${inventoryStocks.quantityAvailable}), 0)`
+        }).from(inventoryStocks).where(eq27(inventoryStocks.productId, item.id)).groupBy(inventoryStocks.partnerProfileId)
       ]);
-      const buyerTier = sessionUser && sessionUser.roleCode !== "guest_customer" ? isApprovedPartner && sessionUser.roleCode === "reseller" ? "reseller" : "member" : "retail";
-      const scheduledRetail = resolveProductTierWithContext({
-        candidates: pricingCtx.candidates,
-        policy: pricingCtx.policy,
-        productId: row.id,
-        priceType: "retail",
-        fallbackBasePrice: row.priceAmount,
-        atIso: nowIso
+      const hpByPartner = new Map(hubProfileRows.map((h) => [h.partnerProfileId, h]));
+      const whByPartner = new Map(
+        whRows.filter((w) => Boolean(w.partnerProfileId)).map((w) => [w.partnerProfileId, w.id])
+      );
+      const balByWh = new Map(balRows.map((b) => [b.warehouseId, Number(b.qty ?? 0)]));
+      const legByPartner = new Map(
+        legStockRows.filter((s) => Boolean(s.partnerProfileId)).map((s) => [s.partnerProfileId, Number(s.qty ?? 0)])
+      );
+      const hubAvailability = approvedHubs.map((hub) => {
+        const hp = hpByPartner.get(hub.id);
+        const whId = whByPartner.get(hub.id);
+        const qty = Math.max(whId ? balByWh.get(whId) ?? 0 : 0, legByPartner.get(hub.id) ?? 0);
+        return {
+          id: hub.id,
+          businessName: hub.businessName,
+          cityProvince: hub.cityProvince,
+          supportsPickup: hp ? Boolean(hp.pickupEnabled) : true,
+          supportsLocalDelivery: hp ? Boolean(hp.deliveryEnabled) : true,
+          availableQuantity: qty
+        };
       });
-      const scheduledTierPrice = resolveProductTierWithContext({
-        candidates: pricingCtx.candidates,
-        policy: pricingCtx.policy,
-        productId: row.id,
-        priceType: buyerTier,
-        fallbackBasePrice: scheduledRetail,
-        atIso: nowIso
-      }) ?? scheduledRetail;
-      const mergedGallery = parseGalleryImages(row.galleryImagesJson, row.imageUrl);
-      for (const im of imgRows) {
-        if (!mergedGallery.includes(im.imageUrl)) mergedGallery.push(im.imageUrl);
-      }
-      const canSeeHubPrice = sessionUser?.roleCode === "admin" || sessionUser?.roleCode === "super_admin" || isApprovedPartner && sessionUser?.partnerProfile?.partnerTier === "dgoinks_hub";
-      const visibleTiers = priceRows.filter((pr) => {
-        if (pr.priceType === "retail") return true;
-        if (!sessionUser) return false;
-        if (pr.priceType === "member") return true;
-        if (pr.priceType === "hub") return canSeeHubPrice;
-        return isApprovedPartner || sessionUser.roleCode === "admin" || sessionUser.roleCode === "super_admin";
-      }).map((pr) => {
-        if (pr.variantId === null && pr.minQty <= 1) {
-          const effectiveAmt = resolveProductTierWithContext({
-            candidates: pricingCtx.candidates,
-            policy: pricingCtx.policy,
-            productId: row.id,
-            priceType: pr.priceType,
-            fallbackBasePrice: pr.amount,
-            atIso: nowIso
-          });
-          if (effectiveAmt != null && effectiveAmt > 0) {
-            return { ...pr, amount: effectiveAmt };
-          }
-        }
-        return pr;
+      return res.json({
+        item,
+        relatedProducts,
+        hubAvailability
       });
-      const item = {
-        id: row.id,
-        categoryId: row.categoryId,
-        categoryName: row.categoryName,
-        categorySlug: row.categorySlug,
-        slug: row.slug,
-        sku: row.sku,
-        name: row.name,
-        shortDescription: row.shortDescription,
-        description: row.description,
-        naturalIngredients: row.naturalIngredients,
-        nutritionInfo: row.nutritionInfo,
-        verifiedBenefits: row.verifiedBenefits,
-        intendedUse: row.intendedUse,
-        packagingInfo: row.packagingInfo,
-        storageInstructions: row.storageInstructions,
-        originInfo: row.originInfo,
-        halalReference: row.halalReference,
-        unitLabel: row.unitLabel,
-        priceAmount: scheduledTierPrice,
-        currency: row.currency,
-        imageUrl: imgRows[0]?.imageUrl ?? row.imageUrl,
-        galleryImages: mergedGallery,
-        availableStock: stockRows.length > 0 ? Number(stockRows[0].totalAvailable ?? 0) : null,
-        variants: varRows,
-        tierPrices: visibleTiers,
-        status: row.status,
-        isFeatured: Boolean(row.isFeatured),
-        affiliateEligible: Boolean(row.affiliateEligible),
-        commissionRateBps: row.commissionRateBps ?? null,
-        commissionCalculationBasis: row.commissionCalculationBasis ?? "net_eligible_product_sales",
-        commissionEligibilityStatus: row.commissionEligibilityStatus ?? "not_configured"
-      };
-      return res.json({ item });
     } catch (err) {
       return res.status(500).json({
         message: err instanceof Error ? err.message : "Unable to load product detail."
@@ -52292,11 +55190,11 @@ function registerApiRoutes(app, options) {
         latitude: partnerProfiles.latitude,
         longitude: partnerProfiles.longitude
       }).from(partnerProfiles).where(
-        and23(
-          eq26(partnerProfiles.verificationStatus, "approved"),
-          eq26(partnerProfiles.isPublicListed, true)
+        and24(
+          eq27(partnerProfiles.verificationStatus, "approved"),
+          eq27(partnerProfiles.isPublicListed, true)
         )
-      ).orderBy(asc14(partnerProfiles.cityProvince), asc14(partnerProfiles.businessName));
+      ).orderBy(asc15(partnerProfiles.cityProvince), asc15(partnerProfiles.businessName));
       const safeLocations = rows.map((r) => toPublicLocationRecord(r)).filter((r) => r !== null);
       const filtered = filterPublicLocations(safeLocations, query, tier);
       return res.json({
@@ -52338,7 +55236,7 @@ function registerApiRoutes(app, options) {
         question: faqs.question,
         answer: faqs.answer,
         sortOrder: faqs.sortOrder
-      }).from(faqs).where(eq26(faqs.isPublished, true)).orderBy(asc14(faqs.sortOrder), asc14(faqs.question));
+      }).from(faqs).where(eq27(faqs.isPublished, true)).orderBy(asc15(faqs.sortOrder), asc15(faqs.question));
       return res.json({
         configured: true,
         tableReady: true,
@@ -52386,7 +55284,7 @@ function registerApiRoutes(app, options) {
       });
     }
     try {
-      const id = crypto32.randomUUID();
+      const id = crypto33.randomUUID();
       await db.insert(contactInquiries).values({
         id,
         senderName: payload.senderName.trim(),
@@ -52435,20 +55333,21 @@ function registerApiRoutes(app, options) {
   registerCentralPricingRoutes(app);
   registerPwaPushRoutes(app);
   registerAffiliateCenterRoutes(app);
+  registerPublicWebsiteRoutes(app);
 }
 
 // src/server/createApp.ts
 function createDgoinksApp() {
-  const app = express3();
+  const app = express4();
   app.set("trust proxy", 1);
-  const defaultJsonParser = express3.json({
+  const defaultJsonParser = express4.json({
     limit: "1mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     }
   });
   app.use((req, res, next) => {
-    if (req.path === "/api/media/upload" || req.path === "/api/operations/uploads/product-image") {
+    if (req.path === "/api/media/upload" || req.path === "/api/operations/uploads/product-image" || req.path === "/api/admin/website/upload-image") {
       return next();
     }
     return defaultJsonParser(req, res, next);
@@ -52459,7 +55358,7 @@ function createDgoinksApp() {
     if (!fs4.existsSync(productUploadsDir)) {
       fs4.mkdirSync(productUploadsDir, { recursive: true });
     }
-    app.use("/uploads", express3.static(uploadsDir, { maxAge: "7d" }));
+    app.use("/uploads", express4.static(uploadsDir, { maxAge: "7d" }));
   } catch {
   }
   let bootstrapSettled = false;

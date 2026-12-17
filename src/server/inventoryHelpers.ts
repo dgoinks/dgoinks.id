@@ -26,6 +26,8 @@ export async function upsertBalanceAndSyncLegacyStock(
     reservedDelta?: number;
     incomingDelta?: number;
     outgoingDelta?: number;
+    damagedDelta?: number;
+    expiredDelta?: number;
     reorderThreshold?: number;
   }
 ): Promise<{ beforeAvailable: number; afterAvailable: number }> {
@@ -47,6 +49,8 @@ export async function upsertBalanceAndSyncLegacyStock(
   const resDelta = params.reservedDelta ?? 0;
   const incDelta = params.incomingDelta ?? 0;
   const outDelta = params.outgoingDelta ?? 0;
+  const dmgDelta = params.damagedDelta ?? 0;
+  const expDelta = params.expiredDelta ?? 0;
 
   let beforeAvailable = 0;
   let afterAvailable = 0;
@@ -68,6 +72,8 @@ export async function upsertBalanceAndSyncLegacyStock(
       quantityReserved: Math.max(0, resDelta),
       quantityIncoming: Math.max(0, incDelta),
       quantityOutgoing: Math.max(0, outDelta),
+      quantityDamaged: Math.max(0, dmgDelta),
+      quantityExpired: Math.max(0, expDelta),
       reorderThreshold: params.reorderThreshold ?? 10,
       updatedAt: nowIso,
     });
@@ -87,6 +93,8 @@ export async function upsertBalanceAndSyncLegacyStock(
         quantityReserved: Math.max(0, row.quantityReserved + resDelta),
         quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
         quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
+        quantityDamaged: Math.max(0, Number(row.quantityDamaged ?? 0) + dmgDelta),
+        quantityExpired: Math.max(0, Number(row.quantityExpired ?? 0) + expDelta),
         reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
         updatedAt: nowIso,
       })

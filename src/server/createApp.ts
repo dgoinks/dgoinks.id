@@ -22,7 +22,11 @@ export function createDgoinksApp(): DgoinksAppBundle {
   });
 
   app.use((req, res, next) => {
-    if (req.path === '/api/media/upload' || req.path === '/api/operations/uploads/product-image') {
+    if (
+      req.path === '/api/media/upload' ||
+      req.path === '/api/operations/uploads/product-image' ||
+      req.path === '/api/admin/website/upload-image'
+    ) {
       return next();
     }
     return defaultJsonParser(req, res, next);

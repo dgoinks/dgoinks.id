@@ -5,14 +5,21 @@ export const ROUNDING_MODES = ['none', 'nearest_100', 'nearest_500', 'nearest_10
 export type RoundingMode = (typeof ROUNDING_MODES)[number];
 
 export const PRICING_SUBMENUS = [
+  'pricing_overview',
   'pricing_master',
+  'pricing_wizard',
   'pricing_sources',
+  'pricing_brands',
   'pricing_suppliers',
   'pricing_categories',
   'pricing_hpp',
   'pricing_calculator',
   'pricing_hub',
   'pricing_retail',
+  'pricing_central_stock',
+  'pricing_hub_stock',
+  'pricing_stock_ledger',
+  'pricing_stock_opname',
   'pricing_promos',
   'pricing_bundles',
   'pricing_feasibility',
@@ -27,6 +34,7 @@ export const PRODUCT_SOURCE_TYPES = [
   'SELF_PRODUCED',
   'SUPPLIER_PURCHASED',
   'UMKM_LOCAL',
+  'CONSIGNMENT',
 ] as const;
 export type ProductSourceType = (typeof PRODUCT_SOURCE_TYPES)[number];
 
@@ -38,6 +46,15 @@ export const HPP_COMPLETENESS_STATUSES = [
 ] as const;
 export type HppCompletenessStatus = (typeof HPP_COMPLETENESS_STATUSES)[number];
 
+export const HPP_DETAIL_STATUSES = ['BELUM_TERPERINCI', 'SUDAH_DIHITUNG'] as const;
+export type HppDetailStatus = (typeof HPP_DETAIL_STATUSES)[number];
+
+export const COST_ALLOCATION_METHODS = ['equal_unit', 'weighted_value', 'manual_unit'] as const;
+export type CostAllocationMethod = (typeof COST_ALLOCATION_METHODS)[number];
+
+export const PROMO_BURDEN_BEARERS = ['company', 'hub', 'shared'] as const;
+export type PromoBurdenBearer = (typeof PROMO_BURDEN_BEARERS)[number];
+
 export const PRICING_ELIGIBILITY_STATUSES = [
   'LAYAK',
   'PERLU_TINJAUAN',
@@ -45,16 +62,67 @@ export const PRICING_ELIGIBILITY_STATUSES = [
 ] as const;
 export type PricingEligibilityStatus = (typeof PRICING_ELIGIBILITY_STATUSES)[number];
 
+const DISALLOWED_PRODUCT_KINDS = new Set([
+  'digital',
+  'virtual',
+  'ebook',
+  'e-book',
+  'software',
+  'subscription',
+  'service',
+  'voucher_digital',
+  'downloadable',
+]);
+
+export function validatePhysicalProductKind(
+  productKind: string | null | undefined
+): { valid: boolean; normalized: 'physical'; error?: string } {
+  const cleaned = String(productKind ?? 'physical').trim().toLowerCase();
+  if (!cleaned || cleaned === 'physical' || cleaned === 'fisik') {
+    return { valid: true, normalized: 'physical' };
+  }
+  if (DISALLOWED_PRODUCT_KINDS.has(cleaned)) {
+    return {
+      valid: false,
+      normalized: 'physical',
+      error: 'DGOINKS hanya menjual produk fisik nyata. Produk digital/virtual ditolak.',
+    };
+  }
+  return {
+    valid: false,
+    normalized: 'physical',
+    error: `Jenis produk "${productKind}" tidak valid. Hanya produk fisik ("physical") yang diperbolehkan.`,
+  };
+}
+
 export function formatProductSourceTypeLabel(sourceType: string | null | undefined): string {
   switch (sourceType) {
     case 'SUPPLIER_PURCHASED':
       return 'Pembelian dari Pemasok';
     case 'UMKM_LOCAL':
       return 'Produk UMKM / Mitra Lokal';
+    case 'CONSIGNMENT':
+      return 'Produk Konsinyasi / Titip Jual';
     case 'SELF_PRODUCED':
     default:
       return 'Produksi Sendiri';
   }
+}
+
+export function formatHppDetailStatusLabel(status: string | null | undefined): string {
+  return status === 'BELUM_TERPERINCI' ? 'BELUM TERPERINCI' : 'SUDAH DIHITUNG';
+}
+
+export function formatPromoBurdenBearerLabel(
+  bearer: string | null | undefined,
+  companySharePct = 100,
+  hubSharePct = 0
+): string {
+  if (bearer === 'hub') return 'DGOINKS HUB (100%)';
+  if (bearer === 'shared') {
+    return `Skema bersama (PT AINK ${companySharePct}% · HUB ${hubSharePct}%)`;
+  }
+  return 'PT AINK JAYA SEJAHTERA (100%)';
 }
 
 export function formatHppCompletenessLabel(status: string | null | undefined): string {
@@ -293,7 +361,7 @@ export function calculateProductHppFromBreakdown(
 }
 
 export interface ProcurementOrUmkmHppInput {
-  sourceType: 'SUPPLIER_PURCHASED' | 'UMKM_LOCAL';
+  sourceType: 'SUPPLIER_PURCHASED' | 'UMKM_LOCAL' | 'CONSIGNMENT';
   purchasePricePerUnit: number;
   purchaseUnitLabel?: string | null;
   unitsPerPurchasePack?: number;
@@ -307,6 +375,9 @@ export interface ProcurementOrUmkmHppInput {
   companyOpsCostPerUnit?: number;
   hubDistributionCostPerUnit?: number;
   taxAndTransactionFeePerUnit?: number;
+  costAllocationMethod?: CostAllocationMethod;
+  consignmentShareBps?: number | null;
+  consignmentPayoutAmount?: number | null;
   markVerified?: boolean;
   requestedCompletenessStatus?: HppCompletenessStatus | null;
 }
@@ -314,7 +385,7 @@ export interface ProcurementOrUmkmHppInput {
 export interface ProcurementOrUmkmHppResult {
   valid: boolean;
   error?: string;
-  sourceType: 'SUPPLIER_PURCHASED' | 'UMKM_LOCAL';
+  sourceType: 'SUPPLIER_PURCHASED' | 'UMKM_LOCAL' | 'CONSIGNMENT';
   purchaseUnitLabel: string;
   unitsPerPurchasePack: number;
   purchaseQty: number;
@@ -329,11 +400,13 @@ export interface ProcurementOrUmkmHppResult {
   otherDirectCost: number | null;
   knownDirectCostsTotal: number;
   allocatedDirectCostPerUnit: number;
+  costAllocationMethod: CostAllocationMethod;
   unitHppAmount: number;
   separatedNonHppCostPerUnit: number;
   totalEconomicCostPerUnit: number;
   unknownCostFields: string[];
   hppCompletenessStatus: HppCompletenessStatus;
+  hppDetailStatus: HppDetailStatus;
 }
 
 function cleanOptionalNullableInt(raw: number | null | undefined): number | null {
@@ -349,8 +422,12 @@ export function calculateProcurementOrUmkmHpp(
   const purchaseUnitLabel = (input.purchaseUnitLabel ?? 'Unit').trim() || 'Unit';
   const unitsPerPurchasePack = Math.floor(Number(input.unitsPerPurchasePack ?? 1));
   const purchaseQty = Math.floor(Number(input.purchaseQty ?? 1));
-  const purchasePricePerUnit = Math.round(Number(input.purchasePricePerUnit ?? 0));
+  const effectivePurchasePrice =
+    input.sourceType === 'CONSIGNMENT' && input.consignmentPayoutAmount != null && input.consignmentPayoutAmount > 0
+      ? Math.round(Number(input.consignmentPayoutAmount))
+      : Math.round(Number(input.purchasePricePerUnit ?? 0));
   const purchaseDiscountAmount = Math.max(0, Math.round(Number(input.purchaseDiscountAmount ?? 0)));
+  const costAllocationMethod: CostAllocationMethod = input.costAllocationMethod ?? 'equal_unit';
 
   const freightCost = cleanOptionalNullableInt(input.freightCost);
   const repackagingCost = cleanOptionalNullableInt(input.repackagingCost);
@@ -380,21 +457,27 @@ export function calculateProcurementOrUmkmHpp(
     otherDirectCost: otherDirectCost === -1 ? null : otherDirectCost,
     knownDirectCostsTotal: 0,
     allocatedDirectCostPerUnit: 0,
+    costAllocationMethod,
     unitHppAmount: 0,
     separatedNonHppCostPerUnit,
     totalEconomicCostPerUnit: separatedNonHppCostPerUnit,
     unknownCostFields: [],
     hppCompletenessStatus: 'BELUM_DIISI',
+    hppDetailStatus: 'BELUM_TERPERINCI',
   });
 
-  if (!Number.isFinite(purchasePricePerUnit) || purchasePricePerUnit <= 0) {
-    return invalidResult('Harga beli modal per satuan harus lebih besar dari Rp 0.');
+  if (!Number.isFinite(effectivePurchasePrice) || effectivePurchasePrice <= 0) {
+    return invalidResult(
+      input.sourceType === 'CONSIGNMENT'
+        ? 'Nilai setoran / hak pemilik barang konsinyasi per unit harus lebih besar dari Rp 0.'
+        : 'Harga beli modal per satuan harus lebih besar dari Rp 0.'
+    );
   }
   if (!Number.isFinite(unitsPerPurchasePack) || unitsPerPurchasePack <= 0) {
     return invalidResult('Konversi jumlah unit jual per satuan beli minimal 1.');
   }
   if (!Number.isFinite(purchaseQty) || purchaseQty <= 0) {
-    return invalidResult('Jumlah pembelian minimal 1.');
+    return invalidResult('Jumlah pembelian / titipan minimal 1.');
   }
   if (
     freightCost === -1 ||
@@ -405,7 +488,7 @@ export function calculateProcurementOrUmkmHpp(
     return invalidResult('Komponen biaya tambahan tidak boleh bernilai negatif.');
   }
 
-  const grossPurchaseTotal = purchasePricePerUnit * purchaseQty;
+  const grossPurchaseTotal = effectivePurchasePrice * purchaseQty;
   if (purchaseDiscountAmount >= grossPurchaseTotal) {
     return invalidResult('Potongan/diskon pembelian tidak boleh mencapai atau melebihi total harga beli.');
   }
@@ -438,6 +521,11 @@ export function calculateProcurementOrUmkmHpp(
     hppCompletenessStatus = 'VERIFIED';
   }
 
+  const hppDetailStatus: HppDetailStatus =
+    unknownCostFields.length > 0 || hppCompletenessStatus === 'PROVISIONAL'
+      ? 'BELUM_TERPERINCI'
+      : 'SUDAH_DIHITUNG';
+
   return {
     valid: true,
     sourceType: input.sourceType,
@@ -455,11 +543,13 @@ export function calculateProcurementOrUmkmHpp(
     otherDirectCost,
     knownDirectCostsTotal,
     allocatedDirectCostPerUnit,
+    costAllocationMethod,
     unitHppAmount,
     separatedNonHppCostPerUnit,
     totalEconomicCostPerUnit: unitHppAmount + separatedNonHppCostPerUnit,
     unknownCostFields,
     hppCompletenessStatus,
+    hppDetailStatus,
   };
 }
 
@@ -497,7 +587,9 @@ export interface PricingSimulationInput {
   hubDistributionCostPerUnit?: number;
   taxAndTransactionFeePerUnit?: number;
   promoDiscountPerUnit?: number;
-  promoBorneBy?: 'company' | 'hub';
+  promoBorneBy?: PromoBurdenBearer;
+  companyPromoSharePct?: number;
+  hubPromoSharePct?: number;
   hubMarginTargetBps?: number;
   affiliateCommissionBps?: number;
   roundingMode?: RoundingMode;
@@ -512,18 +604,46 @@ export interface PricingSimulationResult {
   effectiveCustomerPriceAfterPromo: number | null;
   hubPriceAmount: number | null;
   hubGrossMarginAmount: number | null;
-  hubGrossMarginPct: number | null; // (Retail - HubPrice) / Retail * 100
+  hubGrossMarginPct: number | null; // (Retail - HubPrice - HubPromoShare) / EffectiveSellingBase * 100
   hubMarginMeetsTarget: boolean;
   recommendedHubPriceFromRetail: number | null; // Retail * 0.80 (at 20%)
   recommendedRetailPriceFromHub: number | null; // HubPrice / 0.80 (at 20%)
   recommendedMinimumHubPriceForHppAndCommission: number | null;
   centralGrossProfitAmount: number | null; // HubPrice - HPP
   affiliateCommissionAmount: number | null; // 5% of Net Eligible Product Sales (company budget)
-  centralContributionBeforeNonHppCosts: number | null; // Laba Kotor Pusat - Komisi Affiliate - companyPromo
+  companyPromoCostPerUnit: number;
+  hubPromoCostPerUnit: number;
+  centralContributionBeforeNonHppCosts: number | null; // Laba Kotor Pusat - Komisi Affiliate - companyPromoCost
   separatedNonHppCostPerUnit: number;
   centralNetContributionAfterAllCosts: number | null;
   financiallyViable: boolean;
   warnings: PricingWarning[];
+}
+
+export function resolvePromoCostSplit(
+  discountAmount: number,
+  burdenBearer: PromoBurdenBearer | string | null | undefined,
+  companySharePctRaw?: number | null,
+  hubSharePctRaw?: number | null
+): { companyBorneDiscount: number; hubBorneDiscount: number; companySharePct: number; hubSharePct: number } {
+  const safeDiscount = Math.max(0, Math.round(Number(discountAmount || 0)));
+  if (burdenBearer === 'hub') {
+    return { companyBorneDiscount: 0, hubBorneDiscount: safeDiscount, companySharePct: 0, hubSharePct: 100 };
+  }
+  if (burdenBearer === 'shared') {
+    const rawComp = companySharePctRaw != null ? Math.round(Number(companySharePctRaw)) : hubSharePctRaw != null ? 100 - Math.round(Number(hubSharePctRaw)) : 50;
+    const clampedComp = Math.max(0, Math.min(100, Number.isFinite(rawComp) ? rawComp : 50));
+    const clampedHub = 100 - clampedComp;
+    const companyBorneDiscount = Math.round((safeDiscount * clampedComp) / 100);
+    const hubBorneDiscount = Math.max(0, safeDiscount - companyBorneDiscount);
+    return {
+      companyBorneDiscount,
+      hubBorneDiscount,
+      companySharePct: clampedComp,
+      hubSharePct: clampedHub,
+    };
+  }
+  return { companyBorneDiscount: safeDiscount, hubBorneDiscount: 0, companySharePct: 100, hubSharePct: 0 };
 }
 
 export function simulateCentralPricing(input: PricingSimulationInput): PricingSimulationResult {
@@ -561,7 +681,13 @@ export function simulateCentralPricing(input: PricingSimulationInput): PricingSi
   const separatedNonHppCostPerUnit = companyOps + hubDist + taxFee;
 
   const promoDiscount = Math.max(0, Math.round(Number(input.promoDiscountPerUnit ?? 0)));
-  const promoBorneBy = input.promoBorneBy ?? 'company';
+  const promoBorneBy: PromoBurdenBearer = input.promoBorneBy ?? 'company';
+  const promoSplit = resolvePromoCostSplit(
+    promoDiscount,
+    promoBorneBy,
+    input.companyPromoSharePct,
+    input.hubPromoSharePct
+  );
   const warnings: PricingWarning[] = [];
 
   if (hpp == null) {
@@ -594,9 +720,6 @@ export function simulateCentralPricing(input: PricingSimulationInput): PricingSi
   const recommendedRetailPriceFromHub =
     hubPrice != null ? applyPriceRounding(hubPrice / hubMultiplier, roundingMode) : null;
 
-  // Minimum Hub price needed to cover HPP + non-HPP company costs + 5% Affiliate commission on implied retail
-  // Where Retail = Hub / (1 - targetMargin), Commission = Retail * commRate = Hub * (commRate / (1 - targetMargin))
-  // To avoid Hub - HPP - nonHpp - comm < 0: Hub * (1 - commRate/(1-targetMargin)) >= HPP + nonHpp
   let recommendedMinimumHubPriceForHppAndCommission: number | null = null;
   if (hpp != null) {
     const affiliateFactorOnHub =
@@ -609,18 +732,12 @@ export function simulateCentralPricing(input: PricingSimulationInput): PricingSi
   const effectiveCustomerPriceAfterPromo =
     retail != null ? Math.max(0, retail - promoDiscount) : null;
 
-  // Hub Gross Margin calculation:
-  // If promo is borne by Company, Hub still receives retail - hubPrice (subsidized by company).
-  // If promo is borne by Hub, Hub effective selling revenue reduces by promoDiscount.
   let hubGrossMarginAmount: number | null = null;
   let hubGrossMarginPct: number | null = null;
   let hubMarginMeetsTarget = false;
 
   if (retail != null && hubPrice != null) {
-    const hubEffectiveSellingBase =
-      promoBorneBy === 'hub' && effectiveCustomerPriceAfterPromo != null
-        ? effectiveCustomerPriceAfterPromo
-        : retail;
+    const hubEffectiveSellingBase = Math.max(0, retail - promoSplit.hubBorneDiscount);
     hubGrossMarginAmount = hubEffectiveSellingBase - hubPrice;
     hubGrossMarginPct =
       hubEffectiveSellingBase > 0
@@ -652,7 +769,7 @@ export function simulateCentralPricing(input: PricingSimulationInput): PricingSi
   const centralGrossProfitAmount =
     hpp != null && hubPrice != null ? hubPrice - hpp : null;
 
-  const companyPromoCost = promoBorneBy === 'company' ? promoDiscount : 0;
+  const companyPromoCost = promoSplit.companyBorneDiscount;
 
   // Contribution before & after separated company ops / distribution / tax costs
   const centralContributionBeforeNonHppCosts =
@@ -749,6 +866,8 @@ export function simulateCentralPricing(input: PricingSimulationInput): PricingSi
     recommendedMinimumHubPriceForHppAndCommission,
     centralGrossProfitAmount,
     affiliateCommissionAmount,
+    companyPromoCostPerUnit: promoSplit.companyBorneDiscount,
+    hubPromoCostPerUnit: promoSplit.hubBorneDiscount,
     centralContributionBeforeNonHppCosts,
     separatedNonHppCostPerUnit,
     centralNetContributionAfterAllCosts,
@@ -891,15 +1010,17 @@ export function evaluatePricingEligibility(
     },
     {
       key: 'promo_burden',
-      question: '6. Siapa penanggung biaya diskon (Perusahaan Pusat vs DGOINKS HUB)?',
+      question: '6. Siapa penanggung biaya diskon (PT AINK, DGOINKS HUB, atau Skema bersama)?',
       passed: promoDiscount === 0 || promoHealthy,
       severity: promoDiscount === 0 ? 'ok' : promoHealthy ? 'ok' : 'warning',
       detail:
         promoDiscount === 0
           ? 'Tidak ada beban promo aktif pada simulasi ini.'
           : promoBurden === 'company'
-            ? `Ditanggung Perusahaan Pusat (mengurangi kontribusi pusat Rp ${promoDiscount.toLocaleString('id-ID')}).`
-            : `Ditanggung DGOINKS HUB (margin bersih HUB tersisa ${sim.hubGrossMarginPct ?? 0}%).`,
+            ? `Ditanggung PT AINK JAYA SEJAHTERA (mengurangi kontribusi pusat Rp ${promoDiscount.toLocaleString('id-ID')}).`
+            : promoBurden === 'shared'
+              ? `Skema bersama (PT AINK Rp ${sim.companyPromoCostPerUnit.toLocaleString('id-ID')} · DGOINKS HUB Rp ${sim.hubPromoCostPerUnit.toLocaleString('id-ID')}).`
+              : `Ditanggung DGOINKS HUB (margin bersih HUB tersisa ${sim.hubGrossMarginPct ?? 0}%).`,
     },
     {
       key: 'net_central_contribution',
@@ -1074,7 +1195,9 @@ export interface PromotionRuleSpec {
   maxQuota?: number | null;
   usedQuota?: number;
   perUserLimit?: number | null;
-  burdenBearer: 'company' | 'hub';
+  burdenBearer: PromoBurdenBearer;
+  companySharePct?: number | null;
+  hubSharePct?: number | null;
   status: string;
   allowBelowMinMarginOverride?: boolean;
   overrideReason?: string | null;
@@ -1094,7 +1217,9 @@ export function validatePromotionMarginGuard(params: {
     hubDistributionCostPerUnit?: number;
     taxAndTransactionFeePerUnit?: number;
   }>;
-  burdenBearer: 'company' | 'hub';
+  burdenBearer: PromoBurdenBearer;
+  companySharePct?: number | null;
+  hubSharePct?: number | null;
   policy: CentralPricingPolicy;
   allowOverride?: boolean;
   overrideReason?: string | null;
@@ -1146,6 +1271,8 @@ export function validatePromotionMarginGuard(params: {
       taxAndTransactionFeePerUnit: item.taxAndTransactionFeePerUnit,
       promoDiscountPerUnit: disc,
       promoBorneBy: params.burdenBearer,
+      companyPromoSharePct: params.companySharePct ?? undefined,
+      hubPromoSharePct: params.hubSharePct ?? undefined,
       hubMarginTargetBps: params.policy.defaultHubMarginTargetBps,
       affiliateCommissionBps: params.policy.defaultAffiliateCommissionBps,
       roundingMode: params.policy.roundingMode,
@@ -1321,13 +1448,119 @@ export function evaluatePromotionForOrderLines(params: {
   }
   discountAmount = Math.min(eligibleScopeTotal, discountAmount);
 
+  const split = resolvePromoCostSplit(
+    discountAmount,
+    candidate.burdenBearer,
+    candidate.companySharePct,
+    candidate.hubSharePct
+  );
+
   return {
     valid: true,
     appliedPromo: candidate,
     discountAmount,
-    companyBorneDiscount: candidate.burdenBearer === 'company' ? discountAmount : 0,
-    hubBorneDiscount: candidate.burdenBearer === 'hub' ? discountAmount : 0,
+    companyBorneDiscount: split.companyBorneDiscount,
+    hubBorneDiscount: split.hubBorneDiscount,
   };
+}
+
+export interface MultiScenarioPricingRow {
+  scenarioKey: 'normal' | 'affiliate' | 'promo_company' | 'promo_hub' | 'promo_shared';
+  scenarioLabel: string;
+  customerPaidPrice: number | null;
+  hubMarginAmount: number | null;
+  hubMarginPct: number | null;
+  affiliateCommissionAmount: number;
+  companyPromoCost: number;
+  hubPromoCost: number;
+  centralNetContribution: number | null;
+  viable: boolean;
+}
+
+export function simulateMultiScenarioPricing(params: {
+  hppUnitAmount: number | null;
+  retailPriceAmount: number | null;
+  hubPriceAmount: number | null;
+  promoDiscountPerUnit?: number;
+  companyOpsCostPerUnit?: number;
+  hubDistributionCostPerUnit?: number;
+  taxAndTransactionFeePerUnit?: number;
+  affiliateCommissionBps?: number;
+  hubMarginTargetBps?: number;
+  minCentralContributionAmount?: number;
+}): MultiScenarioPricingRow[] {
+  const promo = Math.max(0, Math.round(Number(params.promoDiscountPerUnit ?? 0)));
+  const scenarios: Array<{
+    key: MultiScenarioPricingRow['scenarioKey'];
+    label: string;
+    affBps: number;
+    disc: number;
+    bearer: PromoBurdenBearer;
+    compPct?: number;
+    hubPct?: number;
+  }> = [
+    { key: 'normal', label: 'Normal (Tanpa Affiliate & Promo)', affBps: 0, disc: 0, bearer: 'company' },
+    {
+      key: 'affiliate',
+      label: 'Penjualan via Affiliate (5% Beban PT AINK)',
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: 0,
+      bearer: 'company',
+    },
+    {
+      key: 'promo_company',
+      label: 'Promo Ditanggung PT AINK + Affiliate',
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: promo,
+      bearer: 'company',
+    },
+    {
+      key: 'promo_hub',
+      label: 'Promo Ditanggung DGOINKS HUB + Affiliate',
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: promo,
+      bearer: 'hub',
+    },
+    {
+      key: 'promo_shared',
+      label: 'Promo Skema Bersama (50/50) + Affiliate',
+      affBps: params.affiliateCommissionBps ?? DEFAULT_AFFILIATE_COMMISSION_BPS,
+      disc: promo,
+      bearer: 'shared',
+      compPct: 50,
+      hubPct: 50,
+    },
+  ];
+
+  return scenarios.map((sc) => {
+    const sim = simulateCentralPricing({
+      hppUnitAmount: params.hppUnitAmount,
+      retailPriceAmount: params.retailPriceAmount,
+      hubPriceAmount: params.hubPriceAmount,
+      companyOpsCostPerUnit: params.companyOpsCostPerUnit,
+      hubDistributionCostPerUnit: params.hubDistributionCostPerUnit,
+      taxAndTransactionFeePerUnit: params.taxAndTransactionFeePerUnit,
+      promoDiscountPerUnit: sc.disc,
+      promoBorneBy: sc.bearer,
+      companyPromoSharePct: sc.compPct,
+      hubPromoSharePct: sc.hubPct,
+      hubMarginTargetBps: params.hubMarginTargetBps,
+      affiliateCommissionBps: sc.affBps,
+      minCentralContributionAmount: params.minCentralContributionAmount,
+    });
+    return {
+      scenarioKey: sc.key,
+      scenarioLabel: sc.label,
+      customerPaidPrice: sim.effectiveCustomerPriceAfterPromo,
+      hubMarginAmount: sim.hubGrossMarginAmount,
+      hubMarginPct: sim.hubGrossMarginPct,
+      affiliateCommissionAmount: sc.affBps > 0 ? sim.affiliateCommissionAmount ?? 0 : 0,
+      companyPromoCost: sim.companyPromoCostPerUnit,
+      hubPromoCost: sim.hubPromoCostPerUnit,
+      centralNetContribution: sim.centralNetContributionAfterAllCosts,
+      viable: sim.financiallyViable,
+    };
+  });
 }
 
 export const PROPOSAL_TRANSITIONS: Record<PriceProposalStatus, PriceProposalStatus[]> = {

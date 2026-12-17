@@ -22,6 +22,8 @@ import {
   purchaseOrders,
   returnItems,
   returns,
+  stockOpnameItems,
+  stockOpnames,
   stockReservations,
   stockTransferItems,
   stockTransfers,
@@ -574,10 +576,13 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           warehouseId: inventoryBalances.warehouseId,
           warehouseName: warehouses.name,
           warehouseCode: warehouses.code,
+          warehouseType: warehouses.warehouseType,
           quantityAvailable: inventoryBalances.quantityAvailable,
           quantityReserved: inventoryBalances.quantityReserved,
           quantityIncoming: inventoryBalances.quantityIncoming,
           quantityOutgoing: inventoryBalances.quantityOutgoing,
+          quantityDamaged: inventoryBalances.quantityDamaged,
+          quantityExpired: inventoryBalances.quantityExpired,
           reorderThreshold: inventoryBalances.reorderThreshold,
           updatedAt: inventoryBalances.updatedAt,
         })
@@ -672,11 +677,19 @@ export function registerPrompt4OperationsRoutes(app: Express) {
           throw new Error(adjCheck.error);
         }
 
+        const isExpired =
+          movementType === 'damage_expiry' &&
+          (req.body?.conditionType === 'expired' || /kedaluwarsa|kadaluarsa|expired/i.test(reason));
+        const damagedDelta = movementType === 'damage_expiry' && !isExpired ? Math.abs(adjCheck.delta) : 0;
+        const expiredDelta = movementType === 'damage_expiry' && isExpired ? Math.abs(adjCheck.delta) : 0;
+
         const updated = await upsertBalanceAndSyncLegacyStock(tx, {
           productId,
           variantId,
           warehouseId,
           availableDelta: adjCheck.delta,
+          damagedDelta,
+          expiredDelta,
           reorderThreshold,
         });
 
@@ -2356,6 +2369,347 @@ export function registerPrompt4OperationsRoutes(app: Express) {
       return res.json({ ok: true, message: `Return ${ret.returnNumber} updated to ${nextStatus}.` });
     } catch (err) {
       return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to process inspection.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 10. Unified Central & Hub Stok Opname Management
+  // ---------------------------------------------------------------------------
+  app.get('/api/operations/stock-opnames', canDashboard, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const warehouseFilter = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const scopeFilter = typeof req.query.locationScope === 'string' ? req.query.locationScope.trim() : '';
+    try {
+      const [opRows, itemRows, whRows, prodRows, userRows] = await Promise.all([
+        db.select().from(stockOpnames).orderBy(desc(stockOpnames.createdAt)),
+        db.select().from(stockOpnameItems),
+        db.select().from(warehouses),
+        db.select({ id: products.id, name: products.name, sku: products.sku }).from(products),
+        db.select({ id: users.id, fullName: users.fullName }).from(users),
+      ]);
+
+      const whMap = new Map(whRows.map((w) => [w.id, w]));
+      const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+      const userMap = new Map(userRows.map((u) => [u.id, u.fullName]));
+
+      const itemsByOpname = new Map<string, Array<Record<string, unknown>>>();
+      for (const it of itemRows) {
+        const list = itemsByOpname.get(it.opnameId) ?? [];
+        const p = prodMap.get(it.productId);
+        list.push({
+          ...it,
+          productName: p?.name ?? it.productId,
+          productSku: p?.sku ?? null,
+        });
+        itemsByOpname.set(it.opnameId, list);
+      }
+
+      const filtered = opRows.filter((op) => {
+        if (warehouseFilter && op.warehouseId !== warehouseFilter) return false;
+        if (scopeFilter && op.locationScope !== scopeFilter) return false;
+        return true;
+      });
+
+      return res.json({
+        ok: true,
+        items: filtered.map((op) => {
+          const opItems = itemsByOpname.get(op.id) ?? [];
+          const wh = whMap.get(op.warehouseId);
+          return {
+            ...op,
+            warehouseName: wh?.name ?? op.warehouseId,
+            warehouseCode: wh?.code ?? null,
+            countedByName: op.countedByUserId ? userMap.get(op.countedByUserId) ?? op.countedByUserId : null,
+            reviewedByName: op.reviewedByUserId ? userMap.get(op.reviewedByUserId) ?? op.reviewedByUserId : null,
+            totalItemsCounted: opItems.length,
+            totalVarianceQty: opItems.reduce((s, x) => s + Number(x.varianceQty ?? 0), 0),
+            items: opItems,
+          };
+        }),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        items: [],
+        message: err instanceof Error ? err.message : 'Gagal memuat riwayat stok opname.',
+      });
+    }
+  });
+
+  app.post('/api/operations/stock-opnames', canInventory, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const warehouseId = String(req.body?.warehouseId ?? '').trim();
+    const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+    const submitImmediately = Boolean(req.body?.submitImmediately);
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (!warehouseId) {
+      return res.status(400).json({ ok: false, message: 'Gudang stok opname wajib dipilih.' });
+    }
+    if (rawItems.length === 0) {
+      return res.status(400).json({ ok: false, message: 'Minimal satu produk wajib dihitung dalam stok opname.' });
+    }
+
+    try {
+      const whRows = await db.select().from(warehouses).where(eq(warehouses.id, warehouseId)).limit(1);
+      if (whRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Gudang tidak ditemukan.' });
+      }
+      const wh = whRows[0];
+      const locationScope = wh.warehouseType === 'dgoinks_hub' ? 'hub' : 'central';
+
+      const prodIds = [...new Set<string>(rawItems.map((i: any) => String(i?.productId ?? '').trim()).filter(Boolean))];
+      const existingBals =
+        prodIds.length > 0
+          ? await db
+              .select()
+              .from(inventoryBalances)
+              .where(and(eq(inventoryBalances.warehouseId, warehouseId), inArray(inventoryBalances.productId, prodIds)))
+          : [];
+      const balMap = new Map(existingBals.map((b) => [`${b.productId}::${b.variantKey}`, b]));
+
+      const opnameId = crypto.randomUUID();
+      const opnameNumber = generateOperationalCode('OPN', crypto.randomBytes(3).toString('hex'));
+      const nowIso = new Date().toISOString();
+      const initialStatus = submitImmediately ? 'submitted' : 'draft';
+
+      await db.transaction(async (tx) => {
+        await tx.insert(stockOpnames).values({
+          id: opnameId,
+          opnameNumber,
+          locationScope,
+          warehouseId,
+          hubPartnerId: wh.partnerProfileId ?? null,
+          status: initialStatus,
+          notes,
+          countedByUserId: actor.id,
+          countedAt: nowIso,
+          submittedAt: submitImmediately ? nowIso : null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+
+        for (const it of rawItems) {
+          const productId = String(it?.productId ?? '').trim();
+          const variantId = it?.variantId ? String(it.variantId).trim() : null;
+          const variantKey = variantId || '__BASE__';
+          const physicalQty = Math.floor(Number(it?.physicalQty ?? 0));
+          const damagedQty = Math.max(0, Math.floor(Number(it?.damagedQty ?? 0)));
+          const expiredQty = Math.max(0, Math.floor(Number(it?.expiredQty ?? 0)));
+          if (!productId || !Number.isFinite(physicalQty) || physicalQty < 0) {
+            throw new Error('Jumlah fisik stok opname harus angka bulat >= 0.');
+          }
+          const bal = balMap.get(`${productId}::${variantKey}`);
+          const systemQty = Number(bal?.quantityAvailable ?? 0);
+          const varianceQty = physicalQty - systemQty;
+
+          await tx.insert(stockOpnameItems).values({
+            id: crypto.randomUUID(),
+            opnameId,
+            productId,
+            variantId,
+            variantKey,
+            systemQty,
+            physicalQty,
+            varianceQty,
+            damagedQty,
+            expiredQty,
+            reason: it?.reason ? String(it.reason).trim() : null,
+            updatedAt: nowIso,
+          });
+        }
+      });
+
+      await writeAuditLog(db, actor.id, 'stock_opname_created', 'stock_opnames', opnameId, {
+        opnameNumber,
+        warehouseId,
+        locationScope,
+        status: initialStatus,
+      });
+
+      return res.status(201).json({
+        ok: true,
+        id: opnameId,
+        opnameNumber,
+        status: initialStatus,
+        locationScope,
+        message: `Stok opname ${opnameNumber} berhasil disimpan (${initialStatus === 'submitted' ? 'menunggu persetujuan' : 'draf'}).`,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal membuat stok opname.',
+      });
+    }
+  });
+
+  app.post('/api/operations/stock-opnames/:id/submit', canInventory, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const id = String(req.params.id ?? '').trim();
+    try {
+      const rows = await db.select().from(stockOpnames).where(eq(stockOpnames.id, id)).limit(1);
+      if (rows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Stok opname tidak ditemukan.' });
+      }
+      if (rows[0].status !== 'draft') {
+        return res.status(400).json({ ok: false, message: `Stok opname berstatus ${rows[0].status} tidak dapat diajukan lagi.` });
+      }
+      const nowIso = new Date().toISOString();
+      await db
+        .update(stockOpnames)
+        .set({ status: 'submitted', submittedAt: nowIso, updatedAt: nowIso })
+        .where(eq(stockOpnames.id, id));
+      await writeAuditLog(db, actor.id, 'stock_opname_submitted', 'stock_opnames', id, { opnameNumber: rows[0].opnameNumber });
+      return res.json({ ok: true, status: 'submitted', message: `Stok opname ${rows[0].opnameNumber} diajukan untuk persetujuan.` });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Gagal mengajukan stok opname.' });
+    }
+  });
+
+  app.post('/api/operations/stock-opnames/:id/review', canInventory, async (req: AuthedRequest, res: Response) => {
+    const db = getDb()!;
+    const actor = req.authUser!;
+    const rolesSet = new Set([actor.roleCode, ...(actor.secondaryRoles ?? [])]);
+    if (!rolesSet.has('super_admin') && !rolesSet.has('admin') && !rolesSet.has('inventory_manager') && !rolesSet.has('warehouse_manager')) {
+      return res.status(403).json({ ok: false, message: 'Anda tidak memiliki izin menyetujui hasil stok opname.' });
+    }
+    const id = String(req.params.id ?? '').trim();
+    const decision = String(req.body?.decision ?? '').trim(); // approve | reject
+    const reviewNotes = String(req.body?.reviewNotes ?? '').trim() || null;
+
+    if (decision !== 'approve' && decision !== 'reject') {
+      return res.status(400).json({ ok: false, message: 'Keputusan stok opname tidak valid (approve/reject).' });
+    }
+
+    try {
+      const opRows = await db.select().from(stockOpnames).where(eq(stockOpnames.id, id)).limit(1);
+      if (opRows.length === 0) {
+        return res.status(404).json({ ok: false, message: 'Data stok opname tidak ditemukan.' });
+      }
+      const op = opRows[0];
+      if (op.status !== 'submitted' && op.status !== 'draft') {
+        return res.status(400).json({ ok: false, message: `Stok opname sudah berstatus "${op.status}".` });
+      }
+
+      const nowIso = new Date().toISOString();
+      if (decision === 'reject') {
+        await db
+          .update(stockOpnames)
+          .set({
+            status: 'rejected',
+            reviewedByUserId: actor.id,
+            reviewedAt: nowIso,
+            reviewNotes: reviewNotes || 'Ditolak oleh Admin / Manajemen Gudang',
+            updatedAt: nowIso,
+          })
+          .where(eq(stockOpnames.id, id));
+        await writeAuditLog(db, actor.id, 'stock_opname_rejected', 'stock_opnames', id, {
+          opnameNumber: op.opnameNumber,
+          reviewNotes,
+        });
+        return res.json({ ok: true, status: 'rejected', message: `Stok opname ${op.opnameNumber} ditolak.` });
+      }
+
+      const items = await db.select().from(stockOpnameItems).where(eq(stockOpnameItems.opnameId, id));
+      await db.transaction(async (tx) => {
+        const ownerMeta = await getWarehouseOwnerMeta(tx, op.warehouseId);
+        for (const item of items) {
+          const existingBal = await tx
+            .select()
+            .from(inventoryBalances)
+            .where(
+              and(
+                eq(inventoryBalances.productId, item.productId),
+                eq(inventoryBalances.variantKey, item.variantKey),
+                eq(inventoryBalances.warehouseId, op.warehouseId)
+              )
+            )
+            .limit(1);
+          const currentAvail = Number(existingBal[0]?.quantityAvailable ?? 0);
+          const delta = item.physicalQty - currentAvail;
+
+          if (delta !== 0 || item.damagedQty > 0 || item.expiredQty > 0) {
+            const { beforeAvailable, afterAvailable } = await upsertBalanceAndSyncLegacyStock(tx, {
+              productId: item.productId,
+              variantId: item.variantId,
+              warehouseId: op.warehouseId,
+              availableDelta: delta,
+              damagedDelta: item.damagedQty,
+              expiredDelta: item.expiredQty,
+            });
+            if (delta !== 0) {
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: op.warehouseId,
+                movementType: delta > 0 ? 'adjustment_increase' : 'adjustment_decrease',
+                quantityDelta: delta,
+                quantityBefore: beforeAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'stock_opname',
+                referenceId: op.id,
+                stockOwnerType: ownerMeta.stockOwnerType,
+                stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+                reason: item.reason || `Penyesuaian Stok Opname ${op.opnameNumber}`,
+                actorUserId: actor.id,
+                createdAt: nowIso,
+              });
+            }
+            if (item.damagedQty > 0 || item.expiredQty > 0) {
+              await tx.insert(inventoryMovements).values({
+                id: crypto.randomUUID(),
+                productId: item.productId,
+                variantId: item.variantId,
+                warehouseId: op.warehouseId,
+                movementType: 'damage_expiry',
+                quantityDelta: -(item.damagedQty + item.expiredQty),
+                quantityBefore: afterAvailable,
+                quantityAfter: afterAvailable,
+                referenceType: 'stock_opname',
+                referenceId: op.id,
+                stockOwnerType: ownerMeta.stockOwnerType,
+                stockOwnerPartnerId: ownerMeta.stockOwnerPartnerId,
+                reason: `Temuan Stok Opname ${op.opnameNumber}: rusak ${item.damagedQty}, kedaluwarsa ${item.expiredQty}`,
+                actorUserId: actor.id,
+                createdAt: nowIso,
+              });
+            }
+          }
+        }
+
+        await tx
+          .update(stockOpnames)
+          .set({
+            status: 'approved',
+            reviewedByUserId: actor.id,
+            reviewedAt: nowIso,
+            reviewNotes: reviewNotes || 'Disetujui dan saldo persediaan disesuaikan.',
+            updatedAt: nowIso,
+          })
+          .where(eq(stockOpnames.id, id));
+      });
+
+      await writeAuditLog(db, actor.id, 'stock_opname_approved', 'stock_opnames', id, {
+        opnameNumber: op.opnameNumber,
+        warehouseId: op.warehouseId,
+        itemsCount: items.length,
+        reviewNotes,
+      });
+
+      return res.json({
+        ok: true,
+        status: 'approved',
+        message: `Stok opname ${op.opnameNumber} disetujui dan saldo gudang telah disesuaikan.`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyetujui stok opname.';
+      return res.status(/Negative stock|Insufficient available stock/i.test(msg) ? 409 : 500).json({
+        ok: false,
+        message: msg,
+      });
     }
   });
 }

@@ -3,12 +3,18 @@ import type { AppRoute, AuthenticatedUser } from './ecosystem';
 export const VALID_APP_ROUTES = new Set<AppRoute>([
   'home',
   'about',
+  'commitment',
   'products',
+  'categories',
   'ingredients',
   'locations',
   'partnership',
   'contact',
   'faq',
+  'privacy',
+  'terms',
+  'shipping-policy',
+  'return-policy',
   'login',
   'register',
   'forgot-password',
@@ -26,7 +32,41 @@ export interface ParsedAppRouteState {
   verifyToken: string;
   productQuery: string;
   resetToken: string;
+  categoryQuery?: string;
+  searchQuery?: string;
 }
+
+const CLEAN_PATHNAME_ROUTE_MAP: Record<string, AppRoute> = {
+  '/tentang': 'about',
+  '/about': 'about',
+  '/keunggulan': 'commitment',
+  '/komitmen': 'commitment',
+  '/commitment': 'commitment',
+  '/semua-produk': 'products',
+  '/produk': 'products',
+  '/products': 'products',
+  '/kategori': 'categories',
+  '/categories': 'categories',
+  '/kandungan': 'ingredients',
+  '/ingredients': 'ingredients',
+  '/hub': 'locations',
+  '/dgoinks-hub': 'locations',
+  '/locations': 'locations',
+  '/kemitraan': 'partnership',
+  '/partnership': 'partnership',
+  '/bantuan': 'faq',
+  '/faq': 'faq',
+  '/hubungi-kami': 'contact',
+  '/contact': 'contact',
+  '/kebijakan-privasi': 'privacy',
+  '/privacy': 'privacy',
+  '/syarat-ketentuan': 'terms',
+  '/terms': 'terms',
+  '/kebijakan-pengiriman': 'shipping-policy',
+  '/shipping-policy': 'shipping-policy',
+  '/kebijakan-pengembalian': 'return-policy',
+  '/return-policy': 'return-policy',
+};
 
 export function parseAppRouteLocation(input: {
   pathname?: string;
@@ -43,6 +83,8 @@ export function parseAppRouteLocation(input: {
   const searchParams = searchRaw ? new URLSearchParams(searchRaw) : null;
 
   let productQuery = (hashParams?.get('product') || searchParams?.get('product') || '').trim();
+  let categoryQuery = (hashParams?.get('category') || searchParams?.get('category') || '').trim();
+  const searchQuery = (hashParams?.get('q') || searchParams?.get('q') || '').trim();
   const resetToken = (hashParams?.get('resetToken') || searchParams?.get('resetToken') || '').trim();
   const hashPath = hashPathRaw.replace(/^\/+/, '');
 
@@ -54,10 +96,29 @@ export function parseAppRouteLocation(input: {
         verifyToken: '',
         productQuery: slugFromPath,
         resetToken,
+        categoryQuery,
+        searchQuery,
       };
     }
     if (slugFromPath && !productQuery) {
       productQuery = slugFromPath;
+    }
+  }
+
+  if (pathname.startsWith('/kategori/') && pathname.length > '/kategori/'.length) {
+    const catFromPath = decodeURIComponent(pathname.slice('/kategori/'.length)).trim();
+    if (catFromPath && (!hashPath || hashPath === 'categories' || hashPath === 'products')) {
+      return {
+        route: hashPath === 'categories' ? 'categories' : 'products',
+        verifyToken: '',
+        productQuery,
+        resetToken,
+        categoryQuery: catFromPath,
+        searchQuery,
+      };
+    }
+    if (catFromPath && !categoryQuery) {
+      categoryQuery = catFromPath;
     }
   }
 
@@ -67,6 +128,30 @@ export function parseAppRouteLocation(input: {
       verifyToken: decodeURIComponent(hashPath.slice('verify/'.length)),
       productQuery: '',
       resetToken,
+      categoryQuery,
+      searchQuery,
+    };
+  }
+
+  if (hashPath.startsWith('product/')) {
+    return {
+      route: 'products',
+      verifyToken: '',
+      productQuery: decodeURIComponent(hashPath.slice('product/'.length)).trim(),
+      resetToken,
+      categoryQuery,
+      searchQuery,
+    };
+  }
+
+  if (hashPath.startsWith('kategori/')) {
+    return {
+      route: 'products',
+      verifyToken: '',
+      productQuery,
+      resetToken,
+      categoryQuery: decodeURIComponent(hashPath.slice('kategori/'.length)).trim(),
+      searchQuery,
     };
   }
 
@@ -77,6 +162,8 @@ export function parseAppRouteLocation(input: {
         verifyToken: '',
         productQuery,
         resetToken,
+        categoryQuery,
+        searchQuery,
       };
     }
     return {
@@ -87,7 +174,19 @@ export function parseAppRouteLocation(input: {
     };
   }
 
-  if (pathname !== '/' && !pathname.startsWith('/product/')) {
+  const mappedPathRoute = CLEAN_PATHNAME_ROUTE_MAP[pathname.toLowerCase()];
+  if (mappedPathRoute) {
+    return {
+      route: mappedPathRoute,
+      verifyToken: '',
+      productQuery,
+      resetToken,
+      categoryQuery,
+      searchQuery,
+    };
+  }
+
+  if (pathname !== '/' && !pathname.startsWith('/product/') && !pathname.startsWith('/kategori/')) {
     return {
       route: 'not-found',
       verifyToken: '',
@@ -101,6 +200,8 @@ export function parseAppRouteLocation(input: {
     verifyToken: '',
     productQuery,
     resetToken,
+    categoryQuery,
+    searchQuery,
   };
 }
 

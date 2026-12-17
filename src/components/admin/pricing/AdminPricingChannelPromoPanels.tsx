@@ -1,6 +1,12 @@
 import { CalendarClock, Percent, Plus, Store, Tag, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { applyPriceRounding, simulateCentralPricing, type RoundingMode } from '../../../shared/centralPricing';
+import {
+  applyPriceRounding,
+  formatPromoBurdenBearerLabel,
+  simulateCentralPricing,
+  type PromoBurdenBearer,
+  type RoundingMode,
+} from '../../../shared/centralPricing';
 import { apiFetch } from '../../../utils/sessionClient';
 import { Button } from '../../ui/Button';
 import { formatPct, formatRp, type PricingWorkspacePayload } from './AdminPricingTypes';
@@ -52,7 +58,9 @@ export function AdminPricingChannelPromoPanels({
   const [promoEnds, setPromoEnds] = useState('');
   const [promoQuota, setPromoQuota] = useState('');
   const [promoPerUser, setPromoPerUser] = useState('2');
-  const [promoBurden, setPromoBurden] = useState<'company' | 'hub'>('company');
+  const [promoBurden, setPromoBurden] = useState<PromoBurdenBearer>('company');
+  const [promoCompanyPct, setPromoCompanyPct] = useState('50');
+  const [promoHubPct, setPromoHubPct] = useState('50');
   const [promoOverride, setPromoOverride] = useState(false);
   const [promoOverrideReason, setPromoOverrideReason] = useState('');
   const [savingPromo, setSavingPromo] = useState(false);
@@ -472,6 +480,8 @@ export function AdminPricingChannelPromoPanels({
             maxQuota: promoQuota.trim() ? Number(promoQuota) : null,
             perUserLimit: promoPerUser.trim() ? Number(promoPerUser) : null,
             burdenBearer: promoBurden,
+            companySharePct: promoBurden === 'shared' ? Number(promoCompanyPct || 50) : undefined,
+            hubSharePct: promoBurden === 'shared' ? Number(promoHubPct || 50) : undefined,
             allowBelowMinMarginOverride: promoOverride && isSuperAdmin,
             overrideReason: promoOverride ? promoOverrideReason.trim() : null,
           }),
@@ -619,13 +629,54 @@ export function AdminPricingChannelPromoPanels({
               <select
                 id="pm-burden"
                 value={promoBurden}
-                onChange={(e) => setPromoBurden(e.target.value as 'company' | 'hub')}
+                onChange={(e) => setPromoBurden(e.target.value as PromoBurdenBearer)}
                 className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
               >
-                <option value="company">PT AINK JAYA SEJAHTERA (Pusat)</option>
-                <option value="hub">DGOINKS HUB (Subsidi Mitra)</option>
+                <option value="company">PT AINK JAYA SEJAHTERA (100% Pusat)</option>
+                <option value="hub">DGOINKS HUB (100% Subsidi Mitra)</option>
+                <option value="shared">Skema bersama (PT AINK + DGOINKS HUB)</option>
               </select>
             </div>
+            {promoBurden === 'shared' ? (
+              <div className="sm:col-span-2 grid grid-cols-2 gap-2.5 rounded-[12px] border border-[#DCE8D0] bg-[#EAF6E5]/50 p-2.5">
+                <div>
+                  <label htmlFor="pm-comp-pct" className="block font-semibold text-[#174B3D]">
+                    Porsi PT AINK (%)
+                  </label>
+                  <input
+                    id="pm-comp-pct"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={promoCompanyPct}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+                      setPromoCompanyPct(String(val));
+                      setPromoHubPct(String(100 - val));
+                    }}
+                    className="mt-1 min-h-[36px] w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pm-hub-pct" className="block font-semibold text-[#174B3D]">
+                    Porsi DGOINKS HUB (%)
+                  </label>
+                  <input
+                    id="pm-hub-pct"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={promoHubPct}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+                      setPromoHubPct(String(val));
+                      setPromoCompanyPct(String(100 - val));
+                    }}
+                    className="mt-1 min-h-[36px] w-full rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2.5 font-mono"
+                  />
+                </div>
+              </div>
+            ) : null}
             <div>
               <label htmlFor="pm-scope" className="block text-[#68716B]">
                 Cakupan Produk
@@ -782,7 +833,10 @@ export function AdminPricingChannelPromoPanels({
                   <p className="text-[11px] text-[#68716B] tabular-nums">
                     {pr.promoType === 'fixed' ? formatRp(pr.discountValue) : `${pr.discountValue}%`}
                     {' · '}Kanal: <strong className="text-[#171A18]">{pr.channelScope}</strong>
-                    {' · '}Ditanggung: <strong className="text-[#171A18]">{pr.burdenBearer === 'company' ? 'Pusat' : 'Hub'}</strong>
+                    {' · '}Ditanggung:{' '}
+                    <strong className="text-[#171A18]">
+                      {formatPromoBurdenBearerLabel(pr.burdenBearer, pr.companySharePct, pr.hubSharePct)}
+                    </strong>
                     {' · '}Kuota: {pr.usedQuota}/{pr.maxQuota ?? '∞'}
                   </p>
                   <p className="text-[11px] text-[#68716B] tabular-nums">

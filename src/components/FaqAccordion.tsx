@@ -10,7 +10,7 @@ export function FaqAccordion({ items }: FaqAccordionProps) {
   const [openId, setOpenId] = useState<string | null>(items[0]?.id ?? null);
 
   return (
-    <div className="divide-y divide-[#DCE8D0] rounded-[20px] border border-[#DCE8D0] bg-[#FFFFFF] shadow-[0_3px_14px_rgba(40,100,59,0.04)]">
+    <div className="divide-y divide-[#E7EBE8] rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] shadow-[0_2px_12px_rgba(23,75,61,0.04)]">
       {items.map((item) => {
         const isOpen = openId === item.id;
         return (
@@ -19,24 +19,24 @@ export function FaqAccordion({ items }: FaqAccordionProps) {
               type="button"
               aria-expanded={isOpen}
               onClick={() => setOpenId(isOpen ? null : item.id)}
-              className="flex min-h-[44px] w-full items-center justify-between gap-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B] rounded-lg"
+              className="flex min-h-[44px] w-full items-center justify-between gap-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#174B3D] rounded-lg"
             >
               <div>
-                <span className="block text-xs font-bold text-[#4F9D45]">{item.category}</span>
-                <span className="mt-0.5 block font-display text-sm sm:text-base font-semibold text-[#17211B]">
+                <span className="block text-xs font-bold text-[#174B3D]">{item.category}</span>
+                <span className="mt-0.5 block font-display text-sm sm:text-base font-semibold text-[#171A18]">
                   {item.question}
                 </span>
               </div>
               <ChevronDown
-                className={`h-5 w-5 shrink-0 text-[#5A695E] transition-transform duration-150 ${
-                  isOpen ? 'rotate-180 text-[#28643B]' : ''
+                className={`h-5 w-5 shrink-0 text-[#68716B] transition-transform duration-150 ${
+                  isOpen ? 'rotate-180 text-[#174B3D]' : ''
                 }`}
                 aria-hidden="true"
               />
             </button>
 
             {isOpen ? (
-              <div className="mt-2.5 pr-6 text-sm leading-relaxed text-[#5A695E]">
+              <div className="mt-2.5 pr-6 text-sm leading-relaxed text-[#68716B]">
                 {item.answer}
               </div>
             ) : null}

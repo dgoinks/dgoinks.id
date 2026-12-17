@@ -1,10 +1,11 @@
-import { Clock, MapPin, Phone, Search, ShieldCheck, X } from 'lucide-react';
+import { Clock, MapPin, Package, Phone, Search, ShieldCheck, Store, Truck, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   filterPublicLocations,
   formatPartnerTierLabel,
   type AppRoute,
   type PartnershipTierCode,
+  type PublicHubLocationRecord,
   type PublicPartnerLocation,
 } from '../shared/ecosystem';
 import { PartnerMapViewport } from '../components/PartnerMapViewport';
@@ -15,6 +16,7 @@ import { useLocalizedCopy } from '../utils/languageContext';
 
 interface LocationsPageProps {
   locations: PublicPartnerLocation[];
+  publicHubs?: PublicHubLocationRecord[];
   loading: boolean;
   error: string | null;
   dbConfigured: boolean;
@@ -24,6 +26,7 @@ interface LocationsPageProps {
 
 export function LocationsPage({
   locations,
+  publicHubs = [],
   loading,
   error,
   dbConfigured,
@@ -35,9 +38,14 @@ export function LocationsPage({
   const [tierFilter, setTierFilter] = useState<PartnershipTierCode | 'all'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  const hubMetaById = useMemo(
+    () => new Map(publicHubs.map((h) => [h.id, h])),
+    [publicHubs]
+  );
+
   const tierFilters: { value: PartnershipTierCode | 'all'; label: string }[] = [
     { value: 'all', label: bi('Semua', 'All') },
-    { value: 'dgoinks_hub', label: 'DGOINKS Hub' },
+    { value: 'dgoinks_hub', label: 'DGOINKS HUB' },
     { value: 'reseller', label: 'Affiliate Reseller' },
     { value: 'supplier', label: 'Supplier' },
   ];
@@ -48,39 +56,44 @@ export function LocationsPage({
   );
 
   return (
-    <div className="bg-[#FAFFF4] min-h-[75vh] py-10 sm:py-14">
+    <div className="bg-[#F8FAF8] min-h-[75vh] py-10 sm:py-14">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p className="text-sm font-semibold text-[#28643B]">
-              {bi('Direktori Hub & Mitra', 'Hub & Partner Directory')}
+            <p className="text-sm font-semibold text-[#174B3D]">
+              {bi('Jaringan Resmi DGOINKS HUB', 'Official DGOINKS HUB Network')}
             </p>
-            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#17211B]">
-              {bi('Pencari Lokasi Mitra', 'Partner Locator')}
+            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#171A18]">
+              {bi('Direktori DGOINKS HUB & Lokasi Mitra', 'DGOINKS HUB & Partner Directory')}
             </h1>
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5A695E]">
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#68716B]">
               {bi(
-                'Temukan DGOINKS Hub dan titik mitra terverifikasi yang disetujui tampil di direktori publik.',
-                'Find verified DGOINKS Hubs and publicly approved partner points.'
+                'Temukan DGOINKS HUB terdekat yang terverifikasi untuk layanan ambil di tempat (Self-Pickup), pengiriman lokal, dan ketersediaan stok resmi.',
+                'Find verified local DGOINKS HUB locations supporting Self-Pickup, local delivery, and live stock availability.'
               )}
             </p>
           </div>
-          <StatusBadge
-            tone={filteredLocations.length > 0 ? 'success' : 'neutral'}
-            label={bi(
-              `${filteredLocations.length} Lokasi Publik Terverifikasi`,
-              `${filteredLocations.length} Approved Public Locations`
-            )}
-          />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <StatusBadge
+              tone={filteredLocations.length > 0 ? 'success' : 'neutral'}
+              label={bi(
+                `${filteredLocations.length} Lokasi Publik Terverifikasi`,
+                `${filteredLocations.length} Approved Public Locations`
+              )}
+            />
+            <Button variant="outline" size="sm" onClick={() => onNavigate('shipping-policy')}>
+              <span>{bi('Kebijakan Pengiriman', 'Shipping Policy')}</span>
+            </Button>
+          </div>
         </div>
 
         {/* Privacy Notice */}
-        <div className="mt-5 flex items-start gap-2.5 rounded-[14px] border border-[#B9DBA0] bg-[#DDF2C5] px-4 py-3 text-xs leading-relaxed text-[#28643B]">
+        <div className="mt-5 flex items-start gap-2.5 rounded-[14px] border border-[#8FD85B]/45 bg-[#EAF6E5] px-4 py-3 text-xs leading-relaxed text-[#174B3D]">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
             {bi(
-              'Perlindungan privasi aktif: hanya mitra yang diverifikasi oleh PT AINK JAYA SEJAHTERA dan disetujui untuk tampil di direktori publik yang ditampilkan. Data pribadi maupun internal tidak pernah diekspos.',
-              'Privacy protection active: only partners who are verified by PT AINK JAYA SEJAHTERA and approved for public directory listing are shown. Personal or internal records are never exposed.'
+              'Perlindungan privasi aktif: hanya DGOINKS HUB dan mitra terverifikasi oleh PT AINK JAYA SEJAHTERA yang menyetujui penayangan publik yang ditampilkan. Data pribadi pemilik akun tidak pernah diekspos.',
+              'Privacy protection active: only partners verified by PT AINK JAYA SEJAHTERA and approved for public directory listing are shown. Personal records are never exposed.'
             )}
           </span>
         </div>
@@ -88,13 +101,13 @@ export function LocationsPage({
         {/* Split-Pane Directory + Map */}
         <div className="mt-6 grid gap-6 lg:grid-cols-12">
           {/* Left Panel */}
-          <div className="flex flex-col rounded-[18px] border border-[#DCE8D0] bg-[#FFFFFF] p-4 sm:p-5 lg:col-span-5">
+          <div className="flex flex-col rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 lg:col-span-5">
             <div className="relative">
               <label htmlFor="location-search-input" className="sr-only">
                 {bi('Cari lokasi mitra berdasarkan kota, provinsi, atau nama', 'Search partner locations by city, province, or name')}
               </label>
               <Search
-                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8D82]"
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68716B]"
                 aria-hidden="true"
               />
               <input
@@ -102,15 +115,15 @@ export function LocationsPage({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={bi('Masukkan kota, provinsi, atau nama mitra...', 'Enter city, province, or partner name...')}
-                className="h-11 w-full rounded-[12px] border border-[#DCE8D0] bg-[#FAFFF4] pl-10 pr-9 text-sm text-[#17211B] placeholder:text-[#7F8D82] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#28643B]"
+                placeholder={bi('Cari kota, provinsi, atau nama HUB...', 'Search city, province, or HUB name...')}
+                className="h-11 w-full rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] pl-10 pr-9 text-sm text-[#171A18] placeholder:text-[#68716B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#174B3D]"
               />
               {searchQuery ? (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label={bi('Hapus pencarian lokasi', 'Clear location search')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#5A695E] hover:text-[#17211B] cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#68716B] hover:text-[#171A18] cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -118,13 +131,13 @@ export function LocationsPage({
             </div>
 
             <div className="mt-4">
-              <p className="text-xs font-medium text-[#5A695E]">
-                {bi('Pilih kategori mitra', 'Select partner category')}
+              <p className="text-xs font-medium text-[#68716B]">
+                {bi('Filter jenis lokasi', 'Filter location type')}
               </p>
               <div
                 role="group"
                 aria-label={bi('Pilihan kategori mitra', 'Partner category preference')}
-                className="mt-2 grid grid-cols-2 gap-1 rounded-[12px] bg-[#F1F3F2] p-1 sm:flex sm:flex-wrap sm:items-center"
+                className="mt-2 grid grid-cols-2 gap-1 rounded-[12px] bg-[#F8FAF8] border border-[#E7EBE8] p-1 sm:flex sm:flex-wrap sm:items-center"
               >
                 {tierFilters.map((tab) => (
                   <button
@@ -133,8 +146,8 @@ export function LocationsPage({
                     onClick={() => setTierFilter(tab.value)}
                     className={`min-h-[36px] rounded-[8px] px-2.5 py-1 text-center text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer sm:flex-1 ${
                       tierFilter === tab.value
-                        ? 'bg-[#FFFFFF] text-[#28643B] shadow-xs'
-                        : 'text-[#5A695E] hover:text-[#17211B]'
+                        ? 'bg-[#FFFFFF] text-[#174B3D] shadow-xs border border-[#E7EBE8]'
+                        : 'text-[#68716B] hover:text-[#171A18]'
                     }`}
                   >
                     {tab.label}
@@ -144,41 +157,64 @@ export function LocationsPage({
             </div>
 
             {/* Scrollable Partner List */}
-            <div className="mt-4 flex-1 max-h-[420px] overflow-y-auto pr-1">
+            <div className="mt-4 flex-1 max-h-[440px] overflow-y-auto pr-1">
               {loading ? (
                 <LoadingState rows={2} />
               ) : error ? (
                 <ErrorState message={error} onRetry={onRetry} />
               ) : filteredLocations.length > 0 ? (
-                <div className="divide-y divide-[#DCE8D0]">
+                <div className="divide-y divide-[#E7EBE8]">
                   {filteredLocations.map((loc) => {
                     const isSelected = selectedId === loc.id;
+                    const hubMeta = hubMetaById.get(loc.id);
                     return (
                       <button
                         key={loc.id}
                         type="button"
                         onClick={() => setSelectedId(loc.id)}
-                        className={`w-full py-3.5 px-3 text-left transition-colors rounded-[12px] cursor-pointer ${
-                          isSelected ? 'bg-[#DDF2C5]' : 'hover:bg-[#FAFFF4]'
+                        className={`w-full py-3.5 px-3 text-left transition-colors rounded-[14px] cursor-pointer ${
+                          isSelected ? 'bg-[#EAF6E5]' : 'hover:bg-[#F8FAF8]'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="font-display text-sm font-bold text-[#17211B]">
+                          <span className="font-display text-sm font-bold text-[#171A18]">
                             {loc.businessName}
                           </span>
-                          <span className="text-xs font-medium text-[#28643B] whitespace-nowrap">
+                          <span className="text-xs font-semibold text-[#174B3D] whitespace-nowrap">
                             {formatPartnerTierLabel(loc.partnerTier, language)}
                           </span>
                         </div>
-                        <p className="mt-1 flex items-center gap-1.5 text-xs text-[#5A695E]">
-                          <MapPin className="h-3.5 w-3.5 shrink-0 text-[#28643B]" aria-hidden="true" />
+                        <p className="mt-1 flex items-center gap-1.5 text-xs text-[#68716B]">
+                          <MapPin className="h-3.5 w-3.5 shrink-0 text-[#174B3D]" aria-hidden="true" />
                           <span>
                             {loc.publicAddress ? `${loc.publicAddress} · ` : ''}
                             {loc.cityProvince}
                           </span>
                         </p>
+                        {hubMeta ? (
+                          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                            {hubMeta.supportsPickup ? (
+                              <span className="inline-flex items-center gap-1 rounded-[8px] border border-[#8FD85B]/45 bg-[#FFFFFF] px-2 py-0.5 font-medium text-[#174B3D]">
+                                <Store className="h-3 w-3" aria-hidden="true" />
+                                {bi('Pickup', 'Pickup')}
+                              </span>
+                            ) : null}
+                            {hubMeta.supportsLocalDelivery ? (
+                              <span className="inline-flex items-center gap-1 rounded-[8px] border border-[#E7EBE8] bg-[#FFFFFF] px-2 py-0.5 font-medium text-[#171A18]">
+                                <Truck className="h-3 w-3 text-[#174B3D]" aria-hidden="true" />
+                                {bi('Antar Lokal', 'Local Delivery')}
+                              </span>
+                            ) : null}
+                            {hubMeta.availableSkuCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 rounded-[8px] bg-[#EAF6E5] px-2 py-0.5 font-semibold text-[#174B3D] tabular-nums">
+                                <Package className="h-3 w-3" aria-hidden="true" />
+                                {hubMeta.availableSkuCount} SKU
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                         {loc.publicContact || loc.operatingHours ? (
-                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#5A695E]">
+                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#68716B]">
                             {loc.publicContact ? (
                               <span className="inline-flex items-center gap-1">
                                 <Phone className="h-3 w-3" aria-hidden="true" />
@@ -221,8 +257,8 @@ export function LocationsPage({
                 <EmptyState
                   title={bi('Belum Ada Lokasi Publik Disetujui', 'No Approved Public Locations Yet')}
                   description={bi(
-                    'Lokasi DGOINKS Hub dan mitra resmi akan muncul di sini setelah disetujui tampil di direktori. Berminat membuka Hub di kota Anda?',
-                    'Verified DGOINKS Hub and public partner locations will appear here once approved in Turso. Interested in opening a Hub in your city?'
+                    'Lokasi DGOINKS HUB dan mitra resmi akan muncul di sini setelah disetujui tampil di direktori. Berminat membuka Hub di kota Anda?',
+                    'Verified DGOINKS HUB and public partner locations will appear here once approved. Interested in opening a Hub in your city?'
                   )}
                   action={
                     <Button variant="primary" size="sm" onClick={() => onNavigate('register')}>

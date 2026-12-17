@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  Award,
   BarChart3,
   Bell,
   Building2,
@@ -21,6 +22,7 @@ import {
   Menu,
   MessageSquare,
   Package,
+  PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Percent,
@@ -59,6 +61,7 @@ import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminResellerPackagesView } from '../components/admin/AdminResellerPackagesView';
 import { AdminRolesMatrixView } from '../components/admin/AdminRolesMatrixView';
 import { AdminUsersCustomersView } from '../components/admin/AdminUsersCustomersView';
+import { AdminWebsiteContentView } from '../components/admin/AdminWebsiteContentView';
 import { BrandMark, DGOINKS_LOGO_SRC } from '../components/BrandMark';
 import { DatabaseStatusIndicator } from '../components/DatabaseStatusIndicator';
 import { CatalogOperationsPanel } from '../components/portal/CatalogOperationsPanel';
@@ -122,14 +125,21 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   resellers: ClipboardCheck,
   reseller_packages: Package,
   hub_package_settings: Store,
+  pricing_overview: LayoutDashboard,
   pricing_master: Package,
+  pricing_wizard: PackagePlus,
   pricing_sources: Layers,
+  pricing_brands: Award,
   pricing_suppliers: Building2,
   pricing_categories: FolderTree,
   pricing_hpp: Layers,
   pricing_calculator: Calculator,
   pricing_hub: Store,
   pricing_retail: Tag,
+  pricing_central_stock: Warehouse,
+  pricing_hub_stock: Store,
+  pricing_stock_ledger: ArrowLeftRight,
+  pricing_stock_opname: ClipboardCheck,
   pricing_promos: Percent,
   pricing_bundles: Package,
   pricing_feasibility: ShieldCheck,
@@ -158,6 +168,7 @@ const SECTION_ICONS: Record<string, typeof LayoutDashboard> = {
   activity_logs: FileClock,
   notifications: Bell,
   communications: MessageSquare,
+  website_content: Globe,
   settings: Settings,
 };
 
@@ -1012,6 +1023,13 @@ export function EnterpriseAdminPage({
 
           {currentId === 'communications' ? (
             <AdminCommunicationCenterView canManage={canDo('communications', 'manage')} />
+          ) : null}
+
+          {currentId === 'website_content' ? (
+            <AdminWebsiteContentView
+              canUpdate={canDo('website_content', 'update')}
+              onPublicDataChanged={onPublicDataChanged}
+            />
           ) : null}
 
           {currentId === 'audit_logs' ||

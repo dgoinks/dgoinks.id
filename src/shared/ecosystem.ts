@@ -1,12 +1,18 @@
 export type AppRoute =
   | 'home'
   | 'about'
+  | 'commitment'
   | 'products'
+  | 'categories'
   | 'ingredients'
   | 'locations'
   | 'partnership'
   | 'contact'
   | 'faq'
+  | 'privacy'
+  | 'terms'
+  | 'shipping-policy'
+  | 'return-policy'
   | 'login'
   | 'register'
   | 'forgot-password'
@@ -44,7 +50,102 @@ export type RoleCode =
   | 'admin'
   | 'super_admin';
 
-export type ProductSortOption = 'featured' | 'name_asc' | 'price_asc' | 'price_desc';
+export type ProductSortOption = 'featured' | 'newest' | 'name_asc' | 'price_asc' | 'price_desc';
+
+export interface HomepageBannerRecord {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  eyebrow: string | null;
+  ctaLabel: string | null;
+  ctaHref: string | null;
+  imageUrl: string | null;
+  placement: string;
+  sortOrder: number;
+  isActive: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  updatedAt?: string;
+}
+
+export interface PublicPageRecord {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string | null;
+  metaTitle: string | null;
+  metaDescription: string | null;
+  summary: string | null;
+  contentBody: string;
+  heroImageUrl: string | null;
+  isPublished: boolean;
+  updatedAt?: string;
+}
+
+export interface WebsiteSectionContent {
+  sectionKey: string;
+  title: string | null;
+  subtitle: string | null;
+  body: Record<string, unknown>;
+  isPublished: boolean;
+  updatedAt?: string;
+}
+
+export interface PublicHubLocationRecord {
+  id: string;
+  partnerCode: string;
+  partnerTier: 'dgoinks_hub';
+  businessName: string;
+  cityProvince: string;
+  publicAddress: string | null;
+  publicContact: string | null;
+  operatingHours: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  supportsPickup: boolean;
+  supportsLocalDelivery: boolean;
+  warehouseName: string | null;
+  availableSkuCount: number;
+}
+
+export interface ServerCartItemRecord {
+  id: string;
+  productId: string;
+  variantId: string | null;
+  variantKey: string;
+  slug: string;
+  sku: string | null;
+  name: string;
+  imageUrl: string | null;
+  unitLabel: string | null;
+  quantity: number;
+  unitPriceAmount: number;
+  lineTotalAmount: number;
+  priceTier: string;
+  currency: string;
+  availableStock: number | null;
+  inStock: boolean;
+  stockAdjusted: boolean;
+  note: string | null;
+}
+
+export interface ServerCartSummary {
+  cartId: string | null;
+  currency: string;
+  items: ServerCartItemRecord[];
+  itemCount: number;
+  subtotalAmount: number;
+  hasStockWarnings: boolean;
+  warnings: string[];
+  affiliateCode: string | null;
+}
+
+export interface PublicSeoConfig {
+  googleSiteVerification: string | null;
+  ga4MeasurementId: string | null;
+  defaultMetaTitle: string | null;
+  defaultMetaDescription: string | null;
+}
 
 export interface RoleArchitectureItem {
   code: RoleCode;
@@ -783,13 +884,29 @@ export function validateContactInquiry(
   };
 }
 
+export interface CatalogFilterOptions {
+  minPrice?: number | null;
+  maxPrice?: number | null;
+  featuredOnly?: boolean;
+  inStockOnly?: boolean;
+}
+
 export function filterCatalogProducts(
   products: ProductRecord[],
   query: string,
-  categorySlug: string
+  categorySlug: string,
+  options?: CatalogFilterOptions
 ): ProductRecord[] {
   const normalizedQuery = query.trim().toLowerCase();
   const normalizedCategory = categorySlug.trim().toLowerCase();
+  const minPrice =
+    options?.minPrice != null && Number.isFinite(options.minPrice) && options.minPrice > 0
+      ? options.minPrice
+      : null;
+  const maxPrice =
+    options?.maxPrice != null && Number.isFinite(options.maxPrice) && options.maxPrice > 0
+      ? options.maxPrice
+      : null;
 
   return products.filter((product) => {
     const matchesCategory =
@@ -798,6 +915,19 @@ export function filterCatalogProducts(
       (product.categorySlug ?? '').toLowerCase() === normalizedCategory;
 
     if (!matchesCategory) return false;
+
+    if (options?.featuredOnly && !product.isFeatured) return false;
+    if (options?.inStockOnly && product.availableStock != null && product.availableStock <= 0) {
+      return false;
+    }
+
+    if (minPrice != null) {
+      if (product.priceAmount == null || product.priceAmount < minPrice) return false;
+    }
+    if (maxPrice != null) {
+      if (product.priceAmount == null || product.priceAmount > maxPrice) return false;
+    }
+
     if (!normalizedQuery) return true;
 
     const searchable = [
@@ -807,6 +937,7 @@ export function filterCatalogProducts(
       product.naturalIngredients ?? '',
       product.categoryName ?? '',
       product.sku ?? '',
+      product.weightVolumeLabel ?? '',
     ]
       .join(' ')
       .toLowerCase();
@@ -815,12 +946,38 @@ export function filterCatalogProducts(
   });
 }
 
+export function paginateItems<T>(
+  items: T[],
+  pageInput: number,
+  limitInput: number
+): { items: T[]; total: number; page: number; limit: number; totalPages: number } {
+  const total = items.length;
+  const limit = Math.max(1, Math.min(100, Math.floor(limitInput || 12)));
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.max(1, Math.min(totalPages, Math.floor(pageInput || 1)));
+  const start = (page - 1) * limit;
+  return {
+    items: items.slice(start, start + limit),
+    total,
+    page,
+    limit,
+    totalPages,
+  };
+}
+
 export function sortCatalogProducts(
   products: ProductRecord[],
   sortBy: ProductSortOption
 ): ProductRecord[] {
   const copy = [...products];
   switch (sortBy) {
+    case 'newest':
+      return copy.sort((a, b) => {
+        const aTime = a.createdAt ? Date.parse(a.createdAt) : 0;
+        const bTime = b.createdAt ? Date.parse(b.createdAt) : 0;
+        if (bTime !== aTime) return bTime - aTime;
+        return a.name.localeCompare(b.name);
+      });
     case 'name_asc':
       return copy.sort((a, b) => a.name.localeCompare(b.name));
     case 'price_asc':

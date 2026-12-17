@@ -2987,6 +2987,8 @@ export function registerStage2Routes(app: Express) {
     const name = String(req.body?.name ?? '').trim();
     const slug = normalizeSlug(String(req.body?.slug ?? name));
     const description = String(req.body?.description ?? '').trim() || null;
+    const rawImageUrl = String(req.body?.imageUrl ?? '').trim() || null;
+    const imageUrl = rawImageUrl && /^(https?:\/\/|\/)/i.test(rawImageUrl) ? rawImageUrl : null;
     const sortOrder = Number(req.body?.sortOrder ?? 0) || 0;
 
     if (name.length < 2 || !slug) {
@@ -3000,6 +3002,7 @@ export function registerStage2Routes(app: Express) {
         slug,
         name,
         description,
+        imageUrl,
         sortOrder,
         isActive: true,
       });

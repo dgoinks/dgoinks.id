@@ -1,9 +1,10 @@
-import { Building, CheckCircle2, HelpCircle, Mail, MessageCircle, Share2 } from 'lucide-react';
+import { Building, CheckCircle2, Clock, HelpCircle, Mail, MapPin, MessageCircle } from 'lucide-react';
 import { useState } from 'react';
 import {
   validateContactInquiry,
   type AppRoute,
   type ContactInquiryInput,
+  type WebsiteSectionContent,
 } from '../shared/ecosystem';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -15,6 +16,7 @@ interface ContactPageProps {
   dbConfigured: boolean;
   dbConnected: boolean;
   dbMessage?: string;
+  contactInfo?: WebsiteSectionContent | null;
   onNavigate: (route: AppRoute) => void;
 }
 
@@ -22,6 +24,7 @@ export function ContactPage({
   dbConfigured: _dbConfigured,
   dbConnected: _dbConnected,
   dbMessage: _dbMessage,
+  contactInfo,
   onNavigate,
 }: ContactPageProps) {
   const { bi } = useLocalizedCopy();
@@ -37,6 +40,21 @@ export function ContactPage({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
+
+  const body = (contactInfo?.body ?? {}) as Record<string, unknown>;
+  const supportEmail = typeof body.supportEmail === 'string' ? body.supportEmail.trim() : '';
+  const supportWhatsapp =
+    typeof body.supportWhatsapp === 'string' ? body.supportWhatsapp.trim() : '';
+  const operationalHours =
+    typeof body.operationalHours === 'string' ? body.operationalHours.trim() : '';
+  const headOfficeAddress =
+    typeof body.headOfficeAddress === 'string' ? body.headOfficeAddress.trim() : '';
+
+  const waDigits = supportWhatsapp.replace(/[^0-9]/g, '');
+  const normalizedWaHref =
+    waDigits.length >= 8
+      ? `https://wa.me/${waDigits.startsWith('0') ? `62${waDigits.slice(1)}` : waDigits}`
+      : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,53 +115,66 @@ export function ContactPage({
   };
 
   return (
-    <div className="bg-[#FAFFF4] min-h-[75vh] py-10 sm:py-14">
+    <div className="bg-[#F8FAF8] min-h-[75vh] py-10 sm:py-14">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div className="max-w-2xl">
-            <p className="text-sm font-semibold text-[#28643B]">
+            <p className="text-sm font-semibold text-[#174B3D]">
               {bi('Layanan Pelanggan & Kontak Perusahaan', 'Customer Service & Corporate Contact')}
             </p>
-            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#17211B] sm:text-4xl">
-              {bi('Hubungi PT AINK JAYA SEJAHTERA', 'Connect with PT AINK JAYA SEJAHTERA')}
+            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#171A18] sm:text-4xl">
+              {contactInfo?.title || bi('Hubungi PT AINK JAYA SEJAHTERA', 'Connect with PT AINK JAYA SEJAHTERA')}
             </h1>
-            <p className="mt-3 text-base leading-relaxed text-[#5A695E]">
-              {bi(
-                'Hubungi kami untuk pertanyaan dokumentasi produk, koordinasi Hub/mitra, atau dukungan pelanggan umum terkait ekosistem DGOINKS.',
-                'Reach out for product documentation inquiries, hub/partner coordination, or general customer support regarding the DGOINKS ecosystem.'
-              )}
+            <p className="mt-3 text-base leading-relaxed text-[#68716B]">
+              {contactInfo?.subtitle ||
+                bi(
+                  'Hubungi kami untuk informasi produk DGOINKS, bantuan pesanan, pengiriman melalui DGOINKS HUB, atau koordinasi kemitraan resmi.',
+                  'Reach out for DGOINKS product information, order support, DGOINKS HUB fulfillment, or official partnership inquiries.'
+                )}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => onNavigate('faq')}>
             <HelpCircle className="h-4 w-4" aria-hidden="true" />
-            <span>{bi('Lihat FAQ', 'Browse FAQ')}</span>
+            <span>{bi('Lihat Bantuan & FAQ', 'Browse Help & FAQ')}</span>
           </Button>
         </div>
 
         <div className="mt-8 grid gap-6 lg:grid-cols-12">
-          {/* Company Information & Channel Placeholders */}
+          {/* Company Information & Admin-Configurable Contact Channels */}
           <div className="lg:col-span-5 space-y-5">
             <Card padding="md">
               <div className="flex items-start gap-3.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#DDF2C5] text-[#28643B]">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#EAF6E5] text-[#174B3D]">
                   <Building className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <div>
-                  <h2 className="font-display text-base font-bold text-[#17211B]">
+                <div className="space-y-1.5">
+                  <h2 className="font-display text-base font-bold text-[#171A18]">
                     {bi('Informasi Perusahaan', 'Company Information')}
                   </h2>
-                  <p className="mt-1 text-sm font-medium text-[#28643B]">
-                    PT AINK JAYA SEJAHTERA
+                  <p className="text-sm font-semibold text-[#174B3D]">PT AINK JAYA SEJAHTERA</p>
+                  <p className="text-xs text-[#68716B]">
+                    {bi('Merek Resmi: DGOINKS — Natural Goodness', 'Official Brand: DGOINKS — Natural Goodness')}
                   </p>
-                  <p className="mt-1 text-xs leading-relaxed text-[#5A695E]">
-                    {bi('Ekosistem Merek: DGOINKS — Kebaikan Alami', 'Brand Ecosystem: DGOINKS — Natural Goodness')}
-                  </p>
-                  <p className="mt-2 text-xs leading-relaxed text-[#7F8D82]">
-                    {bi(
-                      'Alamat kantor resmi dan jam layanan pelanggan ditampilkan di sini sesuai pengaturan kontak perusahaan.',
-                      'Official street address and support desk hours will be published here once corporate contact settings are finalized.'
-                    )}
-                  </p>
+                  {headOfficeAddress ? (
+                    <p className="flex items-start gap-1.5 pt-1 text-xs leading-relaxed text-[#171A18]">
+                      <MapPin className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#174B3D]" aria-hidden="true" />
+                      <span>{headOfficeAddress}</span>
+                    </p>
+                  ) : null}
+                  {operationalHours ? (
+                    <p className="flex items-center gap-1.5 text-xs text-[#68716B]">
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-[#174B3D]" aria-hidden="true" />
+                      <span>{operationalHours}</span>
+                    </p>
+                  ) : null}
+                  {supportEmail ? (
+                    <p className="flex items-center gap-1.5 text-xs text-[#174B3D]">
+                      <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <a href={`mailto:${supportEmail}`} className="underline">
+                        {supportEmail}
+                      </a>
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </Card>
@@ -151,66 +182,53 @@ export function ContactPage({
             <Card padding="md">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3.5">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#DDF2C5] text-[#28643B]">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#EAF6E5] text-[#174B3D]">
                     <MessageCircle className="h-5 w-5" aria-hidden="true" />
                   </div>
                   <div>
-                    <h2 className="font-display text-base font-bold text-[#17211B]">
+                    <h2 className="font-display text-base font-bold text-[#171A18]">
                       {bi('Layanan WhatsApp Pelanggan', 'WhatsApp Customer Support')}
                     </h2>
-                    <p className="mt-1 text-xs leading-relaxed text-[#5A695E]">
-                      {bi(
-                        'Tautan resmi meja bantuan WhatsApp sedang disiapkan oleh tim admin.',
-                        'Official WhatsApp desk link placeholder. Direct number not yet published.'
-                      )}
+                    <p className="mt-1 text-xs leading-relaxed text-[#68716B]">
+                      {normalizedWaHref
+                        ? bi(
+                            `Nomor resmi terhubung: ${supportWhatsapp}`,
+                            `Official support desk number: ${supportWhatsapp}`
+                          )
+                        : bi(
+                            'Nomor WhatsApp resmi belum dipublikasikan oleh Admin Perusahaan.',
+                            'Official WhatsApp support number has not been published by Company Admin yet.'
+                          )}
                     </p>
                   </div>
                 </div>
-                <StatusBadge tone="neutral" label={bi('Segera Hadir', 'Coming Soon')} />
+                <StatusBadge
+                  tone={normalizedWaHref ? 'success' : 'neutral'}
+                  label={normalizedWaHref ? bi('Aktif', 'Active') : bi('Menunggu Admin', 'Pending Admin')}
+                />
               </div>
               <div className="mt-4">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled
-                  aria-label={bi('Kontak WhatsApp segera hadir', 'WhatsApp contact coming soon')}
-                >
-                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                  <span>{bi('Tautan WhatsApp Disiapkan', 'WhatsApp Link Pending')}</span>
-                </Button>
-              </div>
-            </Card>
-
-            <Card padding="md">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3.5">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#ECF9FE] text-[#0E5A75]">
-                    <Share2 className="h-5 w-5" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <h2 className="font-display text-base font-bold text-[#17211B]">
-                      {bi('Kanal Media Sosial Resmi', 'Official Social Channels')}
-                    </h2>
-                    <p className="mt-1 text-xs leading-relaxed text-[#5A695E]">
-                      {bi(
-                        'Akun resmi Instagram, LinkedIn, dan YouTube menunggu publikasi tautan terverifikasi.',
-                        'Verified Instagram, LinkedIn, and YouTube placeholders awaiting official URLs.'
-                      )}
-                    </p>
-                  </div>
-                </div>
-                <StatusBadge tone="neutral" label={bi('Persiapan', 'Pending')} />
-              </div>
-              <div className="mt-4 flex flex-wrap gap-2 text-xs text-[#5A695E]">
-                <span className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-1.5">
-                  Instagram ({bi('Disiapkan', 'Pending')})
-                </span>
-                <span className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-1.5">
-                  LinkedIn ({bi('Disiapkan', 'Pending')})
-                </span>
-                <span className="rounded-[8px] border border-[#DCE8D0] bg-[#FAFFF4] px-3 py-1.5">
-                  YouTube ({bi('Disiapkan', 'Pending')})
-                </span>
+                {normalizedWaHref ? (
+                  <a
+                    href={normalizedWaHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-[12px] bg-[#8FD85B] px-4 py-2 text-sm font-semibold text-[#171A18] hover:bg-[#82CC4E] transition-colors"
+                  >
+                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{bi('Hubungi via WhatsApp', 'Chat via WhatsApp')}</span>
+                  </a>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled
+                    aria-label={bi('Nomor WhatsApp resmi menunggu pengaturan admin', 'Official WhatsApp awaits admin configuration')}
+                  >
+                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{bi('Gunakan Formulir Pesan di Samping', 'Use Inquiry Form')}</span>
+                  </Button>
+                )}
               </div>
             </Card>
           </div>
@@ -218,18 +236,18 @@ export function ContactPage({
           {/* Contact Form */}
           <div className="lg:col-span-7">
             <Card padding="lg">
-              <div className="flex items-center gap-3 border-b border-[#DCE8D0] pb-4">
-                <div className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-[#DDF2C5] text-[#28643B]">
+              <div className="flex items-center gap-3 border-b border-[#E7EBE8] pb-4">
+                <div className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-[#EAF6E5] text-[#174B3D]">
                   <Mail className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div>
-                  <h2 className="font-display text-xl font-bold text-[#17211B]">
+                  <h2 className="font-display text-xl font-bold text-[#171A18]">
                     {bi('Kirim Pesan atau Pertanyaan', 'Send an Inquiry')}
                   </h2>
-                  <p className="text-xs text-[#5A695E]">
+                  <p className="text-xs text-[#68716B]">
                     {bi(
-                      'Pesan divalidasi dan disimpan aman oleh layanan resmi PT AINK JAYA SEJAHTERA untuk ditindaklanjuti.',
-                      'Messages are validated and recorded securely by PT AINK JAYA SEJAHTERA for follow-up.'
+                      'Pesan divalidasi dan disimpan aman di sistem resmi PT AINK JAYA SEJAHTERA.',
+                      'Messages are validated and recorded securely by PT AINK JAYA SEJAHTERA.'
                     )}
                   </p>
                 </div>
@@ -267,7 +285,7 @@ export function ContactPage({
                   <TextField
                     id="contact-subject"
                     label={bi('Subjek Pesan', 'Subject')}
-                    placeholder={bi('Contoh: Permintaan informasi pasokan produk', 'e.g. Product supply inquiry')}
+                    placeholder={bi('Contoh: Pertanyaan pesanan atau produk', 'e.g. Order or product inquiry')}
                     value={form.subject}
                     onChange={(e) => setForm({ ...form, subject: e.target.value })}
                     error={errors.subject}
@@ -289,7 +307,7 @@ export function ContactPage({
                     role="status"
                     className={`rounded-[12px] border px-4 py-3 text-sm ${
                       feedback.type === 'success'
-                        ? 'border-[#B9DBA0] bg-[#DDF2C5] text-[#28643B]'
+                        ? 'border-[#8FD85B]/60 bg-[#EAF6E5] text-[#174B3D]'
                         : 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
                     }`}
                   >

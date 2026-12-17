@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { ROLE_ARCHITECTURE } from '../shared/ecosystem';
 import { EMAIL_TEMPLATE_SPECS, WHATSAPP_TEMPLATE_SPECS } from '../shared/communications';
 import { BASELINE_ROLE_GRANTS, DEFAULT_SYSTEM_SETTINGS } from '../shared/enterpriseAdmin';
+import {
+  DEFAULT_HOMEPAGE_CMS_SECTIONS,
+  DEFAULT_PUBLIC_PAGES,
+  PUBLIC_PAGE_SLUGS,
+} from '../shared/publicWebsite';
 import { formatMemberId, generateMemberVerificationToken, parseMemberIdSequence } from '../server/auth';
 import {
   getTursoClient,
@@ -164,7 +169,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt2_account_verifications_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt4_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -225,7 +230,14 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('pricing_change_proposals') &&
         quickSet.has('pricing_change_logs') &&
         quickSet.has('web_push_subscriptions') &&
-        quickSet.has('account_verifications')
+        quickSet.has('account_verifications') &&
+        quickSet.has('homepage_banners') &&
+        quickSet.has('public_pages') &&
+        quickSet.has('carts') &&
+        quickSet.has('cart_items') &&
+        quickSet.has('product_brands') &&
+        quickSet.has('stock_opnames') &&
+        quickSet.has('stock_opname_items')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -259,6 +271,7 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `roles`/i.test(s)) return 1;
         if (/^CREATE TABLE IF NOT EXISTS `users`/i.test(s)) return 2;
         if (/^CREATE TABLE IF NOT EXISTS `product_categories`/i.test(s)) return 3;
+        if (/^CREATE TABLE IF NOT EXISTS `product_brands`/i.test(s)) return 3;
         if (/^CREATE TABLE IF NOT EXISTS `products`/i.test(s)) return 4;
         if (/^CREATE TABLE IF NOT EXISTS `product_variants`/i.test(s)) return 5;
         if (/^CREATE TABLE IF NOT EXISTS `suppliers`/i.test(s)) return 5;
@@ -317,6 +330,12 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_links`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_payout_requests`/i.test(s)) return 9;
         if (/^CREATE TABLE IF NOT EXISTS `affiliate_click_events`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `homepage_banners`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `public_pages`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `carts`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `cart_items`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `stock_opnames`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `stock_opname_items`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS\s+/i.test(s)) return 11;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13; // indexes after tables & alter statements
@@ -941,6 +960,37 @@ export async function bootstrapTursoDatabase(options?: {
           { name: 'barcode', sqlType: 'TEXT' },
           { name: 'sales_start_date', sqlType: 'TEXT' },
           { name: 'shelf_life_info', sqlType: 'TEXT' },
+          { name: 'brand_id', sqlType: 'TEXT' },
+          { name: 'brand_name', sqlType: 'TEXT' },
+          { name: 'product_kind', sqlType: "TEXT NOT NULL DEFAULT 'physical'" },
+          { name: 'affiliate_ineligible_reason', sqlType: 'TEXT' },
+          { name: 'consignment_partner_name', sqlType: 'TEXT' },
+          { name: 'consignment_commission_bps', sqlType: 'INTEGER' },
+          { name: 'consignment_settlement_days', sqlType: 'INTEGER' },
+          { name: 'consignment_terms_json', sqlType: 'TEXT' },
+        ],
+      },
+      {
+        table: 'inventory_balances',
+        columns: [
+          { name: 'quantity_damaged', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'quantity_expired', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+        ],
+      },
+      {
+        table: 'product_hpp_profiles',
+        columns: [
+          { name: 'hpp_detail_status', sqlType: "TEXT NOT NULL DEFAULT 'SUDAH_DIHITUNG'" },
+          { name: 'cost_allocation_method', sqlType: "TEXT NOT NULL DEFAULT 'equal_unit'" },
+          { name: 'consignment_share_bps', sqlType: 'INTEGER' },
+          { name: 'consignment_payout_amount', sqlType: 'INTEGER' },
+        ],
+      },
+      {
+        table: 'pricing_promotions',
+        columns: [
+          { name: 'company_share_pct', sqlType: 'INTEGER NOT NULL DEFAULT 100' },
+          { name: 'hub_share_pct', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
         ],
       },
       {
@@ -1255,6 +1305,130 @@ export async function bootstrapTursoDatabase(options?: {
     for (const idxSql of affIndexes) {
       await client.execute(idxSql);
     }
+
+    // Prompt 03: Seed editable public pages, homepage CMS sections, default banner (once), SEO keys, and RBAC
+    for (const slug of PUBLIC_PAGE_SLUGS) {
+      const tpl = DEFAULT_PUBLIC_PAGES[slug];
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO public_pages
+              (id, slug, title, subtitle, meta_title, meta_description, summary, content_body, is_published)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        args: [
+          `page_${slug}`,
+          slug,
+          tpl.titleId,
+          tpl.subtitleId,
+          tpl.metaTitle,
+          tpl.metaDescription,
+          tpl.summaryId,
+          tpl.contentBodyId,
+        ],
+      });
+    }
+
+    for (const [sectionKey, section] of Object.entries(DEFAULT_HOMEPAGE_CMS_SECTIONS)) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO site_contents (id, section_key, title, subtitle, body_json, is_published)
+              VALUES (?, ?, ?, ?, ?, 1)`,
+        args: [
+          `cms_${sectionKey}`,
+          sectionKey,
+          section.title,
+          section.subtitle,
+          JSON.stringify(section.body),
+        ],
+      });
+    }
+
+    const bannerSeedRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['website.default_banner_seeded'],
+    });
+    if (bannerSeedRow.rows.length === 0) {
+      const existingBannerCountRes = await client.execute(
+        `SELECT COUNT(*) as total FROM homepage_banners`
+      );
+      if (Number(existingBannerCountRes.rows[0]?.total ?? 0) === 0) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO homepage_banners
+                (id, title, subtitle, eyebrow, cta_label, cta_href, placement, sort_order, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, 'hero', 0, 1)`,
+          args: [
+            'banner_default_natural_goodness',
+            'Kebaikan Alami Terkurasi dari PT AINK JAYA SEJAHTERA',
+            'Temukan produk alami berstandar halal & thoyyib dengan harga resmi satu pintu dan layanan DGOINKS HUB terdekat.',
+            'DGOINKS — Natural Goodness',
+            'Belanja Sekarang',
+            '#products',
+          ],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'website', 'website.default_banner_seeded', 'true', 0)`,
+        args: ['set_website_default_banner_seeded'],
+      });
+    }
+
+    const seoDefaultSettings: Array<[string, string]> = [
+      ['seo.google_site_verification', ''],
+      ['seo.ga4_measurement_id', ''],
+      ['seo.default_meta_title', 'DGOINKS — Natural Goodness | Produk Alami PT AINK JAYA SEJAHTERA'],
+      [
+        'seo.default_meta_description',
+        'Website resmi dan katalog produk alami DGOINKS milik PT AINK JAYA SEJAHTERA.',
+      ],
+    ];
+    for (const [k, v] of seoDefaultSettings) {
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'website', ?, ?, 0)`,
+        args: [`set_${k.replace(/[^a-zA-Z0-9_]/g, '_')}`, k, JSON.stringify(v)],
+      });
+    }
+
+    const p3WebsiteRbacRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE setting_key = ? LIMIT 1`,
+      args: ['rbac.prompt3_website_seeded'],
+    });
+    if (p3WebsiteRbacRow.rows.length === 0) {
+      const p3Grants: Array<[string, string, string]> = [
+        ['role_admin', 'website_content', 'view'],
+        ['role_admin', 'website_content', 'create'],
+        ['role_admin', 'website_content', 'update'],
+        ['role_admin', 'website_content', 'delete'],
+        ['role_admin', 'website_content', 'manage'],
+        ['role_director', 'website_content', 'view'],
+        ['role_ceo', 'website_content', 'view'],
+        ['role_ceo', 'website_content', 'update'],
+      ];
+      for (const [roleId, mod, act] of p3Grants) {
+        await client.execute({
+          sql: `INSERT OR IGNORE INTO role_permissions (id, role_id, module_key, action_key, data_scope, org_scope_id)
+                VALUES (?, ?, ?, ?, 'all', NULL)`,
+          args: [crypto.randomUUID(), roleId, mod, act],
+        });
+      }
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO system_settings (id, setting_group, setting_key, value_json, is_sensitive)
+              VALUES (?, 'security', 'rbac.prompt3_website_seeded', 'true', 1)`,
+        args: ['set_rbac_prompt3_website_seeded'],
+      });
+    }
+
+    // Prompt 04: Seed default official brand DGOINKS idempotently without overwriting edits
+    await client.execute({
+      sql: `INSERT OR IGNORE INTO product_brands
+            (id, code, slug, name, description, is_own_brand, status)
+            VALUES (?, ?, ?, ?, ?, 1, 'active')`,
+      args: [
+        'brand_dgoinks',
+        'DGOINKS',
+        'dgoinks',
+        'DGOINKS',
+        'Merek resmi produk alami PT AINK JAYA SEJAHTERA — Natural Goodness.',
+      ],
+    });
 
     const tablesAfterRes = await client.execute(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC"

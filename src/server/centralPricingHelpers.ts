@@ -145,6 +145,8 @@ export async function applyApprovedProposalToCatalog(
       const hppProfileId = crypto.randomUUID();
       const sourceType = String(parsedNew.sourceType ?? 'SELF_PRODUCED');
       const hppCompletenessStatus = String(parsedNew.hppCompletenessStatus ?? 'VERIFIED');
+      const hppDetailStatus = String(parsedNew.hppDetailStatus ?? 'SUDAH_DIHITUNG');
+      const costAllocationMethod = String(parsedNew.costAllocationMethod ?? 'equal_unit');
       const nullableInt = (val: unknown): number | null => {
         if (val === null || val === undefined || val === '') return null;
         const n = Math.round(Number(val));
@@ -158,6 +160,10 @@ export async function applyApprovedProposalToCatalog(
         variantKey,
         sourceType,
         hppCompletenessStatus,
+        hppDetailStatus,
+        costAllocationMethod,
+        consignmentShareBps: nullableInt(parsedNew.consignmentShareBps),
+        consignmentPayoutAmount: nullableInt(parsedNew.consignmentPayoutAmount),
         supplierId: parsedNew.supplierId ? String(parsedNew.supplierId) : null,
         supplierOrUmkmName: parsedNew.supplierOrUmkmName ? String(parsedNew.supplierOrUmkmName) : null,
         purchaseUnitLabel: parsedNew.purchaseUnitLabel ? String(parsedNew.purchaseUnitLabel) : null,
@@ -218,6 +224,17 @@ export async function applyApprovedProposalToCatalog(
           prodUpdate.supplierOrUmkmName = parsedNew.supplierOrUmkmName
             ? String(parsedNew.supplierOrUmkmName)
             : null;
+        }
+        if (parsedNew.consignmentPartnerName !== undefined) {
+          prodUpdate.consignmentPartnerName = parsedNew.consignmentPartnerName
+            ? String(parsedNew.consignmentPartnerName)
+            : null;
+        }
+        if (parsedNew.consignmentCommissionBps !== undefined) {
+          prodUpdate.consignmentCommissionBps = nullableInt(parsedNew.consignmentCommissionBps);
+        }
+        if (parsedNew.consignmentSettlementDays !== undefined) {
+          prodUpdate.consignmentSettlementDays = nullableInt(parsedNew.consignmentSettlementDays);
         }
         await tx.update(products).set(prodUpdate).where(eq(products.id, prop.productId));
       }
@@ -383,6 +400,7 @@ export async function applyApprovedProposalToCatalog(
         const effectiveRetailForComm = retailRow?.amount ?? prod.priceAmount ?? null;
         let nextCommEligibilityStatus = prod.commissionEligibilityStatus ?? 'not_configured';
         let nextAffiliateEligible = Boolean(prod.affiliateEligible);
+        let nextIneligibleReason: string | null = prod.affiliateIneligibleReason ?? null;
         if (nextAffiliateEligible && hppAmount && effectiveRetailForComm) {
           const affRes = validateProductAffiliateEligibility({
             priceAmount: effectiveRetailForComm,
@@ -391,8 +409,22 @@ export async function applyApprovedProposalToCatalog(
             commissionRateBps: prod.commissionRateBps,
             defaultRateBps: policy.defaultAffiliateCommissionBps,
           });
-          nextAffiliateEligible = affRes.valid;
-          nextCommEligibilityStatus = affRes.eligibilityStatus;
+          if (!affRes.valid) {
+            nextAffiliateEligible = false;
+            nextCommEligibilityStatus = affRes.eligibilityStatus;
+            nextIneligibleReason = affRes.error ?? 'Margin bersih tidak mencukupi untuk komisi Affiliate 5%.';
+          } else if (elig.status === 'TIDAK_LAYAK') {
+            nextAffiliateEligible = false;
+            nextCommEligibilityStatus = 'ineligible';
+            nextIneligibleReason =
+              elig.checks.find((c) => !c.passed && c.severity === 'critical')?.detail ??
+              elig.summaryLabel ??
+              'Kontribusi bersih pusat (setelah harga Hub & HPP) tidak mencukupi untuk komisi Affiliate.';
+          } else {
+            nextAffiliateEligible = true;
+            nextCommEligibilityStatus = affRes.eligibilityStatus;
+            nextIneligibleReason = null;
+          }
         }
         await db
           .update(products)
@@ -400,6 +432,7 @@ export async function applyApprovedProposalToCatalog(
             pricingEligibilityStatus: elig.status,
             affiliateEligible: nextAffiliateEligible,
             commissionEligibilityStatus: nextCommEligibilityStatus,
+            affiliateIneligibleReason: nextIneligibleReason,
             updatedAt: nowIso,
           })
           .where(eq(products.id, prod.id));
@@ -490,7 +523,11 @@ export async function loadActivePricingContext(
     maxQuota: p.maxQuota,
     usedQuota: p.usedQuota,
     perUserLimit: p.perUserLimit,
-    burdenBearer: (p.burdenBearer === 'hub' ? 'hub' : 'company') as 'company' | 'hub',
+    burdenBearer: (
+      p.burdenBearer === 'hub' || p.burdenBearer === 'shared' ? p.burdenBearer : 'company'
+    ) as 'company' | 'hub' | 'shared',
+    companySharePct: p.companySharePct ?? (p.burdenBearer === 'hub' ? 0 : 100),
+    hubSharePct: p.hubSharePct ?? (p.burdenBearer === 'hub' ? 100 : 0),
     status: p.status,
     allowBelowMinMarginOverride: Boolean(p.allowBelowMinMarginOverride),
     overrideReason: p.overrideReason,

@@ -1,12 +1,25 @@
 import type {
   CentralPricingPolicy,
+  CostAllocationMethod,
   HppCompletenessStatus,
+  HppDetailStatus,
   PricingEligibilityResult,
   PricingEligibilityStatus,
   PricingSimulationResult,
   PricingSubmenuId,
   ProductSourceType,
 } from '../../../shared/centralPricing';
+
+export interface PricingBrandRow {
+  id: string;
+  code: string;
+  name: string;
+  slug: string;
+  isOwnBrand: boolean;
+  description: string | null;
+  status: string;
+  createdAt?: string;
+}
 
 export interface PricingSupplierRow {
   id: string;
@@ -42,6 +55,10 @@ export interface PricingHppProfileRow {
   variantKey: string;
   sourceType: ProductSourceType;
   hppCompletenessStatus: HppCompletenessStatus;
+  hppDetailStatus?: HppDetailStatus;
+  costAllocationMethod?: CostAllocationMethod;
+  consignmentShareBps?: number | null;
+  consignmentPayoutAmount?: number | null;
   supplierId: string | null;
   supplierOrUmkmName: string | null;
   purchaseUnitLabel: string | null;
@@ -98,10 +115,17 @@ export interface PricingProductRow {
   id: string;
   categoryId: string | null;
   categoryName: string | null;
+  brandId?: string | null;
+  brandName?: string | null;
+  productKind?: string;
   sourceType: ProductSourceType;
   supplierId: string | null;
   supplierOrUmkmName: string | null;
+  consignmentPartnerName?: string | null;
+  consignmentCommissionBps?: number | null;
+  consignmentSettlementDays?: number | null;
   hppCompletenessStatus: HppCompletenessStatus;
+  hppDetailStatus?: HppDetailStatus;
   pricingEligibilityStatus: PricingEligibilityStatus;
   unknownCostFields: string[];
   slug: string;
@@ -136,6 +160,7 @@ export interface PricingProductRow {
   affiliateEligible: boolean;
   commissionRateBps: number | null;
   commissionEligibilityStatus: string;
+  affiliateIneligibleReason?: string | null;
   hppStatus: 'SET' | 'BELUM DIISI';
   hppUnitAmount: number | null;
   activeHppProfile: PricingHppProfileRow | null;
@@ -147,12 +172,17 @@ export interface PricingProductRow {
   availableStock?: number;
   reservedStock?: number;
   incomingStock?: number;
+  damagedStock?: number;
+  expiredStock?: number;
   stockByWarehouse?: Array<{
     warehouseId: string;
     warehouseName: string;
     warehouseType: string;
     quantityAvailable: number;
     quantityReserved: number;
+    quantityIncoming?: number;
+    quantityDamaged?: number;
+    quantityExpired?: number;
     reorderThreshold: number;
   }>;
   schedules: PricingScheduleRow[];
@@ -178,7 +208,9 @@ export interface PricingPromotionRow {
   maxQuota: number | null;
   usedQuota: number;
   perUserLimit: number | null;
-  burdenBearer: 'company' | 'hub';
+  burdenBearer: 'company' | 'hub' | 'shared';
+  companySharePct?: number;
+  hubSharePct?: number;
   status: string;
   allowBelowMinMarginOverride: boolean;
   overrideReason: string | null;
@@ -264,6 +296,7 @@ export interface PricingWorkspacePayload {
   ok: boolean;
   policy: CentralPricingPolicy;
   categories: PricingCategoryRow[];
+  brands?: PricingBrandRow[];
   suppliers: PricingSupplierRow[];
   warehouses: PricingWarehouseRow[];
   products: PricingProductRow[];
@@ -274,6 +307,7 @@ export interface PricingWorkspacePayload {
     selfProducedCount: number;
     supplierProductsCount: number;
     umkmProductsCount: number;
+    consignmentProductsCount?: number;
     layakCount: number;
     perluTinjauanCount: number;
     tidakLayakCount: number;
@@ -297,22 +331,22 @@ export const PRICING_SUBMENU_META: Array<{
   description: string;
 }> = [
   {
+    id: 'pricing_overview',
+    label: 'Ringkasan Produk',
+    shortLabel: 'Ringkasan',
+    description: 'Ringkasan terpadu master produk fisik, kesiapan HPP/margin, dan peringatan stok pusat maupun Hub.',
+  },
+  {
     id: 'pricing_master',
-    label: 'Produk dan Harga',
+    label: 'Daftar Produk',
     shortLabel: 'Daftar Produk',
-    description: 'Satu sumber data katalog DGOINKS untuk website, POS DGOINKS HUB, dan persediaan pusat.',
+    description: 'Satu sumber data katalog DGOINKS untuk website, POS DGOINKS HUB, Affiliate, dan persediaan pusat.',
   },
   {
-    id: 'pricing_sources',
-    label: 'Sumber Produk',
-    shortLabel: 'Sumber Produk',
-    description: 'Klasifikasi produk produksi sendiri, pembelian dari pemasok, dan mitra UMKM lokal.',
-  },
-  {
-    id: 'pricing_suppliers',
-    label: 'Data Pemasok dan UMKM',
-    shortLabel: 'Pemasok & UMKM',
-    description: 'Registri resmi pemasok bahan/produk jadi dan mitra UMKM PT AINK JAYA SEJAHTERA.',
+    id: 'pricing_wizard',
+    label: 'Tambah Produk Baru',
+    shortLabel: 'Tambah Produk',
+    description: 'Formulir 7 langkah terpandu untuk membuat atau memperbarui produk fisik resmi PT AINK JAYA SEJAHTERA.',
   },
   {
     id: 'pricing_categories',
@@ -321,10 +355,40 @@ export const PRICING_SUBMENU_META: Array<{
     description: 'Pengelompokan katalog terpadu untuk website, POS Hub, dan target promosi.',
   },
   {
+    id: 'pricing_brands',
+    label: 'Merek dan Pemasok',
+    shortLabel: 'Merek & Pemasok',
+    description: 'Kelola merek resmi DGOINKS, merek mitra, pemasok bahan/barang, UMKM lokal, dan mitra konsinyasi.',
+  },
+  {
+    id: 'pricing_sources',
+    label: 'Sumber Produk',
+    shortLabel: 'Sumber Produk',
+    description: 'Klasifikasi produksi sendiri, pembelian pemasok, mitra UMKM lokal, dan titip jual konsinyasi.',
+  },
+  {
+    id: 'pricing_suppliers',
+    label: 'Data Pemasok & UMKM',
+    shortLabel: 'Pemasok & UMKM',
+    description: 'Registri resmi pemasok bahan/produk jadi, mitra UMKM, dan mitra konsinyasi.',
+  },
+  {
     id: 'pricing_hpp',
-    label: 'Perhitungan HPP dan Biaya',
+    label: 'HPP dan Biaya Modal',
     shortLabel: 'HPP & Biaya',
-    description: 'Perhitungan HPP produksi sendiri, pembelian pemasok, maupun modal sederhana UMKM.',
+    description: 'Perhitungan HPP produksi sendiri (10 komponen), pembelian pemasok, UMKM ringkas, dan konsinyasi.',
+  },
+  {
+    id: 'pricing_retail',
+    label: 'Pengaturan Harga Jual',
+    shortLabel: 'Pengaturan Harga',
+    description: 'Sinkronisasi harga resmi pelanggan (Retail, Member, Reseller) ke Website dan POS Hub.',
+  },
+  {
+    id: 'pricing_hub',
+    label: 'Harga Pengadaan Hub',
+    shortLabel: 'Harga Hub',
+    description: 'Penetapan harga pengadaan stok Hub (standar 80% / margin Hub 20%) beserta jadwal berlaku.',
   },
   {
     id: 'pricing_calculator',
@@ -333,22 +397,34 @@ export const PRICING_SUBMENU_META: Array<{
     description: 'Simulasi interaktif margin Hub 20%, laba kotor pusat, komisi affiliate 5%, dan kontribusi bersih.',
   },
   {
-    id: 'pricing_hub',
-    label: 'Harga Pengadaan DGOINKS HUB',
-    shortLabel: 'Harga Hub',
-    description: 'Penetapan harga pengadaan stok Hub kepada PT AINK JAYA SEJAHTERA beserta jadwal berlaku.',
+    id: 'pricing_central_stock',
+    label: 'Persediaan Gudang Pusat',
+    shortLabel: 'Stok Pusat',
+    description: 'Pemantauan stok tersedia, direservasi, rusak, kedaluwarsa, dan peringatan stok minimum Gudang Pusat.',
   },
   {
-    id: 'pricing_retail',
-    label: 'Harga Jual Resmi',
-    shortLabel: 'Harga Resmi',
-    description: 'Sinkronisasi harga resmi pelanggan (Retail, Member, Reseller) ke Website dan POS Hub.',
+    id: 'pricing_hub_stock',
+    label: 'Persediaan DGOINKS HUB',
+    shortLabel: 'Stok Hub',
+    description: 'Pemantauan saldo stok fisik per titik layanan DGOINKS HUB untuk mendukung POS dan pemenuhan pesanan.',
+  },
+  {
+    id: 'pricing_stock_ledger',
+    label: 'Mutasi Stok',
+    shortLabel: 'Mutasi Stok',
+    description: 'Buku besar permanen setiap pergerakan stok masuk, keluar, pengadaan Hub, rusak, dan kedaluwarsa.',
+  },
+  {
+    id: 'pricing_stock_opname',
+    label: 'Stok Opname',
+    shortLabel: 'Stok Opname',
+    description: 'Penghitungan fisik berkala Gudang Pusat & Hub, perhitungan selisih otomatis, dan persetujuan koreksi.',
   },
   {
     id: 'pricing_promos',
-    label: 'Diskon dan Promosi',
+    label: 'Promosi dan Diskon',
     shortLabel: 'Promosi',
-    description: 'Kampanye diskon terpusat dengan pemisahan penanggung biaya Pusat vs Hub dan kontrol kuota.',
+    description: 'Kampanye diskon terpusat dengan opsi beban PT AINK, DGOINKS HUB, atau skema bersama.',
   },
   {
     id: 'pricing_bundles',
@@ -358,19 +434,19 @@ export const PRICING_SUBMENU_META: Array<{
   },
   {
     id: 'pricing_feasibility',
-    label: 'Pemeriksaan Kelayakan Harga',
+    label: 'Kelayakan Harga',
     shortLabel: 'Kelayakan Harga',
     description: 'Evaluasi 7 poin kelayakan harga jual, target margin Hub 20%, komisi Affiliate 5%, dan promo.',
   },
   {
     id: 'pricing_margins',
     label: 'Analisis Margin',
-    shortLabel: 'Margin',
-    description: 'Pemantauan kesehatan margin seluruh SKU, HPP sementara, dan pengamanan profit.',
+    shortLabel: 'Analisis Margin',
+    description: 'Pemantauan kesehatan margin seluruh SKU, HPP belum terperinci, dan pengamanan profit PT AINK.',
   },
   {
     id: 'pricing_history',
-    label: 'Riwayat Perubahan Harga',
+    label: 'Riwayat Perubahan',
     shortLabel: 'Riwayat',
     description: 'Jejak audit permanen setiap perubahan HPP, harga pengadaan, harga jual, dan kebijakan.',
   },
@@ -384,7 +460,7 @@ export const PRICING_SUBMENU_META: Array<{
     id: 'pricing_policy',
     label: 'Pengaturan Kebijakan Harga',
     shortLabel: 'Kebijakan',
-    description: 'Target margin Hub, komisi affiliate, pembulatan harga, dan sakelar harga regional.',
+    description: 'Target margin Hub, komisi affiliate 5%, pembulatan harga, dan sakelar harga regional.',
   },
 ];
 

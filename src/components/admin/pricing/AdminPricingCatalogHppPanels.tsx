@@ -19,7 +19,9 @@ import {
   formatProductSourceTypeLabel,
   simulateCentralPricing,
   type HppCompletenessStatus,
+  type MultiScenarioPricingRow,
   type ProductSourceType,
+  type PromoBurdenBearer,
   type RoundingMode,
 } from '../../../shared/centralPricing';
 import { apiFetch } from '../../../utils/sessionClient';
@@ -131,7 +133,7 @@ export function AdminPricingCatalogHppPanels({
   const [calcHubDist, setCalcHubDist] = useState('1500');
   const [calcTax, setCalcTax] = useState('1000');
   const [calcPromo, setCalcPromo] = useState('0');
-  const [calcBurden, setCalcBurden] = useState<'company' | 'hub'>('company');
+  const [calcBurden, setCalcBurden] = useState<PromoBurdenBearer>('company');
   const [calcMarginTarget, setCalcMarginTarget] = useState(
     String((data.policy.defaultHubMarginTargetBps / 100).toFixed(1))
   );
@@ -139,6 +141,8 @@ export function AdminPricingCatalogHppPanels({
     String((data.policy.defaultAffiliateCommissionBps / 100).toFixed(1))
   );
   const [calcRounding, setCalcRounding] = useState<RoundingMode>(data.policy.roundingMode);
+  const [multiScenarioRows, setMultiScenarioRows] = useState<MultiScenarioPricingRow[]>([]);
+  const [runningMultiScenario, setRunningMultiScenario] = useState(false);
 
   useEffect(() => {
     if (!hppProdId && data.products.length > 0) {
@@ -239,6 +243,22 @@ export function AdminPricingCatalogHppPanels({
     setWizardOpen(true);
   };
 
+  const handleArchiveProduct = async (p: PricingProductRow) => {
+    const res = await apiFetch(`/api/admin/pricing/products/${encodeURIComponent(p.id)}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ reason: 'Diarsipkan dari Daftar Produk' }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      onFeedback('error', json.message ?? 'Gagal mengarsipkan produk.');
+      return;
+    }
+    onFeedback('success', json.message ?? `Produk "${p.name}" dipindahkan ke arsip.`);
+    await onRefresh();
+  };
+
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingCat(true);
@@ -316,7 +336,12 @@ export function AdminPricingCatalogHppPanels({
   });
 
   const liveProcHppPreview = calculateProcurementOrUmkmHpp({
-    sourceType: hppSourceType === 'UMKM_LOCAL' ? 'UMKM_LOCAL' : 'SUPPLIER_PURCHASED',
+    sourceType:
+      hppSourceType === 'UMKM_LOCAL'
+        ? 'UMKM_LOCAL'
+        : hppSourceType === 'CONSIGNMENT'
+          ? 'CONSIGNMENT'
+          : 'SUPPLIER_PURCHASED',
     purchasePricePerUnit: Number(hppPurchasePrice || 0),
     purchaseUnitLabel: hppPurchaseUnit || 'Unit',
     unitsPerPurchasePack: Number(hppUnitsPerPack || 1),
@@ -440,6 +465,36 @@ export function AdminPricingCatalogHppPanels({
     setCalcTax(String(p.activeHppProfile?.taxAndTransactionFeePerUnit ?? 0));
   };
 
+  const handleRunMultiScenario = async () => {
+    setRunningMultiScenario(true);
+    try {
+      const res = await apiFetch('/api/admin/pricing/calculator/multi-scenario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          hppUnitAmount: calcHpp.trim() ? Number(calcHpp) : 0,
+          retailPriceAmount: calcRetail.trim() ? Number(calcRetail) : 0,
+          hubPriceAmount: calcHub.trim() ? Number(calcHub) : null,
+          companyOpsCostPerUnit: Number(calcOps || 0),
+          hubDistributionCostPerUnit: Number(calcHubDist || 0),
+          taxAndTransactionFeePerUnit: Number(calcTax || 0),
+          promoDiscountPerUnit: Number(calcPromo || 0) > 0 ? Number(calcPromo) : Math.round(Number(calcRetail || 0) * 0.1),
+          hubMarginTargetBps: Math.round(Number(calcMarginTarget || 20) * 100),
+          affiliateCommissionBps: Math.round(Number(calcAffPct || 5) * 100),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        onFeedback('error', json.message ?? 'Gagal menjalankan simulasi multi-skenario.');
+        return;
+      }
+      setMultiScenarioRows((json.scenarios ?? []) as MultiScenarioPricingRow[]);
+    } finally {
+      setRunningMultiScenario(false);
+    }
+  };
+
   if (mode === 'pricing_master') {
     const filtered = data.products.filter((p) => {
       if (categoryFilter !== 'all' && p.categoryId !== categoryFilter) {
@@ -532,6 +587,7 @@ export function AdminPricingCatalogHppPanels({
                 <option value="SELF_PRODUCED">Produksi Sendiri</option>
                 <option value="SUPPLIER_PURCHASED">Pemasok</option>
                 <option value="UMKM_LOCAL">Mitra UMKM</option>
+                <option value="CONSIGNMENT">Konsinyasi</option>
               </select>
 
               <select
@@ -711,6 +767,7 @@ export function AdminPricingCatalogHppPanels({
           canEdit={canUpdate}
           onClose={() => setDetailProd(null)}
           onEdit={(prod) => openEditWizard(prod)}
+          onArchive={(prod) => void handleArchiveProduct(prod)}
         />
 
         <ProductWizardModal
@@ -922,12 +979,13 @@ export function AdminPricingCatalogHppPanels({
             </div>
 
             {/* Source Type Selector */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {(
                 [
                   ['SELF_PRODUCED', 'Produksi Sendiri (10 Komponen)'],
                   ['SUPPLIER_PURCHASED', 'Pembelian Pemasok'],
                   ['UMKM_LOCAL', 'Produk UMKM (Form Ringkas)'],
+                  ['CONSIGNMENT', 'Produk Konsinyasi / Titip Jual'],
                 ] as const
               ).map(([srcKey, srcLabel]) => (
                 <button
@@ -935,7 +993,7 @@ export function AdminPricingCatalogHppPanels({
                   type="button"
                   onClick={() => {
                     setHppSourceType(srcKey);
-                    if (srcKey === 'UMKM_LOCAL') {
+                    if (srcKey === 'UMKM_LOCAL' || srcKey === 'CONSIGNMENT') {
                       setHppCompleteness('PROVISIONAL');
                     }
                   }}
@@ -1563,11 +1621,12 @@ export function AdminPricingCatalogHppPanels({
             <select
               id="calc-burden"
               value={calcBurden}
-              onChange={(e) => setCalcBurden(e.target.value === 'hub' ? 'hub' : 'company')}
+              onChange={(e) => setCalcBurden(e.target.value as PromoBurdenBearer)}
               className="mt-1 min-h-[38px] w-full rounded-[10px] border border-[#E7EBE8] bg-[#F8FAF8] px-2.5"
             >
               <option value="company">PT AINK JAYA SEJAHTERA</option>
               <option value="hub">DGOINKS HUB</option>
+              <option value="shared">Skema bersama (50/50)</option>
             </select>
           </div>
           <div>
@@ -1703,6 +1762,62 @@ export function AdminPricingCatalogHppPanels({
             </ul>
           </div>
         ) : null}
+
+        <div className="rounded-[16px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-display text-sm font-bold text-[#171A18]">
+                Simulasi Multi-Skenario (Normal, Affiliate 5%, Promo Pusat/Hub/Bersama)
+              </p>
+              <p className="text-[11px] text-[#68716B]">
+                Memastikan margin DGOINKS HUB 20% dan kontribusi PT AINK tetap positif di semua kondisi.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={runningMultiScenario}
+              onClick={() => void handleRunMultiScenario()}
+            >
+              {runningMultiScenario ? 'Menghitung...' : 'Hitung 5 Skenario'}
+            </Button>
+          </div>
+          {multiScenarioRows.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11px] tabular-nums">
+                <thead className="border-b border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]">
+                  <tr>
+                    <th className="px-2.5 py-2 font-semibold">Skenario</th>
+                    <th className="px-2.5 py-2 text-right font-semibold">Harga Net</th>
+                    <th className="px-2.5 py-2 text-right font-semibold">Margin HUB</th>
+                    <th className="px-2.5 py-2 text-right font-semibold">Komisi Aff</th>
+                    <th className="px-2.5 py-2 text-right font-semibold">Kontribusi Pusat</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E7EBE8]">
+                  {multiScenarioRows.map((row) => (
+                    <tr key={row.scenarioKey}>
+                      <td className="px-2.5 py-2 font-semibold text-[#171A18]">{row.scenarioLabel}</td>
+                      <td className="px-2.5 py-2 text-right font-mono">{formatRp(row.customerPaidPrice)}</td>
+                      <td className="px-2.5 py-2 text-right font-mono">
+                        {formatRp(row.hubMarginAmount)} ({formatPct(row.hubMarginPct)})
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono">{formatRp(row.affiliateCommissionAmount)}</td>
+                      <td
+                        className={`px-2.5 py-2 text-right font-mono font-bold ${
+                          row.viable ? 'text-[#174B3D]' : 'text-[#9F303F]'
+                        }`}
+                      >
+                        {formatRp(row.centralNetContribution)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

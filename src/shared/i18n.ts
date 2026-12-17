@@ -13,11 +13,13 @@ export interface SiteTranslations {
   nav: {
     home: string;
     products: string;
+    categories: string;
     trackOrder: string;
     locations: string;
     partnership: string;
     contact: string;
     about: string;
+    commitment: string;
     ingredients: string;
     faq: string;
     bag: string;
@@ -119,11 +121,13 @@ const EN_TRANSLATIONS: SiteTranslations = {
   nav: {
     home: 'Home',
     products: 'Products',
+    categories: 'Categories',
     trackOrder: 'Track Order',
     locations: 'Locations',
     partnership: 'Partnership',
     contact: 'Contact',
     about: 'About DGOINKS',
+    commitment: 'Excellence & Commitments',
     ingredients: 'Ingredients & Benefits',
     faq: 'FAQ',
     bag: 'Bag',
@@ -317,11 +321,13 @@ const ID_TRANSLATIONS: SiteTranslations = {
   nav: {
     home: 'Beranda',
     products: 'Produk',
+    categories: 'Kategori Produk',
     trackOrder: 'Cek Pesanan',
     locations: 'Lokasi',
     partnership: 'Kemitraan',
     contact: 'Kontak',
     about: 'Tentang DGOINKS',
+    commitment: 'Keunggulan & Komitmen',
     ingredients: 'Kandungan & Manfaat',
     faq: 'FAQ',
     bag: 'Tas',

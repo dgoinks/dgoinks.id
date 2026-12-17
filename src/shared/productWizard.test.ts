@@ -95,14 +95,14 @@ test('validateProductWizardStep blocks underwater pricing and missing Step 1 fie
   state.hubPrice = '35000';
   state.retailPrice = '90000';
 
-  const s4 = validateProductWizardStep({
-    step: 4,
+  const s5 = validateProductWizardStep({
+    step: 5,
     state,
     existingProducts: [],
     policy: DEFAULT_CENTRAL_PRICING_POLICY,
   });
-  assert.equal(s4.valid, false);
-  assert.ok(s4.errors.some((e) => e.includes('HPP')));
+  assert.equal(s5.valid, false);
+  assert.ok(s5.errors.some((e) => e.includes('HPP')));
 });
 
 test('buildProductCompletenessChecklist summarizes readiness across 5 domains', () => {
@@ -118,7 +118,7 @@ test('buildProductCompletenessChecklist summarizes readiness across 5 domains', 
   state.initialStock = '50';
 
   const checklist = buildProductCompletenessChecklist({ state });
-  assert.equal(checklist.length, 5);
+  assert.equal(checklist.length, 6);
   assert.equal(checklist.every((c) => c.ready), true);
 });
 
@@ -128,16 +128,16 @@ test('UMKM_LOCAL wizard mode validates simple modal entry without 10 production 
   state.name = 'Rosella Drink UMKM';
   state.sku = 'DGO-RSL-001';
 
-  // Step 1 requires UMKM partner name
-  const s1MissingPartner = validateProductWizardStep({ step: 1, state, existingProducts: [] });
-  assert.equal(s1MissingPartner.valid, false);
-  assert.ok(s1MissingPartner.errors.some((e) => e.includes('UMKM')));
+  // Step 3 requires UMKM partner name
+  const s3MissingPartner = validateProductWizardStep({ step: 3, state, existingProducts: [] });
+  assert.equal(s3MissingPartner.valid, false);
+  assert.ok(s3MissingPartner.errors.some((e) => e.includes('UMKM')));
 
   state.supplierOrUmkmName = 'UMKM Tani Sejahtera';
-  const s1Ok = validateProductWizardStep({ step: 1, state, existingProducts: [] });
-  assert.equal(s1Ok.valid, true);
+  const s3Ok = validateProductWizardStep({ step: 3, state, existingProducts: [] });
+  assert.equal(s3Ok.valid, true);
 
-  // Step 3 requires only modal price (no 10 production lines needed) and leaves unknown extra costs empty -> PROVISIONAL
+  // Step 4 requires only modal price (no 10 production lines needed) and leaves unknown extra costs empty -> PROVISIONAL
   state.purchasePricePerUnit = '63000';
   state.purchaseQty = '1';
   state.unitsPerPurchasePack = '1';
@@ -147,11 +147,11 @@ test('UMKM_LOCAL wizard mode validates simple modal entry without 10 production 
   assert.equal(hppSrc.hppCompletenessStatus, 'PROVISIONAL');
   assert.equal(hppSrc.unknownCostFields.length, 4);
 
-  const s3Ok = validateProductWizardStep({ step: 3, state, existingProducts: [] });
-  assert.equal(s3Ok.valid, true);
-  assert.ok(s3Ok.warnings.some((w) => w.includes('HPP Sementara')));
+  const s4Ok = validateProductWizardStep({ step: 4, state, existingProducts: [] });
+  assert.equal(s4Ok.valid, true);
+  assert.ok(s4Ok.warnings.some((w) => w.includes('BELUM TERPERINCI')));
 
-  // Step 4 + 6 feasibility check matches Rosella Drink scenario: HUB 80rb, Retail 100rb -> 20% margin, 17rb gross, 5rb affiliate, 12rb net
+  // Step 5 + 7 feasibility check matches Rosella Drink scenario: HUB 80rb, Retail 100rb -> 20% margin, 17rb gross, 5rb affiliate, 12rb net
   state.hubPrice = '80000';
   state.retailPrice = '100000';
   const eligibility = evaluateWizardPricingEligibility({

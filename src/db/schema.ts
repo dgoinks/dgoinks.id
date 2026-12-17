@@ -267,9 +267,29 @@ export const productCategories = sqliteTable('product_categories', {
     .default(sql`(datetime('now'))`),
 });
 
+export const productBrands = sqliteTable('product_brands', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description'),
+  logoUrl: text('logo_url'),
+  isOwnBrand: integer('is_own_brand', { mode: 'boolean' }).notNull().default(false),
+  status: text('status').notNull().default('active'), // active | inactive
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
 export const products = sqliteTable('products', {
   id: text('id').primaryKey(),
   categoryId: text('category_id').references(() => productCategories.id),
+  brandId: text('brand_id').references(() => productBrands.id, { onDelete: 'set null' }),
+  brandName: text('brand_name'),
+  productKind: text('product_kind').notNull().default('physical'), // physical only (digital prohibited)
   slug: text('slug').notNull().unique(),
   sku: text('sku').unique(),
   barcode: text('barcode'),
@@ -302,10 +322,15 @@ export const products = sqliteTable('products', {
   commissionEligibilityStatus: text('commission_eligibility_status')
     .notNull()
     .default('not_configured'), // not_configured | eligible | ineligible
+  affiliateIneligibleReason: text('affiliate_ineligible_reason'),
   verifiedHppAmount: integer('verified_hpp_amount'),
-  sourceType: text('source_type').notNull().default('SELF_PRODUCED'), // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
+  sourceType: text('source_type').notNull().default('SELF_PRODUCED'), // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL | CONSIGNMENT
   supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
   supplierOrUmkmName: text('supplier_or_umkm_name'),
+  consignmentPartnerName: text('consignment_partner_name'),
+  consignmentCommissionBps: integer('consignment_commission_bps'),
+  consignmentSettlementDays: integer('consignment_settlement_days'),
+  consignmentTermsJson: text('consignment_terms_json'),
   hppCompletenessStatus: text('hpp_completeness_status').notNull().default('BELUM_DIISI'), // BELUM_DIISI | PROVISIONAL | VERIFIED | NEEDS_UPDATE
   pricingEligibilityStatus: text('pricing_eligibility_status').notNull().default('TIDAK_LAYAK'), // LAYAK | PERLU_TINJAUAN | TIDAK_LAYAK
   marginReviewedByUserId: text('margin_reviewed_by_user_id'),
@@ -475,6 +500,8 @@ export const inventoryBalances = sqliteTable(
     quantityReserved: integer('quantity_reserved').notNull().default(0),
     quantityIncoming: integer('quantity_incoming').notNull().default(0),
     quantityOutgoing: integer('quantity_outgoing').notNull().default(0),
+    quantityDamaged: integer('quantity_damaged').notNull().default(0),
+    quantityExpired: integer('quantity_expired').notNull().default(0),
     reorderThreshold: integer('reorder_threshold').notNull().default(10),
     updatedAt: text('updated_at')
       .notNull()
@@ -3152,8 +3179,12 @@ export const productHppProfiles = sqliteTable(
     companyOpsCostPerUnit: integer('company_ops_cost_per_unit').notNull().default(0),
     hubDistributionCostPerUnit: integer('hub_distribution_cost_per_unit').notNull().default(0),
     taxAndTransactionFeePerUnit: integer('tax_and_transaction_fee_per_unit').notNull().default(0),
-    sourceType: text('source_type').notNull().default('SELF_PRODUCED'), // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL
-    hppCompletenessStatus: text('hpp_completeness_status').notNull().default('VERIFIED'), // PROVISIONAL | VERIFIED | NEEDS_UPDATE
+    sourceType: text('source_type').notNull().default('SELF_PRODUCED'), // SELF_PRODUCED | SUPPLIER_PURCHASED | UMKM_LOCAL | CONSIGNMENT
+    hppCompletenessStatus: text('hpp_completeness_status').notNull().default('VERIFIED'), // BELUM_DIISI | PROVISIONAL | VERIFIED | NEEDS_UPDATE
+    hppDetailStatus: text('hpp_detail_status').notNull().default('SUDAH_DIHITUNG'), // BELUM_TERPERINCI | SUDAH_DIHITUNG
+    costAllocationMethod: text('cost_allocation_method').notNull().default('equal_unit'), // equal_unit | weighted_value | manual_unit
+    consignmentShareBps: integer('consignment_share_bps'),
+    consignmentPayoutAmount: integer('consignment_payout_amount'),
     supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
     supplierOrUmkmName: text('supplier_or_umkm_name'),
     purchaseUnitLabel: text('purchase_unit_label'),
@@ -3245,7 +3276,9 @@ export const pricingPromotions = sqliteTable(
     maxQuota: integer('max_quota'),
     usedQuota: integer('used_quota').notNull().default(0),
     perUserLimit: integer('per_user_limit'),
-    burdenBearer: text('burden_bearer').notNull().default('company'), // company | hub
+    burdenBearer: text('burden_bearer').notNull().default('company'), // company | hub | shared
+    companySharePct: integer('company_share_pct').notNull().default(100),
+    hubSharePct: integer('hub_share_pct').notNull().default(0),
     affiliateCommissionRule: text('affiliate_commission_rule').notNull().default('after_promo_net'),
     status: text('status').notNull().default('draft'), // draft | pending_approval | active | paused | ended | rejected
     allowBelowMinMarginOverride: integer('allow_below_min_margin_override', { mode: 'boolean' })
@@ -3465,6 +3498,176 @@ export const accountVerifications = sqliteTable(
     index('account_verifs_user_channel_idx').on(table.userId, table.channel, table.status),
   ]
 );
+
+// ---------------------------------------------------------------------------
+// Prompt 03: Public Website CMS, Banners, Public Pages & Server-Backed Cart
+// ---------------------------------------------------------------------------
+
+export const homepageBanners = sqliteTable(
+  'homepage_banners',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    subtitle: text('subtitle'),
+    eyebrow: text('eyebrow'),
+    ctaLabel: text('cta_label'),
+    ctaHref: text('cta_href'),
+    imageUrl: text('image_url'),
+    placement: text('placement').notNull().default('hero'), // hero | promo_strip
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    startsAt: text('starts_at'),
+    endsAt: text('ends_at'),
+    updatedByUserId: text('updated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('homepage_banners_active_sort_idx').on(table.isActive, table.sortOrder),
+  ]
+);
+
+export const publicPages = sqliteTable('public_pages', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull().unique(), // about | commitment | privacy | terms | shipping-policy | return-policy
+  title: text('title').notNull(),
+  subtitle: text('subtitle'),
+  metaTitle: text('meta_title'),
+  metaDescription: text('meta_description'),
+  summary: text('summary'),
+  contentBody: text('content_body').notNull(),
+  heroImageUrl: text('hero_image_url'),
+  isPublished: integer('is_published', { mode: 'boolean' }).notNull().default(true),
+  updatedByUserId: text('updated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const carts = sqliteTable(
+  'carts',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    guestTokenHash: text('guest_token_hash').unique(),
+    status: text('status').notNull().default('active'), // active | converted | abandoned
+    affiliateCode: text('affiliate_code'),
+    currency: text('currency').notNull().default('IDR'),
+    expiresAt: text('expires_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('carts_user_status_idx').on(table.userId, table.status),
+  ]
+);
+
+export const cartItems = sqliteTable(
+  'cart_items',
+  {
+    id: text('id').primaryKey(),
+    cartId: text('cart_id')
+      .notNull()
+      .references(() => carts.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    quantity: integer('quantity').notNull().default(1),
+    unitPriceSnapshot: integer('unit_price_snapshot').notNull().default(0),
+    priceTierSnapshot: text('price_tier_snapshot').notNull().default('retail'),
+    currency: text('currency').notNull().default('IDR'),
+    addedAt: text('added_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    uniqueIndex('cart_items_cart_prod_var_uidx').on(table.cartId, table.productId, table.variantKey),
+    index('cart_items_cart_idx').on(table.cartId),
+  ]
+);
+
+// ---------------------------------------------------------------------------
+// Prompt 04: Unified Central & Hub Stok Opname Workflow
+// ---------------------------------------------------------------------------
+
+export const stockOpnames = sqliteTable(
+  'stock_opnames',
+  {
+    id: text('id').primaryKey(),
+    opnameNumber: text('opname_number').notNull().unique(),
+    locationScope: text('location_scope').notNull().default('central'), // central | hub
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id').references(() => partnerProfiles.id, { onDelete: 'set null' }),
+    status: text('status').notNull().default('draft'), // draft | submitted | approved | rejected
+    notes: text('notes'),
+    countedByUserId: text('counted_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reviewedByUserId: text('reviewed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reviewNotes: text('review_notes'),
+    countedAt: text('counted_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    submittedAt: text('submitted_at'),
+    reviewedAt: text('reviewed_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('stock_opnames_wh_status_idx').on(table.warehouseId, table.status),
+    index('stock_opnames_scope_idx').on(table.locationScope, table.createdAt),
+  ]
+);
+
+export const stockOpnameItems = sqliteTable(
+  'stock_opname_items',
+  {
+    id: text('id').primaryKey(),
+    opnameId: text('opname_id')
+      .notNull()
+      .references(() => stockOpnames.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    variantId: text('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+    variantKey: text('variant_key').notNull().default('__BASE__'),
+    systemQty: integer('system_qty').notNull().default(0),
+    physicalQty: integer('physical_qty').notNull().default(0),
+    varianceQty: integer('variance_qty').notNull().default(0),
+    damagedQty: integer('damaged_qty').notNull().default(0),
+    expiredQty: integer('expired_qty').notNull().default(0),
+    reason: text('reason'),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('stock_opname_items_opname_idx').on(table.opnameId),
+    uniqueIndex('stock_opname_item_uidx').on(table.opnameId, table.productId, table.variantKey),
+  ]
+);
+
+
 
 
 
