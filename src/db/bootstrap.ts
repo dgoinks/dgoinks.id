@@ -169,7 +169,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt_pos_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt05_aff_bank_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -253,16 +253,25 @@ export async function bootstrapTursoDatabase(options?: {
           versionRes.rows.map((r) => [String(r.setting_key ?? ''), String(r.value_json ?? '')])
         );
         if (settingsMap.get('db.bootstrap_version') === JSON.stringify(schemaSignature)) {
-          return {
-            configured: true,
-            connected: true,
-            synced: true,
-            statementsExecuted: 0,
-            rolesSeeded: true,
-            existingTables: quickTables,
-            missingTablesAfterSync: [],
-            message: `Connected to Turso (${quickTables.length} tables verified).`,
-          };
+          const affColsRes = await client.execute('PRAGMA table_info(affiliate_profiles)');
+          const affCols = new Set(affColsRes.rows.map((r) => String(r.name ?? '')));
+          const hasAffBankCols =
+            affCols.has('bank_verification_status') &&
+            affCols.has('bank_verified_at') &&
+            affCols.has('bank_verified_by_user_id') &&
+            affCols.has('bank_verification_note');
+          if (hasAffBankCols) {
+            return {
+              configured: true,
+              connected: true,
+              synced: true,
+              statementsExecuted: 0,
+              rolesSeeded: true,
+              existingTables: quickTables,
+              missingTablesAfterSync: [],
+              message: `Connected to Turso (${quickTables.length} tables verified).`,
+            };
+          }
         }
       }
     }
@@ -1137,6 +1146,7 @@ export async function bootstrapTursoDatabase(options?: {
           await client.execute(
             `ALTER TABLE ${spec.table} ADD COLUMN ${col.name} ${col.sqlType}`
           );
+          executed += 1;
         }
       }
     }
