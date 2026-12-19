@@ -330,11 +330,16 @@ describe('DGOINKS Affiliate Referral & Commission Audit — 20 End-to-End Scenar
     });
     assert.equal(fin.status, 201, fin.rawText);
     financeCookie = fin.cookie;
-    await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
+    const assignFin = await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
       method: 'PATCH',
       cookie: superAdminCookie,
-      body: { roleCode: 'finance_officer', secondaryRoles: [] },
+      body: {
+        roleCode: 'finance_officer',
+        secondaryRoles: [],
+        reason: 'Assign finance officer for Affiliate Audit20 E2E test',
+      },
     });
+    assert.equal(assignFin.status, 200, assignFin.rawText);
 
     await apiReq('/api/enterprise/finance/affiliate-policy-config', {
       method: 'PATCH',

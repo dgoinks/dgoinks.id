@@ -3025,6 +3025,10 @@ export const affiliateProfiles = sqliteTable(
     bankName: text('bank_name'),
     bankAccountNumber: text('bank_account_number'),
     bankAccountHolder: text('bank_account_holder'),
+    bankVerificationStatus: text('bank_verification_status').notNull().default('UNSET'), // UNSET | PENDING | VERIFIED | REJECTED
+    bankVerifiedAt: text('bank_verified_at'),
+    bankVerifiedByUserId: text('bank_verified_by_user_id'),
+    bankVerificationNote: text('bank_verification_note'),
     activatedAt: text('activated_at'),
     createdAt: text('created_at')
       .notNull()

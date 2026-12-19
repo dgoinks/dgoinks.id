@@ -40,6 +40,30 @@ export function mapCommissionLifecycleStatus(
   return 'Pending';
 }
 
+export type CanonicalPrompt05CommissionLabel =
+  | 'MENUNGGU'
+  | 'MEMENUHI SYARAT'
+  | 'DISETUJUI'
+  | 'DAPAT DICAIRKAN'
+  | 'DIBAYAR'
+  | 'DIBATALKAN'
+  | 'DIKEMBALIKAN';
+
+export function mapCommissionStatusLabelId(
+  rawStatus: string | null | undefined,
+  options?: { isPaidOut?: boolean }
+): CanonicalPrompt05CommissionLabel {
+  if (options?.isPaidOut) return 'DIBAYAR';
+  const s = String(rawStatus ?? '').toLowerCase();
+  if (s === 'paid') return 'DIBAYAR';
+  if (s === 'reversed') return 'DIKEMBALIKAN';
+  if (s === 'cancelled' || s === 'rejected') return 'DIBATALKAN';
+  if (s === 'credited' || s === 'withdrawable') return 'DAPAT DICAIRKAN';
+  if (s === 'approved') return 'DISETUJUI';
+  if (s === 'eligible' || s === 'qualified') return 'MEMENUHI SYARAT';
+  return 'MENUNGGU';
+}
+
 export const APPLICABLE_PARTNER_TIERS = [
   'all',
   'reseller',

@@ -188,7 +188,10 @@ export function AdminAffiliateCenterView({
   // Local editable form state for Menus 13 & 18 + Payout Payment Reference + Trace Dates
   const [rateBpsInput, setRateBpsInput] = useState('500');
   const [windowDaysInput, setWindowDaysInput] = useState('30');
+  const [minimumPayoutInput, setMinimumPayoutInput] = useState('');
   const [attributionModelInput, setAttributionModelInput] = useState<'last_click' | 'first_click'>('last_click');
+  const [reconConfirmChecked, setReconConfirmChecked] = useState(false);
+  const [reconAuditReason, setReconAuditReason] = useState('');
   const [traceDateFrom, setTraceDateFrom] = useState('');
   const [traceDateTo, setTraceDateTo] = useState('');
   const [payoutRefMap, setPayoutRefMap] = useState<Record<string, string>>({});
@@ -299,6 +302,11 @@ export function AdminAffiliateCenterView({
           if (setJson.settings) {
             setRateBpsInput(String(setJson.settings.defaultCommissionRateBps ?? 500));
             setWindowDaysInput(String(setJson.settings.attributionWindowDays ?? 30));
+            setMinimumPayoutInput(
+              setJson.settings.minimumPayoutIdr && Number(setJson.settings.minimumPayoutIdr) > 0
+                ? String(setJson.settings.minimumPayoutIdr)
+                : ''
+            );
             setAttributionModelInput(
               setJson.settings.attributionModel === 'first_click' ? 'first_click' : 'last_click'
             );
@@ -377,6 +385,39 @@ export function AdminAffiliateCenterView({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.message || 'Gagal mengubah status Affiliate.');
+      setFeedback({ tone: 'success', text: json.message });
+      await refreshAll();
+    } catch (err) {
+      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : 'Aksi gagal.' });
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleVerifyBank = async (
+    userId: string,
+    bankVerificationStatus: 'VERIFIED' | 'REJECTED'
+  ) => {
+    setBusyActionId(`bank-${userId}`);
+    setFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/enterprise/affiliate-center/affiliates/${userId}/verify-bank`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bankVerificationStatus,
+            note:
+              bankVerificationStatus === 'VERIFIED'
+                ? 'Rekening pencairan telah diverifikasi melalui Pusat Pengawasan Affiliate.'
+                : 'Data rekening belum sesuai. Mohon perbarui nama pemilik dan nomor rekening.',
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || 'Gagal memperbarui verifikasi rekening.');
       setFeedback({ tone: 'success', text: json.message });
       await refreshAll();
     } catch (err) {
@@ -511,11 +552,42 @@ export function AdminAffiliateCenterView({
           defaultCommissionRateBps: Number(rateBpsInput),
           attributionWindowDays: Number(windowDaysInput),
           attributionModel: attributionModelInput,
+          minimumPayoutIdr: minimumPayoutInput.trim() === '' ? null : Number(minimumPayoutInput),
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.message || 'Gagal menyimpan pengaturan.');
       setFeedback({ tone: 'success', text: json.message || 'Pengaturan Affiliate disimpan.' });
+      await refreshAll();
+    } catch (err) {
+      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : 'Gagal.' });
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleApproveHistoricalRecon = async () => {
+    setBusyActionId('recon-approve');
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/api/enterprise/finance/affiliate-reconciliation/approve', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmApproval: reconConfirmChecked,
+          approveAllEligible: true,
+          auditReason: reconAuditReason.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || 'Persetujuan rekonsiliasi historis gagal.');
+      setFeedback({
+        tone: 'success',
+        text: json.message || 'Komisi historis yang memenuhi syarat berhasil diposting.',
+      });
+      setReconConfirmChecked(false);
+      setReconAuditReason('');
       await refreshAll();
     } catch (err) {
       setFeedback({ tone: 'error', text: err instanceof Error ? err.message : 'Gagal.' });
@@ -824,9 +896,63 @@ export function AdminAffiliateCenterView({
                           <span>Dompet: {formatIdr(aff.walletAvailable)}</span>
                           <span>Cair: {formatIdr(aff.totalPaidOut)}</span>
                         </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                          <span className="text-[#68716B]">
+                            {bi('Rekening:', 'Bank:')}{' '}
+                            <strong className="text-[#171A18]">
+                              {aff.bankName && aff.bankAccountNumber
+                                ? `${aff.bankName} ${aff.bankAccountNumber} a.n. ${aff.bankAccountHolder || '-'}`
+                                : bi('Belum diisi', 'Not set')}
+                            </strong>
+                          </span>
+                          {aff.bankName && aff.bankAccountNumber ? (
+                            <StatusBadge
+                              tone={
+                                aff.bankVerificationStatus === 'VERIFIED'
+                                  ? 'success'
+                                  : aff.bankVerificationStatus === 'REJECTED'
+                                    ? 'error'
+                                    : 'warning'
+                              }
+                              label={
+                                aff.bankVerificationStatus === 'VERIFIED'
+                                  ? bi('REKENING TERVERIFIKASI', 'BANK VERIFIED')
+                                  : aff.bankVerificationStatus === 'REJECTED'
+                                    ? bi('REKENING DITOLAK', 'BANK REJECTED')
+                                    : bi('MENUNGGU VERIFIKASI BANK', 'BANK PENDING')
+                              }
+                            />
+                          ) : null}
+                        </div>
                       </div>
                       {canUpdate ? (
                         <div className="flex flex-wrap gap-2 shrink-0">
+                          {aff.bankName &&
+                          aff.bankAccountNumber &&
+                          aff.bankVerificationStatus !== 'VERIFIED' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyActionId === `bank-${aff.userId}`}
+                              onClick={() => void handleVerifyBank(aff.userId, 'VERIFIED')}
+                              className="min-h-[44px] border-[#8FD85B] text-[#174B3D]"
+                            >
+                              {bi('Verifikasi Rekening', 'Verify Bank')}
+                            </Button>
+                          ) : null}
+                          {aff.bankName &&
+                          aff.bankAccountNumber &&
+                          aff.bankVerificationStatus !== 'REJECTED' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyActionId === `bank-${aff.userId}`}
+                              onClick={() => void handleVerifyBank(aff.userId, 'REJECTED')}
+                              className="min-h-[44px] border-[#F4CCD1] text-[#9F303F]"
+                            >
+                              {bi('Tolak Rekening', 'Reject Bank')}
+                            </Button>
+                          ) : null}
                           {aff.activationStatus !== 'ACTIVE' ? (
                             <Button
                               size="sm"
@@ -1411,6 +1537,19 @@ export function AdminAffiliateCenterView({
                         className="min-h-[44px] w-40 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-sm tabular-nums"
                       />
                     </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#174B3D] mb-1">
+                        {bi('Batas Minimum Pencairan (IDR)', 'Minimum Payout Threshold (IDR)')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder={bi('Belum ditetapkan', 'Not configured')}
+                        value={minimumPayoutInput}
+                        onChange={(e) => setMinimumPayoutInput(e.target.value)}
+                        className="min-h-[44px] w-52 rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-sm tabular-nums"
+                      />
+                    </div>
                     {isSuperAdmin ? (
                       <Button
                         size="sm"
@@ -1419,10 +1558,21 @@ export function AdminAffiliateCenterView({
                         onClick={() => void handleSaveAffiliateSettings()}
                         className="min-h-[44px]"
                       >
-                        {bi('Simpan Tarif Komisi', 'Save Rate')}
+                        {bi('Simpan Pengaturan', 'Save Settings')}
                       </Button>
                     ) : null}
                   </div>
+                  <p className="text-[11px] text-[#68716B]">
+                    {minimumPayoutInput.trim() && Number(minimumPayoutInput) > 0
+                      ? bi(
+                          `Batas minimum pencairan aktif saat ini: ${formatIdr(Number(minimumPayoutInput))}.`,
+                          `Active minimum payout threshold: ${formatIdr(Number(minimumPayoutInput))}.`
+                        )
+                      : bi(
+                          'Kosongkan bila batas minimum pencairan belum ditetapkan oleh manajemen (sistem tidak mengarang nominal minimum).',
+                          'Leave blank if management has not set a minimum payout threshold.'
+                        )}
+                  </p>
                 </div>
 
                 {Array.isArray(settingsData.products) ? (
@@ -1831,10 +1981,9 @@ export function AdminAffiliateCenterView({
                       </p>
                       <p className="text-xs text-[#68716B]">
                         {bi(
-                          'Kandidat komisi belum terbentuk (Dry-Run):',
-                          'Unposted eligible commission candidates (Dry-Run):'
-                        )}{' '}
-                        <strong>{reconPreview?.items?.length ?? 0}</strong>
+                          'Mode Dry-Run: tidak mengubah data atau membayar otomatis sebelum persetujuan eksplisit Super Admin.',
+                          'Dry-Run mode: no records are modified or paid automatically without explicit Super Admin approval.'
+                        )}
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -1859,6 +2008,115 @@ export function AdminAffiliateCenterView({
                       ) : null}
                     </div>
                   </div>
+
+                  {reconPreview ? (
+                    <div className="space-y-3 border-t border-[#E7EBE8] pt-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5">
+                          <p className="text-[#68716B]">{bi('Total Diperiksa', 'Evaluated')}</p>
+                          <p className="font-display text-base font-bold text-[#171A18] tabular-nums">
+                            {reconPreview.summary?.totalEvaluated ?? reconPreview.items?.length ?? 0}
+                          </p>
+                        </div>
+                        <div className="rounded-[10px] border border-[#CBE7BA] bg-[#EAF6E5] p-2.5">
+                          <p className="text-[#174B3D]">{bi('Memenuhi Syarat', 'Eligible')}</p>
+                          <p className="font-display text-base font-bold text-[#174B3D] tabular-nums">
+                            {reconPreview.summary?.eligibleCount ??
+                              (reconPreview.items ?? []).filter((it: any) => it.eligible).length}
+                          </p>
+                        </div>
+                        <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5">
+                          <p className="text-[#68716B]">{bi('Tidak Memenuhi / Sudah Ada', 'Ineligible / Existing')}</p>
+                          <p className="font-display text-base font-bold text-[#171A18] tabular-nums">
+                            {reconPreview.summary?.ineligibleCount ??
+                              (reconPreview.items ?? []).filter((it: any) => !it.eligible).length}
+                          </p>
+                        </div>
+                        <div className="rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] p-2.5">
+                          <p className="text-[#68716B]">{bi('Estimasi Komisi Baru', 'Estimated New')}</p>
+                          <p className="font-display text-sm font-bold text-[#174B3D] tabular-nums">
+                            {formatIdr(reconPreview.summary?.totalProposedCommissionAmount ?? 0)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {Array.isArray(reconPreview.items) && reconPreview.items.length > 0 ? (
+                        <div className="max-h-60 overflow-y-auto divide-y divide-[#E7EBE8] rounded-[12px] border border-[#E7EBE8] bg-[#FFFFFF]">
+                          {reconPreview.items.slice(0, 30).map((item: any, idx: number) => (
+                            <div
+                              key={item.orderId || idx}
+                              className="px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono font-bold text-[#171A18]">
+                                  {item.orderNumber || item.orderId}
+                                </span>{' '}
+                                <span className="text-[#68716B]">
+                                  · {item.affiliateCode || '-'} · {item.reason || (item.eligible ? 'Memenuhi syarat' : 'Tidak layak')}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {Number(item.proposedCommissionAmount || 0) > 0 ? (
+                                  <span className="font-semibold text-[#174B3D] tabular-nums">
+                                    {formatIdr(item.proposedCommissionAmount)}
+                                  </span>
+                                ) : null}
+                                <StatusBadge
+                                  tone={item.eligible ? 'success' : 'warning'}
+                                  label={item.eligible ? bi('LAYAK', 'ELIGIBLE') : bi('LEWATI', 'SKIP')}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {isSuperAdmin &&
+                      Number(
+                        reconPreview.summary?.eligibleCount ??
+                          (reconPreview.items ?? []).filter((it: any) => it.eligible).length
+                      ) > 0 ? (
+                        <div className="rounded-[12px] border border-[#CBE7BA] bg-[#EAF6E5]/60 p-3 space-y-2.5">
+                          <label className="flex items-start gap-2 text-xs font-semibold text-[#174B3D] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reconConfirmChecked}
+                              onChange={(e) => setReconConfirmChecked(e.target.checked)}
+                              className="mt-0.5 h-4 w-4 accent-[#174B3D]"
+                            />
+                            <span>
+                              {bi(
+                                'Saya telah meninjau hasil dry-run dan menyetujui pencatatan komisi historis yang memenuhi syarat (tanpa komisi ganda).',
+                                'I have reviewed the dry-run preview and approve posting eligible historical commissions (no duplicates).'
+                              )}
+                            </span>
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={reconAuditReason}
+                              onChange={(e) => setReconAuditReason(e.target.value)}
+                              placeholder={bi('Alasan audit persetujuan (min. 5 karakter)', 'Audit approval reason (min. 5 chars)')}
+                              className="min-h-[44px] flex-1 min-w-[220px] rounded-[10px] border border-[#E7EBE8] bg-[#FFFFFF] px-3 text-xs text-[#171A18]"
+                            />
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={
+                                busyActionId === 'recon-approve' ||
+                                !reconConfirmChecked ||
+                                reconAuditReason.trim().length < 5
+                              }
+                              onClick={() => void handleApproveHistoricalRecon()}
+                              className="min-h-[44px]"
+                            >
+                              {bi('Setujui & Posting Komisi Historis', 'Approve & Post Historical')}
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ) : null}

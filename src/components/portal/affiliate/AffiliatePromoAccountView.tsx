@@ -931,12 +931,36 @@ export function AffiliatePromoAccountView({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-[20px] border border-[#E7EBE8] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <CreditCard className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
-            <h3 className="font-display text-base font-bold text-[#171A18]">
-              {bi('Rekening Pencairan Komisi', 'Default Payout Bank Account')}
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CreditCard className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
+              <h3 className="font-display text-base font-bold text-[#171A18]">
+                {bi('Rekening Pencairan Komisi', 'Default Payout Bank Account')}
+              </h3>
+            </div>
+            <span
+              className={`rounded-[8px] border px-2 py-0.5 text-[10px] font-bold ${
+                data.bankProfile?.verificationStatus === 'VERIFIED'
+                  ? 'border-[#CBE7BA] bg-[#EAF6E5] text-[#174B3D]'
+                  : data.bankProfile?.verificationStatus === 'REJECTED'
+                    ? 'border-[#F4CCD1] bg-[#FCEEEF] text-[#9F303F]'
+                    : data.bankProfile?.verificationStatus === 'PENDING'
+                      ? 'border-[#F0AD55]/40 bg-[#FEF7EC] text-[#8F5810]'
+                      : 'border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]'
+              }`}
+            >
+              {data.bankProfile?.verificationStatus === 'VERIFIED'
+                ? bi('TERVERIFIKASI', 'VERIFIED')
+                : data.bankProfile?.verificationStatus === 'REJECTED'
+                  ? bi('DITOLAK', 'REJECTED')
+                  : data.bankProfile?.verificationStatus === 'PENDING'
+                    ? bi('MENUNGGU VERIFIKASI', 'PENDING')
+                    : bi('BELUM DIATUR', 'UNSET')}
+            </span>
           </div>
+          {data.bankProfile?.verificationNote ? (
+            <p className="text-[11px] text-[#68716B]">{data.bankProfile.verificationNote}</p>
+          ) : null}
           <form onSubmit={handleSaveBankSettings} className="space-y-3">
             <TextField
               id="set-bank-name"

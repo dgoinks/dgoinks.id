@@ -1,6 +1,9 @@
 import { ArrowRight, Coins, CreditCard, Info, Receipt, TrendingUp, Wallet } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { mapCommissionLifecycleStatus } from '../../../shared/commissionWallet';
+import {
+  mapCommissionLifecycleStatus,
+  mapCommissionStatusLabelId,
+} from '../../../shared/commissionWallet';
 import type { AuthenticatedUser } from '../../../shared/ecosystem';
 import {
   filterReferralOrders,
@@ -52,18 +55,27 @@ function getCommissionStatusBadge(
   lang: 'id' | 'en',
   isPaidOut = false
 ): {
-  label: 'Pending' | 'Approved' | 'Paid' | 'Reversed' | 'Cancelled' | string;
+  label: string;
   tone: 'success' | 'info' | 'warning' | 'error' | 'neutral';
 } {
   if (!status) {
-    return { label: lang === 'id' ? 'Menunggu Lunas' : 'Pending Order', tone: 'neutral' };
+    return { label: lang === 'id' ? 'MENUNGGU' : 'Pending Order', tone: 'neutral' };
   }
   const canonical = mapCommissionLifecycleStatus(status, { isPaidOut });
-  if (canonical === 'Paid') return { label: 'Paid', tone: 'success' };
-  if (canonical === 'Approved') return { label: 'Approved', tone: 'info' };
-  if (canonical === 'Reversed') return { label: 'Reversed', tone: 'error' };
-  if (canonical === 'Cancelled') return { label: 'Cancelled', tone: 'error' };
-  return { label: 'Pending', tone: 'warning' };
+  const labelId = mapCommissionStatusLabelId(status, { isPaidOut });
+  if (canonical === 'Paid') return { label: lang === 'id' ? labelId : 'Paid', tone: 'success' };
+  if (canonical === 'Approved') {
+    return {
+      label: lang === 'id' ? labelId : 'Approved',
+      tone: labelId === 'DAPAT DICAIRKAN' ? 'success' : 'info',
+    };
+  }
+  if (canonical === 'Reversed') return { label: lang === 'id' ? labelId : 'Reversed', tone: 'error' };
+  if (canonical === 'Cancelled') return { label: lang === 'id' ? labelId : 'Cancelled', tone: 'error' };
+  return {
+    label: lang === 'id' ? labelId : 'Pending',
+    tone: labelId === 'MEMENUHI SYARAT' ? 'info' : 'warning',
+  };
 }
 
 export function AffiliateOrdersCommissionView({
@@ -78,10 +90,20 @@ export function AffiliateOrdersCommissionView({
   const [orderFilter, setOrderFilter] = useState<ReferralOrderFilter>('all');
   const [commFilter, setCommFilter] = useState<CommissionStatusFilter>('all');
 
+  const configuredMinPayout =
+    data.settings?.minimumPayoutConfigured &&
+    data.settings.minimumPayoutIdr &&
+    data.settings.minimumPayoutIdr > 0
+      ? data.settings.minimumPayoutIdr
+      : 0;
+  const effectiveMinInput = configuredMinPayout > 0 ? configuredMinPayout : 1;
+
   const [payoutAmount, setPayoutAmount] = useState(
-    data.profile.availableForPayout >= 10000
+    data.profile.availableForPayout > 0
       ? String(Math.floor(data.profile.availableForPayout))
-      : '50000'
+      : configuredMinPayout > 0
+        ? String(configuredMinPayout)
+        : ''
   );
   const [bankName, setBankName] = useState(data.bankProfile?.bankName ?? '');
   const [bankAccountNumber, setBankAccountNumber] = useState(
@@ -597,20 +619,56 @@ export function AffiliateOrdersCommissionView({
                   {bi('Ajukan Pencairan Dompet', 'Request Wallet Withdrawal')}
                 </h2>
                 <p className="text-xs text-[#68716B]">
-                  {bi(
-                    `Tersedia: ${formatRp(availableBalance)} (Min. Rp 10.000)`,
-                    `Available: ${formatRp(availableBalance)} (Min. Rp 10,000)`
-                  )}
+                  {configuredMinPayout > 0
+                    ? bi(
+                        `Tersedia: ${formatRp(availableBalance)} (Min. ${formatRp(configuredMinPayout)})`,
+                        `Available: ${formatRp(availableBalance)} (Min. ${formatRp(configuredMinPayout)})`
+                      )
+                    : bi(
+                        `Tersedia: ${formatRp(availableBalance)} (Batas minimum pencairan belum ditetapkan Admin)`,
+                        `Available: ${formatRp(availableBalance)} (Minimum payout not yet set by Admin)`
+                      )}
                 </p>
               </div>
               <CreditCard className="h-5 w-5 text-[#174B3D]" aria-hidden="true" />
             </div>
 
+            {data.bankProfile?.verificationStatus ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#E7EBE8] bg-[#F8FAF8] px-3 py-2 text-xs">
+                <span className="font-semibold text-[#68716B]">
+                  {bi('Status Verifikasi Rekening', 'Bank Verification Status')}
+                </span>
+                <StatusBadge
+                  tone={
+                    data.bankProfile.verificationStatus === 'VERIFIED'
+                      ? 'success'
+                      : data.bankProfile.verificationStatus === 'REJECTED'
+                        ? 'error'
+                        : data.bankProfile.verificationStatus === 'PENDING'
+                          ? 'warning'
+                          : 'neutral'
+                  }
+                  label={
+                    data.bankProfile.verificationStatus === 'VERIFIED'
+                      ? bi('TERVERIFIKASI', 'VERIFIED')
+                      : data.bankProfile.verificationStatus === 'REJECTED'
+                        ? bi('DITOLAK', 'REJECTED')
+                        : data.bankProfile.verificationStatus === 'PENDING'
+                          ? bi('MENUNGGU VERIFIKASI', 'PENDING REVIEW')
+                          : bi('BELUM DIATUR', 'UNSET')
+                  }
+                />
+                {data.bankProfile.verificationNote ? (
+                  <p className="w-full text-[11px] text-[#68716B]">{data.bankProfile.verificationNote}</p>
+                ) : null}
+              </div>
+            ) : null}
+
             <form onSubmit={handleRequestPayout} className="space-y-3">
               <TextField
                 id="aff-payout-amount"
                 type="number"
-                min={10000}
+                min={effectiveMinInput}
                 label={bi('Nominal Pencairan (Rp)', 'Payout Amount (IDR)')}
                 value={payoutAmount}
                 onChange={(e) => setPayoutAmount(e.target.value)}
@@ -659,7 +717,11 @@ export function AffiliateOrdersCommissionView({
                 type="submit"
                 variant="primary"
                 fullWidth
-                disabled={submittingPayout || availableBalance < 10000}
+                disabled={
+                  submittingPayout ||
+                  availableBalance <= 0 ||
+                  (configuredMinPayout > 0 && availableBalance < configuredMinPayout)
+                }
               >
                 <Coins className="h-4 w-4" aria-hidden="true" />
                 <span>
@@ -698,34 +760,40 @@ export function AffiliateOrdersCommissionView({
               />
             ) : (
               <div className="divide-y divide-[#E7EBE8] rounded-[14px] border border-[#E7EBE8]">
-                {ledgerEntries.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#171A18]">
-                        {entry.description || entry.entryType}
-                      </p>
-                      <p className="text-[11px] text-[#68716B]">
-                        {entry.entryType.toUpperCase()} · {formatShortDate(entry.createdAt, language)}
-                      </p>
+                {ledgerEntries.map((entry) => {
+                  const typeLabel = String(entry.entryType || entry.transactionType || 'MUTASI').toUpperCase();
+                  const isDebit = String(entry.direction || '').toLowerCase() === 'debit' || entry.amount < 0;
+                  const displayAmount = isDebit ? -Math.abs(Number(entry.amount || 0)) : Math.abs(Number(entry.amount || 0));
+                  const displayBalance = Number(entry.balanceAfter ?? entry.balanceAfterAvailable ?? 0);
+                  return (
+                    <div
+                      key={entry.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#171A18]">
+                          {entry.description || typeLabel}
+                        </p>
+                        <p className="text-[11px] text-[#68716B]">
+                          {typeLabel} · {formatShortDate(entry.createdAt, language)}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <p
+                          className={`font-display text-sm font-bold ${
+                            displayAmount >= 0 ? 'text-[#174B3D]' : 'text-[#9F303F]'
+                          }`}
+                        >
+                          {displayAmount >= 0 ? '+' : ''}
+                          {formatRp(displayAmount)}
+                        </p>
+                        <p className="text-[10px] text-[#68716B]">
+                          {bi('Saldo:', 'Bal:')} {formatRp(displayBalance)}
+                        </p>
+                      </div>
                     </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <p
-                        className={`font-display text-sm font-bold ${
-                          entry.amount >= 0 ? 'text-[#174B3D]' : 'text-[#9F303F]'
-                        }`}
-                      >
-                        {entry.amount >= 0 ? '+' : ''}
-                        {formatRp(entry.amount)}
-                      </p>
-                      <p className="text-[10px] text-[#68716B]">
-                        {bi('Saldo:', 'Bal:')} {formatRp(entry.balanceAfter)}
-                      </p>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -827,35 +895,29 @@ export function AffiliateOrdersCommissionView({
           <Info className="h-4 w-4 text-[#174B3D]" aria-hidden="true" />
           <span>{bi('Penjelasan Status Komisi Resmi', 'Official Commission Status Guide')}</span>
         </div>
-        <div className="grid gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-[10px] bg-[#FEF7EC] border border-[#F0AD55]/30 p-2.5">
-            <span className="font-bold text-[#8F5810]">Pending</span>
+            <span className="font-bold text-[#8F5810]">MENUNGGU</span>
             <p className="mt-0.5 text-[#68716B]">
-              {bi('Pesanan sedang diproses/masa retur. Belum dapat dicairkan.', 'Order still settling. Not withdrawable.')}
+              {bi('Pesanan sedang diproses / masa retur. Belum dapat dicairkan.', 'Order still settling. Not withdrawable.')}
             </p>
           </div>
           <div className="rounded-[10px] bg-[#EEF4FF] border border-[#5B8DEF]/30 p-2.5">
-            <span className="font-bold text-[#2D5AB8]">Approved</span>
+            <span className="font-bold text-[#2D5AB8]">MEMENUHI SYARAT & DISETUJUI</span>
             <p className="mt-0.5 text-[#68716B]">
-              {bi('Terverifikasi lunas dan siap diajukan pencairan.', 'Verified & eligible for payout.')}
+              {bi('Pembayaran terverifikasi & disetujui Admin/Keuangan.', 'Verified & approved for payout.')}
             </p>
           </div>
           <div className="rounded-[10px] bg-[#EAF6E5] border border-[#CBE7BA] p-2.5">
-            <span className="font-bold text-[#174B3D]">Paid</span>
+            <span className="font-bold text-[#174B3D]">DAPAT DICAIRKAN & DIBAYAR</span>
             <p className="mt-0.5 text-[#68716B]">
-              {bi('Sudah dibayarkan ke rekening terdaftar.', 'Paid out to your bank account.')}
+              {bi('Sudah masuk saldo dompet atau telah ditransfer ke rekening.', 'Available in wallet or paid out.')}
             </p>
           </div>
           <div className="rounded-[10px] bg-[#FCEEEF] border border-[#E56D7C]/30 p-2.5">
-            <span className="font-bold text-[#9F303F]">Reversed</span>
+            <span className="font-bold text-[#9F303F]">DIBATALKAN / DIKEMBALIKAN</span>
             <p className="mt-0.5 text-[#68716B]">
-              {bi('Disesuaikan karena retur/refund pesanan.', 'Adjusted due to refund or return.')}
-            </p>
-          </div>
-          <div className="rounded-[10px] bg-[#F1F3F2] border border-[#E7EBE8] p-2.5">
-            <span className="font-bold text-[#68716B]">Cancelled</span>
-            <p className="mt-0.5 text-[#68716B]">
-              {bi('Pesanan dibatalkan sebelum dibayar.', 'Order cancelled prior to payment.')}
+              {bi('Pesanan batal atau disesuaikan karena retur/refund.', 'Cancelled or reversed on refund.')}
             </p>
           </div>
         </div>
@@ -870,24 +932,31 @@ export function AffiliateOrdersCommissionView({
             </h2>
           </div>
           <div className="flex flex-wrap gap-1.5" role="tablist">
-            {(['all', 'Pending', 'Approved', 'Paid', 'Reversed', 'Cancelled'] as const).map(
-              (st) => (
-                <button
-                  key={st}
-                  type="button"
-                  role="tab"
-                  aria-selected={commFilter === st}
-                  onClick={() => setCommFilter(st)}
-                  className={`min-h-[34px] rounded-[8px] px-2.5 text-xs font-semibold cursor-pointer ${
-                    commFilter === st
-                      ? 'bg-[#174B3D] text-[#FFFFFF]'
-                      : 'border border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]'
-                  }`}
-                >
-                  {st === 'all' ? bi('Semua', 'All') : st}
-                </button>
-              )
-            )}
+            {(
+              [
+                { id: 'all', label: bi('Semua', 'All') },
+                { id: 'Pending', label: bi('MENUNGGU', 'Pending') },
+                { id: 'Approved', label: bi('DISETUJUI / SIAP CAIR', 'Approved') },
+                { id: 'Paid', label: bi('DIBAYAR', 'Paid') },
+                { id: 'Reversed', label: bi('DIKEMBALIKAN', 'Reversed') },
+                { id: 'Cancelled', label: bi('DIBATALKAN', 'Cancelled') },
+              ] as const
+            ).map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                role="tab"
+                aria-selected={commFilter === st.id}
+                onClick={() => setCommFilter(st.id)}
+                className={`min-h-[34px] rounded-[8px] px-2.5 text-xs font-semibold cursor-pointer ${
+                  commFilter === st.id
+                    ? 'bg-[#174B3D] text-[#FFFFFF]'
+                    : 'border border-[#E7EBE8] bg-[#F8FAF8] text-[#68716B]'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
           </div>
         </div>
 

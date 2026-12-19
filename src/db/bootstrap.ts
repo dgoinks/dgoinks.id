@@ -1118,6 +1118,15 @@ export async function bootstrapTursoDatabase(options?: {
           { name: 'refunded_quantity', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
         ],
       },
+      {
+        table: 'affiliate_profiles',
+        columns: [
+          { name: 'bank_verification_status', sqlType: "TEXT NOT NULL DEFAULT 'UNSET'" },
+          { name: 'bank_verified_at', sqlType: 'TEXT' },
+          { name: 'bank_verified_by_user_id', sqlType: 'TEXT' },
+          { name: 'bank_verification_note', sqlType: 'TEXT' },
+        ],
+      },
     ];
 
     for (const spec of additiveTableColumns) {

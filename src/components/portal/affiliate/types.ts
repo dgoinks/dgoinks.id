@@ -25,9 +25,12 @@ export interface AffiliateProfileSummary {
 
 export interface AffiliateWalletLedgerItem {
   id: string;
-  entryType: string;
+  entryType?: string;
+  transactionType?: string;
+  direction?: 'credit' | 'debit' | string;
   amount: number;
-  balanceAfter: number;
+  balanceAfter?: number;
+  balanceAfterAvailable?: number;
   referenceType: string | null;
   referenceId: string | null;
   description: string | null;
@@ -48,6 +51,9 @@ export interface AffiliateBankProfile {
   bankName: string;
   bankAccountNumber: string;
   bankAccountHolder: string;
+  verificationStatus?: 'UNSET' | 'PENDING' | 'VERIFIED' | 'REJECTED' | string;
+  verifiedAt?: string | null;
+  verificationNote?: string | null;
 }
 
 export interface AffiliateLinkItem {
@@ -173,7 +179,13 @@ export interface AffiliatePromoMaterialItem {
 }
 
 export interface AffiliateOverviewData {
+  baseUrl?: string | null;
   defaultCommissionRateBps?: number;
+  settings?: {
+    defaultCommissionRateBps: number;
+    minimumPayoutIdr: number | null;
+    minimumPayoutConfigured: boolean;
+  };
   profile: AffiliateProfileSummary;
   wallet?: AffiliateWalletSummary;
   bankProfile?: AffiliateBankProfile;

@@ -215,32 +215,47 @@ describe('DGOINKS Guest & Member Affiliate Attribution + Commission Lifecycle E2
       cookie,
       body: { accepted: true, signatureText: opts.name },
     });
-    await apiReq(`/api/partnership/applications/${appId}/submit`, {
+    const submitRes = await apiReq(`/api/partnership/applications/${appId}/submit`, {
       method: 'POST',
       cookie,
       body: {},
     });
-    await apiReq(`/api/partnership/applications/${appId}/payment/initiate`, {
+    assert.equal(submitRes.status, 200, submitRes.rawText);
+
+    const initApprove = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { action: 'initial_approve', reason: 'Persetujuan awal valid untuk uji komisi.' },
+    });
+    assert.equal(initApprove.status, 200, initApprove.rawText);
+
+    const initPay = await apiReq(`/api/partnership/applications/${appId}/payment/initiate`, {
       method: 'POST',
       cookie,
       body: { paymentMethod: 'qris', amount: 50000 },
     });
-    await apiReq(`/api/partnership/applications/${appId}/payment/proof`, {
+    assert.ok(initPay.status === 200 || initPay.status === 201, initPay.rawText);
+
+    const proofRes = await apiReq(`/api/partnership/applications/${appId}/payment/proof`, {
       method: 'POST',
       cookie,
       body: { gatewayReference: `QR-${Date.now()}`, proofNotes: 'Lunas' },
     });
-    await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
+    assert.equal(proofRes.status, 200, proofRes.rawText);
+
+    const verifyPay = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
       body: { action: 'verify_payment', reason: 'Mutasi QRIS valid.' },
     });
-    const approve = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
+    assert.equal(verifyPay.status, 200, verifyPay.rawText);
+
+    const activate = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
-      body: { action: 'approve', activateImmediately: true, reason: 'Aktif untuk uji komisi.' },
+      body: { action: 'activate', reason: 'Aktif untuk uji komisi.' },
     });
-    assert.equal(approve.status, 200, approve.rawText);
+    assert.equal(activate.status, 200, activate.rawText);
 
     const ov = await apiReq('/api/affiliate/overview', { cookie });
     assert.equal(ov.status, 200, ov.rawText);
@@ -282,11 +297,16 @@ describe('DGOINKS Guest & Member Affiliate Attribution + Commission Lifecycle E2
     });
     assert.equal(fin.status, 201, fin.rawText);
     financeCookie = fin.cookie;
-    await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
+    const assignFin = await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
       method: 'PATCH',
       cookie: superAdminCookie,
-      body: { roleCode: 'finance_officer', secondaryRoles: [] },
+      body: {
+        roleCode: 'finance_officer',
+        secondaryRoles: [],
+        reason: 'Assign finance officer for guest affiliate tracking E2E test',
+      },
     });
+    assert.equal(assignFin.status, 200, assignFin.rawText);
 
     const resA = await onboardActiveReseller({
       name: 'Siti Reseller A',

@@ -46,6 +46,7 @@ const AFFILIATE_SETTING_KEYS = [
   'affiliate.attribution_window_days',
   'affiliate.attribution_model',
   'affiliate.registration_fee_idr',
+  'affiliate.minimum_payout_idr',
 ] as const;
 
 export function registerAffiliateCenterRoutes(app: Express) {
@@ -353,6 +354,95 @@ export function registerAffiliateCenterRoutes(app: Express) {
         return res.status(500).json({
           ok: false,
           message: err instanceof Error ? err.message : 'Gagal memperbarui status Affiliate.',
+        });
+      }
+    }
+  );
+
+  // 2b. Verifikasi Rekening Pencairan Affiliate
+  app.patch(
+    '/api/enterprise/affiliate-center/affiliates/:userId/verify-bank',
+    requireSameOriginForCookieMutation,
+    canUpdate,
+    async (req: AuthedRequest, res: Response) => {
+      const db = getDb()!;
+      const actor = req.authUser!;
+      const targetUserId = String(req.params.userId ?? '').trim();
+      const nextStatus = String(req.body?.bankVerificationStatus ?? '').trim().toUpperCase();
+      const note = String(req.body?.note ?? req.body?.reason ?? '').trim() || null;
+
+      if (!['VERIFIED', 'REJECTED', 'PENDING'].includes(nextStatus)) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Status verifikasi rekening harus VERIFIED, REJECTED, atau PENDING.',
+        });
+      }
+
+      try {
+        const rows = await db
+          .select()
+          .from(affiliateProfiles)
+          .where(eq(affiliateProfiles.userId, targetUserId))
+          .limit(1);
+        if (rows.length === 0) {
+          return res.status(404).json({ ok: false, message: 'Profil Affiliate tidak ditemukan.' });
+        }
+        const profile = rows[0];
+        if (
+          nextStatus === 'VERIFIED' &&
+          (!profile.bankName?.trim() ||
+            !profile.bankAccountNumber?.trim() ||
+            !profile.bankAccountHolder?.trim())
+        ) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Rekening bank Affiliate belum lengkap sehingga tidak dapat diverifikasi.',
+          });
+        }
+        const nowIso = new Date().toISOString();
+        await db
+          .update(affiliateProfiles)
+          .set({
+            bankVerificationStatus: nextStatus,
+            bankVerifiedAt: nextStatus === 'VERIFIED' ? nowIso : null,
+            bankVerifiedByUserId: nextStatus === 'VERIFIED' ? actor.id : null,
+            bankVerificationNote: note,
+            updatedAt: nowIso,
+          })
+          .where(eq(affiliateProfiles.id, profile.id));
+
+        await writeFinancialAuditLog(db, {
+          actorUserId: actor.id,
+          actorRole: actor.roleCode,
+          eventType: 'affiliate_bank_verification_updated',
+          action: `bank_${nextStatus.toLowerCase()}`,
+          targetTable: 'affiliate_profiles',
+          targetId: profile.id,
+          details: {
+            targetUserId,
+            bankName: profile.bankName,
+            accountLast4: profile.bankAccountNumber ? profile.bankAccountNumber.slice(-4) : null,
+            bankVerificationStatus: nextStatus,
+            note,
+          },
+        });
+
+        return res.json({
+          ok: true,
+          bankVerificationStatus: nextStatus,
+          bankVerifiedAt: nextStatus === 'VERIFIED' ? nowIso : null,
+          bankVerificationNote: note,
+          message:
+            nextStatus === 'VERIFIED'
+              ? 'Rekening pencairan Affiliate berhasil diverifikasi.'
+              : nextStatus === 'REJECTED'
+                ? 'Rekening pencairan Affiliate ditolak. Mitra diminta memperbarui data.'
+                : 'Status verifikasi rekening dikembalikan ke Menunggu Verifikasi.',
+        });
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui verifikasi rekening.',
         });
       }
     }
@@ -1135,6 +1225,8 @@ export function registerAffiliateCenterRoutes(app: Express) {
         attributionWindowDays: 30,
         attributionModel: 'last_click',
         registrationFeeIdr: 50000,
+        minimumPayoutIdr: null,
+        minimumPayoutConfigured: false,
       };
 
       for (const s of settingRows) {
@@ -1148,6 +1240,16 @@ export function registerAffiliateCenterRoutes(app: Express) {
         if (s.settingKey === 'affiliate.attribution_window_days') map.attributionWindowDays = Number(parsed) || 30;
         if (s.settingKey === 'affiliate.attribution_model') map.attributionModel = String(parsed || 'last_click');
         if (s.settingKey === 'affiliate.registration_fee_idr') map.registrationFeeIdr = Number(parsed) || 50000;
+        if (s.settingKey === 'affiliate.minimum_payout_idr') {
+          const minNum = Number(parsed);
+          if (Number.isInteger(minNum) && minNum > 0) {
+            map.minimumPayoutIdr = minNum;
+            map.minimumPayoutConfigured = true;
+          } else {
+            map.minimumPayoutIdr = null;
+            map.minimumPayoutConfigured = false;
+          }
+        }
       }
 
       return res.json({
@@ -1175,6 +1277,18 @@ export function registerAffiliateCenterRoutes(app: Express) {
       const windowDays = Number(req.body?.attributionWindowDays ?? 30);
       const attributionModel =
         req.body?.attributionModel === 'first_click' ? 'first_click' : 'last_click';
+      const hasMinPayoutProp = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'minimumPayoutIdr');
+      let minimumPayoutValue: number | null = null;
+      if (hasMinPayoutProp && req.body?.minimumPayoutIdr !== null && req.body?.minimumPayoutIdr !== '') {
+        const parsedMin = Number(req.body.minimumPayoutIdr);
+        if (!Number.isInteger(parsedMin) || parsedMin < 0 || parsedMin > 100000000) {
+          return res.status(400).json({
+            ok: false,
+            message: 'Batas minimum pencairan harus berupa bilangan bulat 0 - 100.000.000 IDR (atau kosongkan jika belum ditetapkan).',
+          });
+        }
+        minimumPayoutValue = parsedMin > 0 ? parsedMin : null;
+      }
 
       if (!Number.isInteger(rateBps) || rateBps < 0 || rateBps > 5000) {
         return res.status(400).json({
@@ -1193,6 +1307,9 @@ export function registerAffiliateCenterRoutes(app: Express) {
           { key: 'affiliate.attribution_window_days', value: windowDays },
           { key: 'affiliate.attribution_model', value: attributionModel },
         ];
+        if (hasMinPayoutProp) {
+          updates.push({ key: 'affiliate.minimum_payout_idr', value: minimumPayoutValue });
+        }
 
         for (const item of updates) {
           const existing = await db
@@ -1229,13 +1346,23 @@ export function registerAffiliateCenterRoutes(app: Express) {
           action: 'update_affiliate_commission_settings',
           targetTable: 'system_settings',
           targetId: 'affiliate.default_commission_rate_bps',
-          details: { rateBps, windowDays, attributionModel },
+          details: { rateBps, windowDays, attributionModel, ...(hasMinPayoutProp ? { minimumPayoutIdr: minimumPayoutValue } : {}) },
         });
 
         return res.json({
           ok: true,
-          message: 'Pengaturan komisi & atribusi Affiliate berhasil disimpan.',
-          settings: { defaultCommissionRateBps: rateBps, attributionWindowDays: windowDays, attributionModel },
+          message: 'Pengaturan komisi, atribusi, & minimum pencairan Affiliate berhasil disimpan.',
+          settings: {
+            defaultCommissionRateBps: rateBps,
+            attributionWindowDays: windowDays,
+            attributionModel,
+            ...(hasMinPayoutProp
+              ? {
+                  minimumPayoutIdr: minimumPayoutValue,
+                  minimumPayoutConfigured: Boolean(minimumPayoutValue && minimumPayoutValue > 0),
+                }
+              : {}),
+          },
         });
       } catch (err) {
         return res.status(500).json({

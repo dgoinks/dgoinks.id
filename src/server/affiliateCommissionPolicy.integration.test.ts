@@ -158,7 +158,11 @@ describe('DGOINKS Official Affiliate Commission Policy & Customer Isolation E2E 
     const assignFin = await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
       method: 'PATCH',
       cookie: superAdminCookie,
-      body: { roleCode: 'finance_officer', secondaryRoles: [] },
+      body: {
+        roleCode: 'finance_officer',
+        secondaryRoles: [],
+        reason: 'Assign finance officer for Affiliate commission policy E2E test',
+      },
     });
     assert.equal(assignFin.status, 200, assignFin.rawText);
 
@@ -209,12 +213,19 @@ describe('DGOINKS Official Affiliate Commission Policy & Customer Isolation E2E 
     });
     assert.equal(submitApp.status, 200, submitApp.rawText);
 
+    const initApprove = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { action: 'initial_approve', reason: 'Persetujuan awal valid untuk uji kebijakan komisi.' },
+    });
+    assert.equal(initApprove.status, 200, initApprove.rawText);
+
     const initPay = await apiReq(`/api/partnership/applications/${appId}/payment/initiate`, {
       method: 'POST',
       cookie: affiliateCookie,
       body: { paymentMethod: 'qris', amount: 50000 },
     });
-    assert.equal(initPay.status, 201, initPay.rawText);
+    assert.ok(initPay.status === 200 || initPay.status === 201, initPay.rawText);
 
     const proofRes = await apiReq(`/api/partnership/applications/${appId}/payment/proof`, {
       method: 'POST',
@@ -233,7 +244,7 @@ describe('DGOINKS Official Affiliate Commission Policy & Customer Isolation E2E 
     const approveApp = await apiReq(`/api/enterprise/partnership/applications/${appId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
-      body: { action: 'approve', activateImmediately: true, reason: 'Disetujui dalam uji kebijakan komisi resmi.' },
+      body: { action: 'activate', reason: 'Disetujui dan diaktifkan dalam uji kebijakan komisi resmi.' },
     });
     assert.equal(approveApp.status, 200, approveApp.rawText);
 

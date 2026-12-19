@@ -2457,18 +2457,31 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             .from(inventoryStocks)
             .groupBy(inventoryStocks.productId),
           db
-            .select({ valueJson: systemSettings.valueJson })
+            .select({ settingKey: systemSettings.settingKey, valueJson: systemSettings.valueJson })
             .from(systemSettings)
-            .where(eq(systemSettings.settingKey, 'affiliate.default_commission_rate_bps'))
-            .limit(1),
+            .where(
+              inArray(systemSettings.settingKey, [
+                'affiliate.default_commission_rate_bps',
+                'affiliate.minimum_payout_idr',
+              ])
+            ),
         ]);
 
         let rawRate: unknown = OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
-        if (defaultRateRows[0]?.valueJson != null) {
+        let minimumPayoutIdr: number | null = null;
+        for (const sRow of defaultRateRows) {
+          let parsedSetting: unknown = sRow.valueJson;
           try {
-            rawRate = JSON.parse(defaultRateRows[0].valueJson);
+            parsedSetting = JSON.parse(sRow.valueJson);
           } catch {
-            rawRate = defaultRateRows[0].valueJson;
+            parsedSetting = sRow.valueJson;
+          }
+          if (sRow.settingKey === 'affiliate.default_commission_rate_bps') {
+            rawRate = parsedSetting;
+          } else if (sRow.settingKey === 'affiliate.minimum_payout_idr') {
+            const minCandidate = Number(parsedSetting);
+            minimumPayoutIdr =
+              Number.isInteger(minCandidate) && minCandidate > 0 ? minCandidate : null;
           }
         }
         const parsedRate = Number(rawRate);
@@ -2476,6 +2489,7 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           Number.isInteger(parsedRate) && parsedRate > 0 && parsedRate <= 5000
             ? parsedRate
             : OFFICIAL_AFFILIATE_DEFAULT_RATE_BPS;
+        const minimumPayoutConfigured = minimumPayoutIdr !== null && minimumPayoutIdr > 0;
 
         const stockByProductId = new Map<string, number>();
         for (const row of stockRows) {
@@ -2584,16 +2598,26 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           };
         });
 
-        // Attach QR Data URL for primary storefront link
+        const envAppUrl = String(process.env.APP_URL ?? '').trim().replace(/\/+$/, '');
+        const reqHost = req.get('host')?.trim() ?? '';
+        const officialBaseUrl =
+          envAppUrl && envAppUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envAppUrl)
+            ? envAppUrl
+            : reqHost
+              ? `${req.protocol}://${reqHost}`
+              : '';
+
+        // Attach QR Data URL for primary storefront link using configured origin only (never invent domain)
         const linksWithQr = await Promise.all(
           links.map(async (lnk) => {
             const sharePath = lnk.targetPath || `/#products?ref=${encodeURIComponent(lnk.linkCode)}`;
+            const trackingPath = `/api/r/${encodeURIComponent(lnk.linkCode)}`;
+            const absoluteTrackingUrl = officialBaseUrl
+              ? `${officialBaseUrl}${trackingPath}`
+              : trackingPath;
             let qrDataUrl: string | null = null;
             try {
-              qrDataUrl = await QRCode.toDataURL(
-                `${req.protocol}://${req.get('host') || 'dgoinks.id'}/api/r/${lnk.linkCode}`,
-                { width: 220, margin: 1 }
-              );
+              qrDataUrl = await QRCode.toDataURL(absoluteTrackingUrl, { width: 220, margin: 1 });
             } catch {
               qrDataUrl = null;
             }
@@ -2724,10 +2748,9 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
           .filter((p) => p.status === 'requested' || p.status === 'approved')
           .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
         const walletAvailable = Number(walletRow?.availableBalance ?? 0);
-        const availableForPayout = Math.max(
-          0,
-          Math.max(walletAvailable, approvedCommissionBalance) - activeReservedPayouts
-        );
+        const authoritativeBalance =
+          ledgerRows.length > 0 ? walletAvailable : approvedCommissionBalance;
+        const availableForPayout = Math.max(0, authoritativeBalance - activeReservedPayouts);
         const guestOrdersCount = enrichedOrders.filter((o) => o.customerType === 'guest').length;
         const memberOrdersCount = enrichedOrders.filter((o) => o.customerType === 'member').length;
 
@@ -2757,10 +2780,28 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
         }));
 
         const ppBank = partnerProfileRows[0] ?? null;
+        const resolvedBankName = profile.bankName || ppBank?.bankName || '';
+        const resolvedBankAccountNumber = profile.bankAccountNumber || ppBank?.bankAccountNumber || '';
+        const resolvedBankAccountHolder = profile.bankAccountHolder || ppBank?.bankAccountHolder || '';
+        const hasBankDetails = Boolean(
+          resolvedBankName && resolvedBankAccountNumber && resolvedBankAccountHolder
+        );
+        const resolvedBankVerificationStatus =
+          profile.bankVerificationStatus && profile.bankVerificationStatus !== 'UNSET'
+            ? profile.bankVerificationStatus
+            : hasBankDetails
+              ? 'PENDING'
+              : 'UNSET';
 
         return res.json({
           ok: true,
+          baseUrl: officialBaseUrl || null,
           defaultCommissionRateBps,
+          settings: {
+            defaultCommissionRateBps,
+            minimumPayoutIdr,
+            minimumPayoutConfigured,
+          },
           profile: {
             ...profile,
             totalClicks: totalClicksActual,
@@ -2788,12 +2829,24 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             reservedBalance: activeReservedPayouts,
             totalCredited: Number(walletRow?.totalCredited ?? totalCommissionEarned),
             totalPaidOut,
-            ledgerEntries: ledgerRows,
+            ledgerEntries: ledgerRows.map((entry) => {
+              const rawAmount = Number(entry.amount || 0);
+              const isDebit = String(entry.direction || '').toLowerCase() === 'debit';
+              return {
+                ...entry,
+                entryType: entry.transactionType || 'MUTASI',
+                amount: isDebit ? -Math.abs(rawAmount) : Math.abs(rawAmount),
+                balanceAfter: Number(entry.balanceAfterAvailable ?? 0),
+              };
+            }),
           },
           bankProfile: {
-            bankName: ppBank?.bankName ?? '',
-            bankAccountNumber: ppBank?.bankAccountNumber ?? '',
-            bankAccountHolder: ppBank?.bankAccountHolder ?? '',
+            bankName: resolvedBankName,
+            bankAccountNumber: resolvedBankAccountNumber,
+            bankAccountHolder: resolvedBankAccountHolder,
+            verificationStatus: resolvedBankVerificationStatus,
+            verifiedAt: profile.bankVerifiedAt ?? null,
+            verificationNote: profile.bankVerificationNote ?? null,
           },
           links: linksWithQr,
           recentClicks,
@@ -3028,6 +3081,37 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
 
       try {
         const nowIso = new Date().toISOString();
+        const affRows = await db
+          .select()
+          .from(affiliateProfiles)
+          .where(eq(affiliateProfiles.userId, user.id))
+          .limit(1);
+        const currentAff = affRows[0] ?? null;
+        const bankChanged =
+          !currentAff ||
+          currentAff.bankName !== bankName ||
+          currentAff.bankAccountNumber !== bankAccountNumber ||
+          currentAff.bankAccountHolder !== bankAccountHolder;
+        const nextVerificationStatus = bankChanged
+          ? 'PENDING'
+          : currentAff.bankVerificationStatus || 'PENDING';
+
+        if (currentAff) {
+          await db
+            .update(affiliateProfiles)
+            .set({
+              bankName,
+              bankAccountNumber,
+              bankAccountHolder,
+              bankVerificationStatus: nextVerificationStatus,
+              bankVerifiedAt: bankChanged ? null : currentAff.bankVerifiedAt,
+              bankVerifiedByUserId: bankChanged ? null : currentAff.bankVerifiedByUserId,
+              bankVerificationNote: bankChanged ? null : currentAff.bankVerificationNote,
+              updatedAt: nowIso,
+            })
+            .where(eq(affiliateProfiles.id, currentAff.id));
+        }
+
         const existing = await db
           .select()
           .from(partnerProfiles)
@@ -3044,14 +3128,31 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
             })
             .where(eq(partnerProfiles.id, existing[0].id));
         }
-        await writeAuditLog(db, user.id, 'affiliate_bank_profile_updated', 'partner_profiles', existing[0]?.id ?? user.id, {
-          bankName,
-          bankAccountNumberMasked: bankAccountNumber.slice(-4),
-        });
+        await writeAuditLog(
+          db,
+          user.id,
+          'affiliate_bank_profile_updated',
+          'affiliate_profiles',
+          currentAff?.id ?? existing[0]?.id ?? user.id,
+          {
+            bankName,
+            bankAccountNumberMasked: bankAccountNumber.slice(-4),
+            bankVerificationStatus: nextVerificationStatus,
+          }
+        );
         return res.json({
           ok: true,
-          bankProfile: { bankName, bankAccountNumber, bankAccountHolder },
-          message: 'Data rekening pencairan Affiliate berhasil disimpan.',
+          bankProfile: {
+            bankName,
+            bankAccountNumber,
+            bankAccountHolder,
+            verificationStatus: nextVerificationStatus,
+            verifiedAt: bankChanged ? null : currentAff?.bankVerifiedAt ?? null,
+            verificationNote: bankChanged ? null : currentAff?.bankVerificationNote ?? null,
+          },
+          message: bankChanged
+            ? 'Data rekening pencairan Affiliate berhasil disimpan dan menunggu verifikasi Admin.'
+            : 'Data rekening pencairan Affiliate berhasil diperbarui.',
         });
       } catch (err) {
         return res.status(500).json({
@@ -3075,10 +3176,10 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       const bankAccountHolder = String(req.body?.bankAccountHolder ?? '').trim();
       const notes = String(req.body?.notes ?? '').trim() || null;
 
-      if (requestedAmount < 10000) {
+      if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
         return res.status(400).json({
           ok: false,
-          message: 'Minimal pengajuan pencairan komisi adalah Rp10.000.',
+          message: 'Nominal pencairan harus lebih besar dari Rp0.',
         });
       }
       if (!bankName || !bankAccountNumber || !bankAccountHolder) {
@@ -3089,72 +3190,152 @@ export function registerUnifiedPartnershipRoutes(app: Express) {
       }
 
       try {
-        const [affRows, commRows, walletRows, userPayouts] = await Promise.all([
-          db
-            .select()
-            .from(affiliateProfiles)
-            .where(eq(affiliateProfiles.userId, user.id))
-            .limit(1),
-          db
-            .select()
-            .from(commissionRecords)
-            .where(eq(commissionRecords.partnerUserId, user.id)),
-          db
-            .select()
-            .from(partnerWallets)
-            .where(eq(partnerWallets.userId, user.id))
-            .limit(1),
-          db
-            .select()
-            .from(affiliatePayoutRequests)
-            .where(eq(affiliatePayoutRequests.userId, user.id)),
-        ]);
-
-        if (affRows.length === 0) {
-          return res.status(404).json({ ok: false, message: 'Affiliate profile not found.' });
+        const minSettingRows = await db
+          .select({ valueJson: systemSettings.valueJson })
+          .from(systemSettings)
+          .where(eq(systemSettings.settingKey, 'affiliate.minimum_payout_idr'))
+          .limit(1);
+        let configuredMinimumPayout = 0;
+        if (minSettingRows[0]?.valueJson != null) {
+          try {
+            const parsedMin = Number(JSON.parse(minSettingRows[0].valueJson));
+            if (Number.isInteger(parsedMin) && parsedMin > 0) {
+              configuredMinimumPayout = parsedMin;
+            }
+          } catch {
+            configuredMinimumPayout = 0;
+          }
         }
-        const profile = affRows[0];
-        const approvedCommSum = commRows
-          .filter((c) => (c.status === 'approved' || c.status === 'credited') && !c.paidAt)
-          .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
-        const committed = userPayouts
-          .filter((p) => p.status === 'requested' || p.status === 'approved')
-          .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
-        const walletBalance = Number(walletRows[0]?.availableBalance ?? 0);
-        const available = Math.max(0, Math.max(walletBalance, approvedCommSum) - committed);
-
-        if (requestedAmount > available) {
+        if (configuredMinimumPayout > 0 && requestedAmount < configuredMinimumPayout) {
           return res.status(400).json({
             ok: false,
-            message: `Saldo komisi tersedia (${available.toLocaleString('id-ID')} IDR) tidak mencukupi untuk pencairan ini. Komisi Pending tidak dapat dicairkan.`,
+            message: `Minimal pengajuan pencairan komisi yang ditetapkan perusahaan adalah Rp${configuredMinimumPayout.toLocaleString('id-ID')}.`,
           });
         }
 
-        const payoutId = crypto.randomUUID();
-        const payoutNumber = generateDocCode('POUT');
-        await db.insert(affiliatePayoutRequests).values({
-          id: payoutId,
-          payoutNumber,
-          affiliateProfileId: profile.id,
-          userId: user.id,
-          requestedAmount,
-          currency: 'IDR',
-          bankName,
-          bankAccountNumber,
-          bankAccountHolder,
-          status: 'requested',
-          notes,
+        const payoutResult = await db.transaction(async (tx) => {
+          const [affRows, commRows, walletRows, userPayouts] = await Promise.all([
+            tx
+              .select()
+              .from(affiliateProfiles)
+              .where(eq(affiliateProfiles.userId, user.id))
+              .limit(1),
+            tx
+              .select()
+              .from(commissionRecords)
+              .where(eq(commissionRecords.partnerUserId, user.id)),
+            tx
+              .select()
+              .from(partnerWallets)
+              .where(eq(partnerWallets.userId, user.id))
+              .limit(1),
+            tx
+              .select()
+              .from(affiliatePayoutRequests)
+              .where(eq(affiliatePayoutRequests.userId, user.id)),
+          ]);
+
+          if (affRows.length === 0) {
+            return {
+              ok: false as const,
+              status: 404,
+              message: 'Profil Affiliate tidak ditemukan.',
+            };
+          }
+          const profile = affRows[0];
+
+          if (
+            profile.bankVerificationStatus === 'REJECTED' &&
+            profile.bankAccountNumber === bankAccountNumber
+          ) {
+            return {
+              ok: false as const,
+              status: 400,
+              message:
+                'Rekening bank ini ditolak saat verifikasi Admin. Silakan perbarui data rekening Anda terlebih dahulu.',
+            };
+          }
+
+          const walletRow = walletRows[0] ?? null;
+          const existingLedger = walletRow
+            ? await tx
+                .select({ id: walletLedger.id })
+                .from(walletLedger)
+                .where(eq(walletLedger.walletId, walletRow.id))
+                .limit(1)
+            : [];
+
+          const approvedCommSum = commRows
+            .filter((c) => (c.status === 'approved' || c.status === 'credited') && !c.paidAt)
+            .reduce((sum, c) => sum + Number(c.commissionAmount || 0), 0);
+          const committed = userPayouts
+            .filter((p) => p.status === 'requested' || p.status === 'approved')
+            .reduce((sum, p) => sum + Number(p.requestedAmount || 0), 0);
+          const authoritativeBalance =
+            existingLedger.length > 0
+              ? Number(walletRow?.availableBalance ?? 0)
+              : approvedCommSum;
+          const available = Math.max(0, authoritativeBalance - committed);
+
+          if (requestedAmount > available) {
+            return {
+              ok: false as const,
+              status: 400,
+              message: `Saldo komisi tersedia (${available.toLocaleString('id-ID')} IDR) tidak mencukupi untuk pencairan ini. Komisi Pending tidak dapat dicairkan.`,
+            };
+          }
+
+          const payoutId = crypto.randomUUID();
+          const payoutNumber = generateDocCode('POUT');
+          await tx.insert(affiliatePayoutRequests).values({
+            id: payoutId,
+            payoutNumber,
+            affiliateProfileId: profile.id,
+            userId: user.id,
+            requestedAmount,
+            currency: 'IDR',
+            bankName,
+            bankAccountNumber,
+            bankAccountHolder,
+            status: 'requested',
+            notes,
+          });
+
+          return {
+            ok: true as const,
+            payoutId,
+            payoutNumber,
+            bankVerificationStatus: profile.bankVerificationStatus,
+          };
         });
 
-        await writeAuditLog(db, user.id, 'affiliate_payout_requested', 'affiliate_payout_requests', payoutId, {
-          payoutNumber,
-          requestedAmount,
-        });
+        if (!payoutResult.ok) {
+          return res.status(payoutResult.status).json({
+            ok: false,
+            message: payoutResult.message,
+          });
+        }
+
+        await writeAuditLog(
+          db,
+          user.id,
+          'affiliate_payout_requested',
+          'affiliate_payout_requests',
+          payoutResult.payoutId,
+          {
+            payoutNumber: payoutResult.payoutNumber,
+            requestedAmount,
+            bankVerificationStatus: payoutResult.bankVerificationStatus,
+          }
+        );
 
         return res.status(201).json({
           ok: true,
-          payoutNumber,
-          message: 'Pengajuan pencairan komisi dikirim ke tim Keuangan PT AINK JAYA SEJAHTERA.',
+          payoutNumber: payoutResult.payoutNumber,
+          message:
+            payoutResult.bankVerificationStatus === 'VERIFIED'
+              ? 'Pengajuan pencairan komisi dikirim ke tim Keuangan PT AINK JAYA SEJAHTERA.'
+              : 'Pengajuan pencairan dikirim. Tim Keuangan akan memverifikasi data rekening bank Anda sebelum melakukan transfer.',
         });
       } catch (err) {
         return res.status(500).json({

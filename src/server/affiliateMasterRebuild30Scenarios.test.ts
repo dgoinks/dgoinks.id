@@ -246,11 +246,16 @@ describe('DGOINKS Affiliate Reseller Master Rebuild — 30 Comprehensive E2E Sce
     });
     assert.equal(fin.status, 201, fin.rawText);
     financeCookie = fin.cookie;
-    await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
+    const assignFin = await apiReq(`/api/enterprise/users/${fin.data.user.id}`, {
       method: 'PATCH',
       cookie: superAdminCookie,
-      body: { roleCode: 'finance_officer', secondaryRoles: [] },
+      body: {
+        roleCode: 'finance_officer',
+        secondaryRoles: [],
+        reason: 'Assign finance officer for Affiliate Master30 E2E test',
+      },
     });
+    assert.equal(assignFin.status, 200, assignFin.rawText);
 
     // DGOINKS HUB onboarding (must remain 100% intact!)
     const hubUser = await apiReq('/api/auth/register', {
