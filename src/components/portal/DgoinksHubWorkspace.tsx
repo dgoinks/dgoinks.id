@@ -67,9 +67,9 @@ import {
   HubDeliveryOrdersPanel,
   HubIncomingOrdersPanel,
   HubPickupPointPanel,
-  HubPosPanel,
-  HubTransactionsPanel,
 } from './hub/HubFulfillmentPosPanels';
+import { HubPosCashierView } from './hub/HubPosCashierView';
+import { HubTransactionsHistoryPanel } from './hub/HubTransactionsHistoryPanel';
 import {
   HubCustomersPanel,
   HubHelpCenterPanel,
@@ -914,8 +914,13 @@ export function DgoinksHubWorkspace({
 
             {currentView === 'pos' ? (
               serviceFlags.posEnabled ? (
-                <HubPosPanel
+                <HubPosCashierView
                   cashPaymentEnabled={serviceFlags.cashPaymentEnabled}
+                  hubName={identity.hubName}
+                  hubCode={identity.hubCode}
+                  cashierName={user.fullName || identity.ownerName}
+                  unreadNotificationsCount={liveUnreadCount}
+                  onOpenNotifications={() => navigateView('notifications')}
                   onRefreshDashboard={refreshDashboardOnly}
                   onSelectMenu={(m) => navigateView(m as HubExtendedViewKey)}
                 />
@@ -924,7 +929,9 @@ export function DgoinksHubWorkspace({
               )
             ) : null}
 
-            {currentView === 'transactions' ? <HubTransactionsPanel /> : null}
+            {currentView === 'transactions' ? (
+              <HubTransactionsHistoryPanel onRefreshDashboard={refreshDashboardOnly} />
+            ) : null}
 
             {currentView === 'customers' ? <HubCustomersPanel /> : null}
 

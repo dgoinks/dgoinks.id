@@ -80,7 +80,7 @@ export function HubResponsiveSheet({
               {title}
             </h3>
             {subtitle ? (
-              <p className="mt-0.5 text-xs text-[#68716B] truncate">{subtitle}</p>
+              <p className="mt-0.5 text-xs leading-snug text-[#68716B]">{subtitle}</p>
             ) : null}
           </div>
           <button

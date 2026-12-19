@@ -865,7 +865,7 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     assert.equal(walkinPos.data.transaction.totalAmount, 55000);
     assert.equal(walkinPos.data.transaction.changeAmount, 45000);
 
-    // Registered Member POS sale (uses memberPrice 50000)
+    // Registered Member POS sale (uses memberPrice 50000, QRIS starts pending verification and reserves 1 unit)
     const memberPos = await apiJson('/api/hub/pos/transactions', {
       method: 'POST',
       cookie: hubACookie,
@@ -880,6 +880,19 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     });
     assert.equal(memberPos.status, 201);
     assert.equal(memberPos.data.transaction.totalAmount, 50000);
+    assert.equal(memberPos.data.requiresPaymentVerification, true);
+    assert.equal(memberPos.data.transaction.canonicalPaymentStatus, 'MENUNGGU_PEMBAYARAN');
+
+    const verifyMemberPos = await apiJson(
+      `/api/hub/pos/transactions/${memberPos.data.transaction.id}/verify-payment`,
+      {
+        method: 'POST',
+        cookie: hubACookie,
+        body: { decision: 'verify', paymentReference: 'QRIS-TEST-001' },
+      }
+    );
+    assert.equal(verifyMemberPos.status, 200);
+    assert.equal(verifyMemberPos.data.canonicalPaymentStatus, 'BERHASIL');
 
     // Legacy reseller_stock_purchase MUST be blocked (410 Gone) under Zero-Stock Affiliate policy
     const blockedResellerStockPos = await apiJson('/api/hub/pos/transactions', {
@@ -896,7 +909,7 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     });
     assert.equal(blockedResellerStockPos.status, 410);
 
-    // Direct 2-unit Guest POS sale at retail price 55000 = 110000
+    // Direct 2-unit Guest POS sale at retail price 55000 = 110000 (bank_transfer -> verify)
     const walkinBulkPos = await apiJson('/api/hub/pos/transactions', {
       method: 'POST',
       cookie: hubACookie,
@@ -910,6 +923,18 @@ describe('DGOINKS Hub Full Lifecycle, Warehouse, Dropship, Pickup, POS & Securit
     });
     assert.equal(walkinBulkPos.status, 201);
     assert.equal(walkinBulkPos.data.transaction.totalAmount, 110000);
+    assert.equal(walkinBulkPos.data.requiresPaymentVerification, true);
+
+    const verifyBulkPos = await apiJson(
+      `/api/hub/pos/transactions/${walkinBulkPos.data.transaction.id}/verify-payment`,
+      {
+        method: 'POST',
+        cookie: hubACookie,
+        body: { decision: 'verify', paymentReference: 'TRF-TEST-002' },
+      }
+    );
+    assert.equal(verifyBulkPos.status, 200);
+    assert.equal(verifyBulkPos.data.canonicalPaymentStatus, 'BERHASIL');
 
     // Hub A stock A: 25 - 1 - 1 - 2 = 21
     const invAfterPos = await apiJson('/api/hub/inventory', { cookie: hubACookie });

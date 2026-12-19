@@ -381,6 +381,12 @@ describe('PROMPT 02 — DGOINKS Hub Mobile Operational Workflow Integration Test
       cookie: affiliateCookie,
       body: {},
     });
+    const rslInitApprove = await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { action: 'initial_approve', reason: 'Syarat lengkap, buka tagihan Rp50.000.' },
+    });
+    assert.equal(rslInitApprove.status, 200, JSON.stringify(rslInitApprove.data));
     await apiJson(`/api/partnership/applications/${appRslId}/payment/initiate`, {
       method: 'POST',
       cookie: affiliateCookie,
@@ -391,17 +397,20 @@ describe('PROMPT 02 — DGOINKS Hub Mobile Operational Workflow Integration Test
       cookie: affiliateCookie,
       body: { gatewayReference: 'QR-P02-AFF', proofNotes: 'Lunas' },
     });
-    await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
+    const rslVerPay = await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
       body: { action: 'verify_payment', reason: 'Valid QRIS' },
     });
-    await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
+    assert.equal(rslVerPay.status, 200, JSON.stringify(rslVerPay.data));
+    const rslApprove = await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
       body: { action: 'approve', activateImmediately: true, reason: 'Aktif' },
     });
+    assert.equal(rslApprove.status, 200, JSON.stringify(rslApprove.data));
     const affOv = await apiJson('/api/affiliate/overview', { cookie: affiliateCookie });
+    assert.equal(affOv.status, 200, JSON.stringify(affOv.data));
     affiliateCode = affOv.data.profile.affiliateCode;
     assert.ok(affiliateCode);
 
@@ -854,6 +863,17 @@ describe('PROMPT 02 — DGOINKS Hub Mobile Operational Workflow Integration Test
     assert.equal(goodPos.data.transaction.totalAmount, 575000);
     assert.equal(goodPos.data.transaction.authorizedPromoCode, 'DGO10');
     assert.equal(goodPos.data.transaction.paymentReference, 'QRIS-REF-8821');
+    assert.equal(goodPos.data.requiresPaymentVerification, true);
+
+    const verifyGoodPos = await apiJson(
+      `/api/hub/pos/transactions/${goodPos.data.transaction.id}/verify-payment`,
+      {
+        method: 'POST',
+        cookie: hubACookie,
+        body: { decision: 'verify', paymentReference: 'QRIS-REF-8821' },
+      }
+    );
+    assert.equal(verifyGoodPos.status, 200, JSON.stringify(verifyGoodPos.data));
 
     const db = getDb()!;
     const hubLowStockNotifs = await db
@@ -963,6 +983,16 @@ describe('PROMPT 02 — DGOINKS Hub Mobile Operational Workflow Integration Test
     });
     assert.equal(posAff.status, 201, JSON.stringify(posAff.data));
     const posOrdId = posAff.data.transaction.orderId;
+
+    const verifyPosAff = await apiJson(
+      `/api/hub/pos/transactions/${posAff.data.transaction.id}/verify-payment`,
+      {
+        method: 'POST',
+        cookie: hubACookie,
+        body: { decision: 'verify', paymentReference: 'QRIS-AFF-001' },
+      }
+    );
+    assert.equal(verifyPosAff.status, 200, JSON.stringify(verifyPosAff.data));
 
     const refRes = await apiJson(`/api/hub/orders/${posOrdId}/refund`, {
       method: 'POST',

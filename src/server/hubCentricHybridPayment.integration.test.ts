@@ -342,6 +342,12 @@ describe('DGOINKS Hub-Centric Hybrid Payment System Integration Tests (20 Scenar
       cookie: resellerCookie,
       body: {},
     });
+    const rslInitApprove = await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
+      method: 'POST',
+      cookie: superAdminCookie,
+      body: { action: 'initial_approve', reason: 'Syarat lengkap, buka tagihan Rp50.000.' },
+    });
+    assert.equal(rslInitApprove.status, 200, JSON.stringify(rslInitApprove.data));
     await apiJson(`/api/partnership/applications/${appRslId}/payment/initiate`, {
       method: 'POST',
       cookie: resellerCookie,
@@ -352,19 +358,21 @@ describe('DGOINKS Hub-Centric Hybrid Payment System Integration Tests (20 Scenar
       cookie: resellerCookie,
       body: { gatewayReference: 'QR-HYB-RSL', proofNotes: 'Lunas' },
     });
-    await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
+    const rslVerPay = await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
       body: { action: 'verify_payment', reason: 'Valid QRIS' },
     });
+    assert.equal(rslVerPay.status, 200, JSON.stringify(rslVerPay.data));
     const rslApprove = await apiJson(`/api/enterprise/partnership/applications/${appRslId}/action`, {
       method: 'POST',
       cookie: superAdminCookie,
       body: { action: 'approve', activateImmediately: true, reason: 'Aktif' },
     });
-    assert.equal(rslApprove.status, 200);
+    assert.equal(rslApprove.status, 200, JSON.stringify(rslApprove.data));
 
     const affOv = await apiJson('/api/affiliate/overview', { cookie: resellerCookie });
+    assert.equal(affOv.status, 200, JSON.stringify(affOv.data));
     resellerCode = affOv.data.profile.affiliateCode;
     assert.ok(resellerCode);
 
@@ -868,9 +876,26 @@ describe('DGOINKS Hub-Centric Hybrid Payment System Integration Tests (20 Scenar
     });
     assert.equal(posRes.status, 201, JSON.stringify(posRes.data));
     assert.equal(posRes.data.transaction.affiliateCode, resellerCode);
+    assert.equal(posRes.data.requiresPaymentVerification, true);
     const posOrderId = posRes.data.transaction.orderId;
 
     const db = getDb()!;
+    const preVerifyComms = await db
+      .select()
+      .from(commissionRecords)
+      .where(eq(commissionRecords.sourceOrderId, posOrderId));
+    assert.equal(preVerifyComms.length, 0, 'Unverified POS QRIS must not create commission before payment verification');
+
+    const verifyPosRes = await apiJson(
+      `/api/hub/pos/transactions/${posRes.data.transaction.id}/verify-payment`,
+      {
+        method: 'POST',
+        cookie: hubACookie,
+        body: { decision: 'verify', paymentReference: 'QRIS-HYB-14A' },
+      }
+    );
+    assert.equal(verifyPosRes.status, 200, JSON.stringify(verifyPosRes.data));
+
     const posComms = await db
       .select()
       .from(commissionRecords)

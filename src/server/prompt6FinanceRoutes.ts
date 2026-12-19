@@ -1343,6 +1343,152 @@ export async function cancelOrReverseOrderCommissions(
   return { cancelledCount, reversedCount };
 }
 
+export async function partiallyReverseOrderCommissions(
+  db: DbInstance,
+  params: {
+    orderId: string;
+    refundDeltaAmount: number;
+    orderTotalAmount: number;
+    actorUserId: string | null;
+    reason: string;
+    idempotencyToken: string;
+  }
+): Promise<{ adjustedCount: number; totalCommissionReduced: number }> {
+  if (params.orderTotalAmount <= 0 || params.refundDeltaAmount <= 0) {
+    return { adjustedCount: 0, totalCommissionReduced: 0 };
+  }
+  const ratio = Math.min(1, params.refundDeltaAmount / params.orderTotalAmount);
+  if (ratio >= 0.9999) {
+    const full = await cancelOrReverseOrderCommissions(
+      db,
+      params.orderId,
+      params.actorUserId,
+      params.reason
+    );
+    return { adjustedCount: full.cancelledCount + full.reversedCount, totalCommissionReduced: 0 };
+  }
+
+  const existing = await db
+    .select()
+    .from(commissionRecords)
+    .where(eq(commissionRecords.sourceOrderId, params.orderId));
+
+  let adjustedCount = 0;
+  let totalCommissionReduced = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const comm of existing) {
+    if (comm.status === 'cancelled' || comm.status === 'rejected' || comm.status === 'reversed') {
+      continue;
+    }
+    const reduction = Math.min(comm.commissionAmount, Math.max(0, Math.round(comm.commissionAmount * ratio)));
+    if (reduction <= 0) continue;
+
+    const remaining = Math.max(0, comm.commissionAmount - reduction);
+    if (remaining === 0) {
+      await cancelOrReverseOrderCommissions(db, params.orderId, params.actorUserId, params.reason);
+      adjustedCount += 1;
+      totalCommissionReduced += comm.commissionAmount;
+      continue;
+    }
+
+    const ledgerIdem = `PARTIAL_REV:${comm.id}:${params.idempotencyToken}`;
+    const dupLedger = await db
+      .select({ id: walletLedger.id })
+      .from(walletLedger)
+      .where(eq(walletLedger.idempotencyKey, ledgerIdem))
+      .limit(1);
+    if (dupLedger.length > 0) continue;
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(commissionRecords)
+        .set({
+          commissionAmount: remaining,
+          decisionNotes: `${comm.decisionNotes ? `${comm.decisionNotes} | ` : ''}Partial refund -Rp ${reduction.toLocaleString('id-ID')}: ${params.reason}`,
+          updatedAt: nowIso,
+        })
+        .where(eq(commissionRecords.id, comm.id));
+
+      if (comm.status === 'credited') {
+        const wallet = await ensureWalletExistsInTx(tx, comm.partnerId, comm.partnerUserId, comm.currency);
+        const beforeAvail = wallet.availableBalance;
+        const afterAvail = beforeAvail - reduction;
+        await tx.insert(walletLedger).values({
+          id: crypto.randomUUID(),
+          walletId: wallet.id,
+          partnerId: comm.partnerId,
+          entryNumber: generateFinanceCode('LDG'),
+          transactionType: 'COMMISSION_REVERSAL',
+          direction: 'debit',
+          amount: reduction,
+          balanceBeforeAvailable: beforeAvail,
+          balanceAfterAvailable: afterAvail,
+          balanceBeforeReserved: wallet.reservedBalance,
+          balanceAfterReserved: wallet.reservedBalance,
+          referenceType: 'commission_partial_reversal',
+          referenceId: comm.id,
+          idempotencyKey: ledgerIdem,
+          description: `Pembalikan sebagian komisi ${comm.commissionNumber}: ${params.reason}`,
+          createdByUserId: params.actorUserId,
+          approvedByUserId: params.actorUserId,
+        });
+        await recalculateAndSyncWalletInTx(tx, wallet.id, comm.partnerId, nowIso);
+      } else {
+        const walletRows = await tx
+          .select()
+          .from(partnerWallets)
+          .where(eq(partnerWallets.partnerId, comm.partnerId))
+          .limit(1);
+        if (walletRows[0]) {
+          await recalculateAndSyncWalletInTx(tx, walletRows[0].id, comm.partnerId, nowIso);
+        }
+      }
+
+      await tx.insert(commissionStatusHistory).values({
+        id: crypto.randomUUID(),
+        commissionId: comm.id,
+        fromStatus: comm.status,
+        toStatus: comm.status,
+        actorUserId: params.actorUserId,
+        reason: `Penyesuaian partial refund -Rp ${reduction.toLocaleString('id-ID')}: ${params.reason}`,
+      });
+
+      if (comm.partnerTier === 'reseller') {
+        await tx
+          .update(affiliateProfiles)
+          .set({
+            totalCommissionEarned: sql`MAX(0, ${affiliateProfiles.totalCommissionEarned} - ${reduction})`,
+            updatedAt: nowIso,
+          })
+          .where(eq(affiliateProfiles.userId, comm.partnerUserId));
+      }
+    });
+
+    adjustedCount += 1;
+    totalCommissionReduced += reduction;
+
+    await writeFinancialAuditLog(db, {
+      actorUserId: params.actorUserId,
+      eventType: 'commission',
+      action: 'commission_partial_reversed_refund',
+      targetTable: 'commission_records',
+      targetId: comm.id,
+      amount: reduction,
+      currency: comm.currency,
+      details: {
+        commissionNumber: comm.commissionNumber,
+        orderId: params.orderId,
+        reduction,
+        remaining,
+        reason: params.reason,
+      },
+    });
+  }
+
+  return { adjustedCount, totalCommissionReduced };
+}
+
 /**
  * Automatically approves and credits pending_review affiliate commissions when order delivery completes,
  * if affiliate.attribution_policy.autoApproveOnDelivery is enabled. Strictly idempotent per commission.

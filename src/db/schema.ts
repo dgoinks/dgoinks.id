@@ -2667,6 +2667,20 @@ export const hubPosTransactions = sqliteTable(
     affiliateCode: text('affiliate_code'),
     affiliateUserId: text('affiliate_user_id'),
     affiliateClickId: text('affiliate_click_id'),
+    posSessionId: text('pos_session_id'),
+    idempotencyKey: text('idempotency_key'),
+    cashierNameSnapshot: text('cashier_name_snapshot'),
+    feeAmount: integer('fee_amount').notNull().default(0),
+    feeLabel: text('fee_label'),
+    refundedAmount: integer('refunded_amount').notNull().default(0),
+    cancelledAt: text('cancelled_at'),
+    cancelledByUserId: text('cancelled_by_user_id'),
+    cancelReason: text('cancel_reason'),
+    stockRestoredAt: text('stock_restored_at'),
+    stockDeductedAt: text('stock_deducted_at'),
+    paymentReference: text('payment_reference'),
+    paymentVerifiedByUserId: text('payment_verified_by_user_id'),
+    paymentVerifiedAt: text('payment_verified_at'),
     notes: text('notes'),
     createdAt: text('created_at')
       .notNull()
@@ -2675,6 +2689,8 @@ export const hubPosTransactions = sqliteTable(
   (table) => [
     index('hub_pos_hub_created_idx').on(table.hubPartnerId, table.createdAt),
     index('hub_pos_buyer_type_idx').on(table.hubPartnerId, table.buyerType),
+    uniqueIndex('hub_pos_hub_idempotency_uidx').on(table.hubPartnerId, table.idempotencyKey),
+    index('hub_pos_session_idx').on(table.posSessionId),
   ]
 );
 
@@ -2698,6 +2714,8 @@ export const hubPosItems = sqliteTable(
     lineTotalAmount: integer('line_total_amount').notNull(),
     hubPurchaseCostSnapshot: integer('hub_purchase_cost_snapshot'),
     hubGrossMarginSnapshot: integer('hub_gross_margin_snapshot'),
+    promoDiscountShare: integer('promo_discount_share').notNull().default(0),
+    refundedQuantity: integer('refunded_quantity').notNull().default(0),
   },
   (table) => [index('hub_pos_items_tx_idx').on(table.posTransactionId)]
 );
@@ -3666,6 +3684,190 @@ export const stockOpnameItems = sqliteTable(
     uniqueIndex('stock_opname_item_uidx').on(table.opnameId, table.productId, table.variantKey),
   ]
 );
+
+// ---------------------------------------------------------------------------
+// POS Kasir DGOINKS HUB Rebuild Tables
+// ---------------------------------------------------------------------------
+
+export const posSessions = sqliteTable(
+  'pos_sessions',
+  {
+    id: text('id').primaryKey(),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    warehouseId: text('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    cashierUserId: text('cashier_user_id')
+      .notNull()
+      .references(() => users.id),
+    sessionNumber: text('session_number').notNull().unique(),
+    status: text('status').notNull().default('OPEN'), // OPEN | CLOSED
+    openingCashAmount: integer('opening_cash_amount').notNull().default(0),
+    expectedCashAmount: integer('expected_cash_amount'),
+    actualCashAmount: integer('actual_cash_amount'),
+    cashVarianceAmount: integer('cash_variance_amount'),
+    varianceNote: text('variance_note'),
+    openedAt: text('opened_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    closedAt: text('closed_at'),
+    closedByUserId: text('closed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    notes: text('notes'),
+    summarySnapshotJson: text('summary_snapshot_json'),
+  },
+  (table) => [
+    index('pos_sessions_hub_status_idx').on(table.hubPartnerId, table.status, table.openedAt),
+  ]
+);
+
+export const posCashMovements = sqliteTable(
+  'pos_cash_movements',
+  {
+    id: text('id').primaryKey(),
+    posSessionId: text('pos_session_id')
+      .notNull()
+      .references(() => posSessions.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    movementType: text('movement_type').notNull(), // expense | cash_in | cash_refund
+    amount: integer('amount').notNull(),
+    reason: text('reason').notNull(),
+    referenceNumber: text('reference_number'),
+    recordedByUserId: text('recorded_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('pos_cash_movements_session_idx').on(table.posSessionId, table.createdAt)]
+);
+
+export const posReceipts = sqliteTable(
+  'pos_receipts',
+  {
+    id: text('id').primaryKey(),
+    receiptNumber: text('receipt_number').notNull().unique(),
+    posTransactionId: text('pos_transaction_id')
+      .notNull()
+      .unique()
+      .references(() => hubPosTransactions.id, { onDelete: 'cascade' }),
+    orderId: text('order_id')
+      .notNull()
+      .unique()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    cashierUserId: text('cashier_user_id').references(() => users.id, { onDelete: 'set null' }),
+    buyerName: text('buyer_name').notNull(),
+    buyerMemberId: text('buyer_member_id'),
+    buyerPhone: text('buyer_phone'),
+    receiptSnapshotJson: text('receipt_snapshot_json').notNull(),
+    reprintCount: integer('reprint_count').notNull().default(0),
+    lastPrintedAt: text('last_printed_at'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('pos_receipts_hub_created_idx').on(table.hubPartnerId, table.createdAt)]
+);
+
+export const receiptPrintLogs = sqliteTable(
+  'receipt_print_logs',
+  {
+    id: text('id').primaryKey(),
+    posReceiptId: text('pos_receipt_id')
+      .notNull()
+      .references(() => posReceipts.id, { onDelete: 'cascade' }),
+    posTransactionId: text('pos_transaction_id')
+      .notNull()
+      .references(() => hubPosTransactions.id, { onDelete: 'cascade' }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    printedByUserId: text('printed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    printAction: text('print_action').notNull().default('INITIAL_PRINT'),
+    isCopyWatermark: integer('is_copy_watermark', { mode: 'boolean' }).notNull().default(false),
+    paperWidth: text('paper_width').notNull().default('80mm'),
+    printerType: text('printer_type').notNull().default('browser'),
+    copies: integer('copies').notNull().default(1),
+    status: text('status').notNull().default('COMPLETED'),
+    notes: text('notes'),
+    printedAt: text('printed_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('receipt_print_logs_receipt_idx').on(table.posReceiptId, table.printedAt)]
+);
+
+export const paymentVerificationLogs = sqliteTable(
+  'payment_verification_logs',
+  {
+    id: text('id').primaryKey(),
+    paymentId: text('payment_id')
+      .notNull()
+      .references(() => payments.id, { onDelete: 'cascade' }),
+    orderId: text('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    posTransactionId: text('pos_transaction_id').references(() => hubPosTransactions.id, {
+      onDelete: 'set null',
+    }),
+    hubPartnerId: text('hub_partner_id')
+      .notNull()
+      .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+    paymentMethod: text('payment_method').notNull(),
+    action: text('action').notNull(), // VERIFY_PAID | REJECT | WEBHOOK_SETTLED | EXPIRED
+    verifiedByUserId: text('verified_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    amount: integer('amount').notNull(),
+    referenceNumber: text('reference_number'),
+    proofUrl: text('proof_url'),
+    notes: text('notes'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('pay_verif_logs_hub_idx').on(table.hubPartnerId, table.createdAt),
+    index('pay_verif_logs_order_idx').on(table.orderId),
+  ]
+);
+
+export const posPrinterSettings = sqliteTable('pos_printer_settings', {
+  id: text('id').primaryKey(),
+  hubPartnerId: text('hub_partner_id')
+    .notNull()
+    .unique()
+    .references(() => partnerProfiles.id, { onDelete: 'cascade' }),
+  printerType: text('printer_type').notNull().default('browser'), // browser | thermal_bluetooth | thermal_usb
+  paperWidth: text('paper_width').notNull().default('80mm'), // 58mm | 80mm | A4
+  marginMm: integer('margin_mm').notNull().default(4),
+  fontSize: text('font_size').notNull().default('normal'), // compact | normal | large
+  copies: integer('copies').notNull().default(1),
+  autoPrint: integer('auto_print', { mode: 'boolean' }).notNull().default(false),
+  showLogo: integer('show_logo', { mode: 'boolean' }).notNull().default(true),
+  showSku: integer('show_sku', { mode: 'boolean' }).notNull().default(true),
+  showCashier: integer('show_cashier', { mode: 'boolean' }).notNull().default(true),
+  showCustomer: integer('show_customer', { mode: 'boolean' }).notNull().default(true),
+  closingMessage: text('closing_message')
+    .notNull()
+    .default('Terima kasih telah berbelanja di DGOINKS — Natural Goodness.'),
+  hubContactNote: text('hub_contact_note'),
+  updatedByUserId: text('updated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
 
 
 

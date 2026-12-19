@@ -169,7 +169,7 @@ export async function bootstrapTursoDatabase(options?: {
     const ddlStatements = loadGeneratedEcosystemSqlStatements();
     const schemaSignature = crypto
       .createHash('sha256')
-      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt4_v1`)
+      .update(`${ddlStatements.length}:${ddlStatements.join('\n')}:prompt_pos_v1`)
       .digest('hex')
       .slice(0, 20);
 
@@ -237,7 +237,13 @@ export async function bootstrapTursoDatabase(options?: {
         quickSet.has('cart_items') &&
         quickSet.has('product_brands') &&
         quickSet.has('stock_opnames') &&
-        quickSet.has('stock_opname_items')
+        quickSet.has('stock_opname_items') &&
+        quickSet.has('pos_sessions') &&
+        quickSet.has('pos_cash_movements') &&
+        quickSet.has('pos_receipts') &&
+        quickSet.has('receipt_print_logs') &&
+        quickSet.has('payment_verification_logs') &&
+        quickSet.has('pos_printer_settings')
       ) {
         const versionRes = await client.execute({
           sql: `SELECT setting_key, value_json FROM system_settings WHERE setting_key = 'db.bootstrap_version'`,
@@ -336,6 +342,12 @@ export async function bootstrapTursoDatabase(options?: {
         if (/^CREATE TABLE IF NOT EXISTS `cart_items`/i.test(s)) return 8;
         if (/^CREATE TABLE IF NOT EXISTS `stock_opnames`/i.test(s)) return 7;
         if (/^CREATE TABLE IF NOT EXISTS `stock_opname_items`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `pos_sessions`/i.test(s)) return 8;
+        if (/^CREATE TABLE IF NOT EXISTS `pos_printer_settings`/i.test(s)) return 7;
+        if (/^CREATE TABLE IF NOT EXISTS `pos_cash_movements`/i.test(s)) return 9;
+        if (/^CREATE TABLE IF NOT EXISTS `pos_receipts`/i.test(s)) return 10;
+        if (/^CREATE TABLE IF NOT EXISTS `receipt_print_logs`/i.test(s)) return 11;
+        if (/^CREATE TABLE IF NOT EXISTS `payment_verification_logs`/i.test(s)) return 10;
         if (/^CREATE TABLE IF NOT EXISTS\s+/i.test(s)) return 11;
         if (/^ALTER TABLE\s+/i.test(s)) return 12;
         return 13; // indexes after tables & alter statements
@@ -1081,6 +1093,20 @@ export async function bootstrapTursoDatabase(options?: {
           { name: 'company_discount_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
           { name: 'hub_discount_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
           { name: 'bundle_id', sqlType: 'TEXT' },
+          { name: 'pos_session_id', sqlType: 'TEXT' },
+          { name: 'idempotency_key', sqlType: 'TEXT' },
+          { name: 'cashier_name_snapshot', sqlType: 'TEXT' },
+          { name: 'fee_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'fee_label', sqlType: 'TEXT' },
+          { name: 'refunded_amount', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'cancelled_at', sqlType: 'TEXT' },
+          { name: 'cancelled_by_user_id', sqlType: 'TEXT' },
+          { name: 'cancel_reason', sqlType: 'TEXT' },
+          { name: 'stock_restored_at', sqlType: 'TEXT' },
+          { name: 'stock_deducted_at', sqlType: 'TEXT' },
+          { name: 'payment_reference', sqlType: 'TEXT' },
+          { name: 'payment_verified_by_user_id', sqlType: 'TEXT' },
+          { name: 'payment_verified_at', sqlType: 'TEXT' },
         ],
       },
       {
@@ -1088,6 +1114,8 @@ export async function bootstrapTursoDatabase(options?: {
         columns: [
           { name: 'hub_purchase_cost_snapshot', sqlType: 'INTEGER' },
           { name: 'hub_gross_margin_snapshot', sqlType: 'INTEGER' },
+          { name: 'promo_discount_share', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
+          { name: 'refunded_quantity', sqlType: 'INTEGER NOT NULL DEFAULT 0' },
         ],
       },
     ];

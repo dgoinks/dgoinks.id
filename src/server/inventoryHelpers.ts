@@ -80,25 +80,46 @@ export async function upsertBalanceAndSyncLegacyStock(
   } else {
     const row = existing[0];
     beforeAvailable = row.quantityAvailable;
-    afterAvailable = row.quantityAvailable + availDelta;
-    if (afterAvailable < 0) {
+    if (availDelta < 0 && row.quantityAvailable + availDelta < 0) {
       throw new Error(
         `Insufficient available stock (${beforeAvailable} available, attempted deduction ${Math.abs(availDelta)}). Negative stock is prohibited.`
       );
     }
-    await tx
+
+    const updateConditions = [eq(inventoryBalances.id, row.id)];
+    if (availDelta < 0) {
+      updateConditions.push(sql`${inventoryBalances.quantityAvailable} + ${availDelta} >= 0`);
+    }
+    if (resDelta < 0) {
+      updateConditions.push(sql`${inventoryBalances.quantityReserved} + ${resDelta} >= 0`);
+    }
+
+    const updateRes = await tx
       .update(inventoryBalances)
       .set({
-        quantityAvailable: afterAvailable,
-        quantityReserved: Math.max(0, row.quantityReserved + resDelta),
-        quantityIncoming: Math.max(0, row.quantityIncoming + incDelta),
-        quantityOutgoing: Math.max(0, row.quantityOutgoing + outDelta),
-        quantityDamaged: Math.max(0, Number(row.quantityDamaged ?? 0) + dmgDelta),
-        quantityExpired: Math.max(0, Number(row.quantityExpired ?? 0) + expDelta),
+        quantityAvailable: sql`${inventoryBalances.quantityAvailable} + ${availDelta}`,
+        quantityReserved: sql`MAX(0, ${inventoryBalances.quantityReserved} + ${resDelta})`,
+        quantityIncoming: sql`MAX(0, ${inventoryBalances.quantityIncoming} + ${incDelta})`,
+        quantityOutgoing: sql`MAX(0, ${inventoryBalances.quantityOutgoing} + ${outDelta})`,
+        quantityDamaged: sql`MAX(0, COALESCE(${inventoryBalances.quantityDamaged}, 0) + ${dmgDelta})`,
+        quantityExpired: sql`MAX(0, COALESCE(${inventoryBalances.quantityExpired}, 0) + ${expDelta})`,
         reorderThreshold: params.reorderThreshold ?? row.reorderThreshold,
         updatedAt: nowIso,
       })
-      .where(eq(inventoryBalances.id, row.id));
+      .where(and(...updateConditions));
+
+    if (updateRes.rowsAffected === 0) {
+      throw new Error(
+        'Insufficient available stock due to concurrent checkout. Negative stock is prohibited.'
+      );
+    }
+
+    const [updatedRow] = await tx
+      .select({ quantityAvailable: inventoryBalances.quantityAvailable })
+      .from(inventoryBalances)
+      .where(eq(inventoryBalances.id, row.id))
+      .limit(1);
+    afterAvailable = updatedRow?.quantityAvailable ?? Math.max(0, beforeAvailable + availDelta);
   }
 
   // Keep inventory_stocks synchronized for company/Hub/distributor storefront checkout

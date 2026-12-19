@@ -55,6 +55,7 @@ import { registerPrompt8CommRoutes, type Prompt8CommRouteOptions } from './promp
 import { registerResellerHybridRoutes } from './resellerHybridRoutes';
 import { registerResellerPackageRoutes } from './resellerPackageRoutes';
 import { registerDgoinksHubRoutes } from './dgoinksHubRoutes';
+import { registerPosKasirRoutes } from './posKasirRoutes';
 import { registerDgoinksHubAdminRoutes } from './dgoinksHubAdminRoutes';
 import { registerUnifiedPartnershipRoutes } from './unifiedPartnershipRoutes';
 import { registerHubPackageRoutes } from './hubPackageRoutes';
@@ -617,6 +618,7 @@ export function registerApiRoutes(
 
   // 19. DGOINKS Hub Operations, Warehouse, Procurement, Pickup Point, POS & Admin Governance
   registerDgoinksHubRoutes(app);
+  registerPosKasirRoutes(app);
   registerDgoinksHubAdminRoutes(app);
 
   // 20. Unified Account Profile, Kemitraan Saya, Affiliate Reseller 15-Menu, Supplier & Admin 13-Submenu Governance
