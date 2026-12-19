@@ -550,11 +550,19 @@ async function createSessionForUser(
 }
 
 async function countAdminAccounts(db: DbInstance): Promise<number> {
-  const rows = await db
-    .select({ total: sql<number>`COUNT(*)` })
-    .from(users)
-    .innerJoin(roles, eq(users.roleId, roles.id))
-    .where(inArray(roles.code, ['admin', 'super_admin']));
+  const rows = await db.all<{ total: number }>(sql`
+    SELECT COUNT(DISTINCT u.id) AS total
+    FROM users u
+    LEFT JOIN roles r ON r.id = u.role_id
+    WHERE r.code IN ('admin', 'super_admin')
+       OR EXISTS (
+         SELECT 1
+         FROM user_roles ur
+         INNER JOIN roles sr ON sr.id = ur.role_id
+         WHERE ur.user_id = u.id
+           AND sr.code IN ('admin', 'super_admin')
+       )
+  `);
   return Number(rows[0]?.total ?? 0);
 }
 
@@ -658,7 +666,7 @@ export function registerStage2Routes(app: Express) {
         configured: false,
         connected: false,
         authenticated: false,
-        hasAdminAccount: false,
+        hasAdminAccount: null,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
         diagnosticCategory: diag.category,
         errorCode: diag.errorCode,
@@ -690,7 +698,7 @@ export function registerStage2Routes(app: Express) {
         configured: true,
         connected: false,
         authenticated: false,
-        hasAdminAccount: false,
+        hasAdminAccount: null,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
         diagnosticCategory: diag.category,
         errorCode: diag.errorCode,
@@ -724,7 +732,8 @@ export function registerStage2Routes(app: Express) {
       if (adminCount > 0) {
         return res.status(403).json({
           ok: false,
-          message: 'An administrator account already exists. Please sign in normally.',
+          message:
+            'Akun Administrator / Super Admin sudah terdaftar. Pendaftaran Super Admin dikunci permanen, silakan masuk melalui tab Masuk.',
         });
       }
 
@@ -1124,7 +1133,7 @@ export function registerStage2Routes(app: Express) {
       res.setHeader('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({
         ok: false,
-        message: `Too many sign-in attempts. Please wait ${rate.retryAfterSeconds} seconds before trying again.`,
+        message: `Terlalu banyak percobaan masuk. Silakan tunggu ${rate.retryAfterSeconds} detik lalu coba lagi.`,
       });
     }
 
@@ -1197,8 +1206,8 @@ export function registerStage2Routes(app: Express) {
           .from(users)
           .where(
             parsedId.type === 'member_id'
-              ? eq(users.memberId, parsedId.value)
-              : eq(users.email, parsedId.value)
+              ? sql`upper(${users.memberId}) = ${parsedId.value}`
+              : sql`lower(${users.email}) = ${parsedId.value}`
           )
           .limit(1);
         matched = rows[0];
@@ -1270,7 +1279,8 @@ export function registerStage2Routes(app: Express) {
         }
         return res.status(401).json({
           ok: false,
-          message: 'Invalid Email / Member ID or password.',
+          message:
+            'Email, ID Member, atau kata sandi tidak sesuai. Pastikan huruf besar/kecil kata sandi benar atau gunakan menu Lupa Kata Sandi.',
         });
       }
 

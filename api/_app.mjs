@@ -21484,7 +21484,16 @@ function registerUnifiedPartnershipRoutes(app) {
             reservedBalance: activeReservedPayouts,
             totalCredited: Number(walletRow?.totalCredited ?? totalCommissionEarned),
             totalPaidOut,
-            ledgerEntries: ledgerRows
+            ledgerEntries: ledgerRows.map((entry) => {
+              const rawAmount = Number(entry.amount || 0);
+              const isDebit = String(entry.direction || "").toLowerCase() === "debit";
+              return {
+                ...entry,
+                entryType: entry.transactionType || "MUTASI",
+                amount: isDebit ? -Math.abs(rawAmount) : Math.abs(rawAmount),
+                balanceAfter: Number(entry.balanceAfterAvailable ?? 0)
+              };
+            })
           },
           bankProfile: {
             bankName: resolvedBankName,
@@ -23982,7 +23991,19 @@ async function createSessionForUser(db, req, res, userId, rememberMe = true) {
   return rawToken;
 }
 async function countAdminAccounts(db) {
-  const rows = await db.select({ total: sql7`COUNT(*)` }).from(users).innerJoin(roles, eq12(users.roleId, roles.id)).where(inArray10(roles.code, ["admin", "super_admin"]));
+  const rows = await db.all(sql7`
+    SELECT COUNT(DISTINCT u.id) AS total
+    FROM users u
+    LEFT JOIN roles r ON r.id = u.role_id
+    WHERE r.code IN ('admin', 'super_admin')
+       OR EXISTS (
+         SELECT 1
+         FROM user_roles ur
+         INNER JOIN roles sr ON sr.id = ur.role_id
+         WHERE ur.user_id = u.id
+           AND sr.code IN ('admin', 'super_admin')
+       )
+  `);
   return Number(rows[0]?.total ?? 0);
 }
 async function findDuplicatePhoneUserId(db, rawPhone, excludeUserId) {
@@ -24070,7 +24091,7 @@ function registerStage2Routes(app) {
         configured: false,
         connected: false,
         authenticated: false,
-        hasAdminAccount: false,
+        hasAdminAccount: null,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
         diagnosticCategory: diag.category,
         errorCode: diag.errorCode,
@@ -24101,7 +24122,7 @@ function registerStage2Routes(app) {
         configured: true,
         connected: false,
         authenticated: false,
-        hasAdminAccount: false,
+        hasAdminAccount: null,
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
         diagnosticCategory: diag.category,
         errorCode: diag.errorCode,
@@ -24133,7 +24154,7 @@ function registerStage2Routes(app) {
       if (adminCount > 0) {
         return res.status(403).json({
           ok: false,
-          message: "An administrator account already exists. Please sign in normally."
+          message: "Akun Administrator / Super Admin sudah terdaftar. Pendaftaran Super Admin dikunci permanen, silakan masuk melalui tab Masuk."
         });
       }
       const payload = {
@@ -24481,7 +24502,7 @@ function registerStage2Routes(app) {
       res.setHeader("Retry-After", String(rate.retryAfterSeconds));
       return res.status(429).json({
         ok: false,
-        message: `Too many sign-in attempts. Please wait ${rate.retryAfterSeconds} seconds before trying again.`
+        message: `Terlalu banyak percobaan masuk. Silakan tunggu ${rate.retryAfterSeconds} detik lalu coba lagi.`
       });
     }
     const rawIdentifier = String(req.body?.identifier ?? req.body?.email ?? "").trim();
@@ -24532,7 +24553,7 @@ function registerStage2Routes(app) {
           passwordHash: users.passwordHash,
           accountStatus: users.accountStatus
         }).from(users).where(
-          parsedId.type === "member_id" ? eq12(users.memberId, parsedId.value) : eq12(users.email, parsedId.value)
+          parsedId.type === "member_id" ? sql7`upper(${users.memberId}) = ${parsedId.value}` : sql7`lower(${users.email}) = ${parsedId.value}`
         ).limit(1);
         matched = rows[0];
       }
@@ -24593,7 +24614,7 @@ function registerStage2Routes(app) {
         }
         return res.status(401).json({
           ok: false,
-          message: "Invalid Email / Member ID or password."
+          message: "Email, ID Member, atau kata sandi tidak sesuai. Pastikan huruf besar/kecil kata sandi benar atau gunakan menu Lupa Kata Sandi."
         });
       }
       if (matched.accountStatus === "suspended") {

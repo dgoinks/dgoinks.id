@@ -592,7 +592,15 @@ export default function App() {
         .then((r) => r.json())
         .then((authData) => {
           setAuthUser(authData.authenticated && authData.user ? authData.user : null);
-          setHasAdminAccount(Boolean(authData.hasAdminAccount));
+          if (
+            authData.configured === true &&
+            authData.connected === true &&
+            typeof authData.hasAdminAccount === 'boolean'
+          ) {
+            setHasAdminAccount(authData.hasAdminAccount);
+          } else {
+            setHasAdminAccount(true);
+          }
           if (typeof authData.configured === 'boolean') {
             setDbConfigured(authData.configured);
           }

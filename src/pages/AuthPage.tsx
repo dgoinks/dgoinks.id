@@ -94,7 +94,8 @@ export function AuthPage({
     setAuthError(null);
   }, [mode, initialResetToken]);
 
-  const effectiveTab = authTab === 'bootstrap' && hasAdminAccount ? normalizedMode : authTab;
+  const canShowBootstrapTab = dbConfigured && !hasAdminAccount;
+  const effectiveTab = authTab === 'bootstrap' && !canShowBootstrapTab ? normalizedMode : authTab;
   const isRegister = effectiveTab === 'register';
   const isBootstrap = effectiveTab === 'bootstrap';
 
@@ -364,7 +365,7 @@ export function AuthPage({
                 role="tablist"
                 aria-label={bi('Mode autentikasi', 'Authentication mode')}
                 className={`mt-5 grid gap-1 rounded-[12px] bg-[#F1F3F2] p-1 ${
-                  !hasAdminAccount ? 'grid-cols-3' : 'grid-cols-2'
+                  canShowBootstrapTab ? 'grid-cols-3' : 'grid-cols-2'
                 }`}
               >
                 <button
@@ -393,7 +394,7 @@ export function AuthPage({
                 >
                   {bi('Daftar', 'Register')}
                 </button>
-                {!hasAdminAccount ? (
+                {canShowBootstrapTab ? (
                   <button
                     type="button"
                     role="tab"
